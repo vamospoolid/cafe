@@ -1783,7 +1783,7 @@ export const StaffPWAView: React.FC = () => {
                         <span className="text-[#FFD600]">{currentShift.start}</span>
                         <span className="text-purple-300 text-xs font-sans">s/d</span>
                         <span className="text-[#FFD600]">{currentShift.end}</span>
-                        <span className="text-xs font-normal text-purple-200 font-sans">WIB</span>
+                        <span className="text-xs font-normal text-purple-200 font-sans">WITA</span>
                       </div>
                     </div>
 
@@ -1833,7 +1833,7 @@ export const StaffPWAView: React.FC = () => {
                         <span className="text-slate-500">Jam Masuk (Clock In):</span>
                         <span className="font-bold text-emerald-700 font-mono">
                           {mySummary?.todayStatus?.todayLog?.clockIn 
-                            ? new Date(mySummary.todayStatus.todayLog.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB'
+                            ? new Date(mySummary.todayStatus.todayLog.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WITA'
                             : '-'}
                         </span>
                       </div>
