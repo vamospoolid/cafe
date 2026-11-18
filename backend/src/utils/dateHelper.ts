@@ -3,13 +3,24 @@
  * Converts local date strings (YYYY-MM-DD) or ranges to exact UTC timestamps.
  */
 
+export function getDefaultTzOffsetMinutes(): number {
+  if (process.env.DEFAULT_TZ_OFFSET_MINUTES) {
+    const val = parseInt(process.env.DEFAULT_TZ_OFFSET_MINUTES, 10);
+    if (!isNaN(val)) return val;
+  }
+  const tz = process.env.APP_TIMEZONE || process.env.TZ;
+  if (tz === 'Asia/Jakarta') return -420; // WIB (UTC+7)
+  if (tz === 'Asia/Jayapura') return -540; // WIT (UTC+9)
+  return -480; // Default to UTC+8 (WITA - Polewali Mandar / Asia/Makassar)
+}
+
 /**
  * Returns UTC start and end Date objects corresponding to a given local date string.
  * @param dateStr e.g. "2026-09-15"
- * @param tzOffsetMinutes timezone offset from client (e.g. -420 for UTC+7 WIB, -480 for UTC+8 WITA). Default -420 (WIB).
+ * @param tzOffsetMinutes timezone offset from client (e.g. -420 for UTC+7 WIB, -480 for UTC+8 WITA). Default WITA (-480).
  */
 export function getLocalDateRange(dateStr: string, tzOffsetMinutes?: number | string) {
-  let offset = -420; // Default to UTC+7 (Indonesia WIB)
+  let offset = getDefaultTzOffsetMinutes();
   if (tzOffsetMinutes !== undefined && tzOffsetMinutes !== null && tzOffsetMinutes !== '') {
     const parsed = parseInt(String(tzOffsetMinutes), 10);
     if (!isNaN(parsed)) {
@@ -42,10 +53,11 @@ export function getCustomDateRange(startDateStr: string, endDateStr: string, tzO
 /**
  * Returns the current date formatted as YYYYMMDD in the local timezone for order number generation.
  */
-export function getLocalOrderDatePrefix(tzOffsetMinutes: number = -420): string {
+export function getLocalOrderDatePrefix(tzOffsetMinutes?: number): string {
+  const offset = tzOffsetMinutes !== undefined ? tzOffsetMinutes : getDefaultTzOffsetMinutes();
   const now = new Date();
-  // Adjust UTC time by timezone offset (offset is negative for positive UTC zones, e.g., -420 min for UTC+7)
-  const localTime = new Date(now.getTime() - (tzOffsetMinutes * 60 * 1000));
+  // Adjust UTC time by timezone offset (offset is negative for positive UTC zones, e.g., -480 min for UTC+8)
+  const localTime = new Date(now.getTime() - (offset * 60 * 1000));
   const year = localTime.getUTCFullYear();
   const month = String(localTime.getUTCMonth() + 1).padStart(2, '0');
   const day = String(localTime.getUTCDate()).padStart(2, '0');
@@ -53,10 +65,10 @@ export function getLocalOrderDatePrefix(tzOffsetMinutes: number = -420): string 
 }
 
 /**
- * Returns today's date formatted as YYYY-MM-DD in the local timezone (default WIB UTC+7).
+ * Returns today's date formatted as YYYY-MM-DD in the local timezone (default WITA UTC+8).
  */
-export function getTodayDateStr(tzOffsetMinutes: number | string = -420): string {
-  let offset = -420;
+export function getTodayDateStr(tzOffsetMinutes?: number | string): string {
+  let offset = getDefaultTzOffsetMinutes();
   if (tzOffsetMinutes !== undefined && tzOffsetMinutes !== null && tzOffsetMinutes !== '') {
     const parsed = parseInt(String(tzOffsetMinutes), 10);
     if (!isNaN(parsed)) {

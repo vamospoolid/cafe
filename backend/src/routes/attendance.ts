@@ -34,6 +34,45 @@ function calculateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2:
   return Math.round(R * c);
 }
 
+// ─── Timezone Helpers (Default WITA / Asia/Makassar UTC+8 untuk outlet Polman & sekitarnya) ───
+export const ATTENDANCE_TIMEZONE = process.env.APP_TIMEZONE || 'Asia/Makassar';
+
+export function getLocalTodayStr(d: Date = new Date(), tz: string = ATTENDANCE_TIMEZONE): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(d);
+}
+
+export function getLocalTimeMinutes(d: Date = new Date(), tz: string = ATTENDANCE_TIMEZONE): number {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).format(d).split(':').map(Number);
+  return (parts[0] || 0) * 60 + (parts[1] || 0);
+}
+
+export function formatLocalTimeStr(d: Date, tz: string = ATTENDANCE_TIMEZONE): string {
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).format(d);
+}
+
+export function getLocalStartOfDay(dateStr: string): Date {
+  return new Date(`${dateStr.slice(0, 10)}T00:00:00+08:00`);
+}
+
+export function getLocalEndOfDay(dateStr: string): Date {
+  return new Date(`${dateStr.slice(0, 10)}T23:59:59.999+08:00`);
+}
+
 export const DEFAULT_GPS_RADIUS_METERS = 200;
 
 const DEFAULT_SHIFTS = [
@@ -279,8 +318,8 @@ router.post('/clock', async (req: Request, res: Response) => {
       }
     }
 
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    const localDateStr = getLocalTodayStr();
+    const todayStart = getLocalStartOfDay(localDateStr);
     // Rentang 24 jam ke belakang untuk mendukung shift malam yang melewati jam 00:00 (cross-midnight)
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
@@ -313,7 +352,7 @@ router.post('/clock', async (req: Request, res: Response) => {
           throw new Error(`ALREADY_CLOCKED_IN:${openLog.clockIn.toISOString()}`);
         }
 
-        // Hitung Keterlambatan berdasarkan Shift yang dipilih
+        // Hitung Keterlambatan berdasarkan Shift yang dipilih (Zona Waktu WITA / Asia/Makassar)
         let shifts = DEFAULT_SHIFTS;
         if (settings?.workShifts) {
           try {
@@ -330,8 +369,7 @@ router.post('/clock', async (req: Request, res: Response) => {
 
         if (selectedShift?.start) {
           const [shiftStartHour, shiftStartMin] = selectedShift.start.split(':').map(Number);
-          const now = new Date();
-          const nowMinutes = now.getHours() * 60 + now.getMinutes();
+          const nowMinutes = getLocalTimeMinutes();
           const shiftStartTotalMinutes = shiftStartHour * 60 + (shiftStartMin || 0);
           const tolerance = selectedShift.lateTolerance || 15;
           const toleranceBoundary = shiftStartTotalMinutes + tolerance;
@@ -352,7 +390,7 @@ router.post('/clock', async (req: Request, res: Response) => {
             tenantId: resolvedTenantId,
             outletId: bodyOutletId || null,
             userId: user.id,
-            date: new Date().toISOString().slice(0, 10),
+            date: localDateStr,
             clockIn: new Date(),
             shiftName: actualShiftName,
             photoIn: photo || null,
@@ -418,16 +456,16 @@ router.post('/clock', async (req: Request, res: Response) => {
   } catch (error: any) {
     if (error?.message?.startsWith('ALREADY_CLOCKED_IN:')) {
       const timeIso = error.message.split('ALREADY_CLOCKED_IN:')[1];
-      const timeStr = timeIso ? new Date(timeIso).toLocaleTimeString('id-ID') : '';
-      return res.status(400).json({ error: `Anda sudah Clock In hari ini (${user?.name})${timeStr ? ` pada ${timeStr}` : ''}` });
+      const timeStr = timeIso ? formatLocalTimeStr(new Date(timeIso)) : '';
+      return res.status(400).json({ error: `Anda sudah Clock In hari ini (${user?.name})${timeStr ? ` pada ${timeStr} WITA` : ''}` });
     }
     if (error?.message === 'NOT_CLOCKED_IN') {
       return res.status(400).json({ error: 'Anda belum melakukan Clock In hari ini' });
     }
     if (error?.message?.startsWith('ALREADY_CLOCKED_OUT:')) {
       const timeIso = error.message.split('ALREADY_CLOCKED_OUT:')[1];
-      const timeStr = timeIso ? new Date(timeIso).toLocaleTimeString('id-ID') : '';
-      return res.status(400).json({ error: `Anda sudah Clock Out hari ini (${user?.name})${timeStr ? ` pada ${timeStr}` : ''}` });
+      const timeStr = timeIso ? formatLocalTimeStr(new Date(timeIso)) : '';
+      return res.status(400).json({ error: `Anda sudah Clock Out hari ini (${user?.name})${timeStr ? ` pada ${timeStr} WITA` : ''}` });
     }
     console.error('Attendance Process Error:', error);
     res.status(500).json({ error: 'Gagal memproses absensi' });
@@ -444,10 +482,9 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
       ...tenantWhere(tenantId)
     };
     if (date) {
-      const dStart = new Date(date as string);
-      dStart.setHours(0, 0, 0, 0);
-      const dEnd = new Date(date as string);
-      dEnd.setHours(23, 59, 59, 999);
+      const dateStr = String(date).slice(0, 10);
+      const dStart = getLocalStartOfDay(dateStr);
+      const dEnd = getLocalEndOfDay(dateStr);
       whereClause.clockIn = { gte: dStart, lte: dEnd };
     }
 
@@ -529,9 +566,10 @@ router.get('/summary-individual', authenticateToken, async (req: Request, res: R
     if (month && typeof month === 'string' && month.includes('-')) {
       const [yearStr, monthStr] = month.split('-');
       const year = parseInt(yearStr);
-      const m = parseInt(monthStr) - 1;
-      const startOfMonth = new Date(year, m, 1);
-      const endOfMonth = new Date(year, m + 1, 0, 23, 59, 59, 999);
+      const m = parseInt(monthStr);
+      const lastDay = new Date(Date.UTC(year, m, 0)).getUTCDate();
+      const startOfMonth = getLocalStartOfDay(`${yearStr}-${monthStr.padStart(2, '0')}-01`);
+      const endOfMonth = getLocalEndOfDay(`${yearStr}-${monthStr.padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`);
       dateFilter = { gte: startOfMonth, lte: endOfMonth };
     }
 
@@ -804,8 +842,8 @@ router.get('/my-summary', authenticateToken, async (req: Request, res: Response)
     const latePenaltyType = settings?.latePenaltyType ?? 'FLAT';
     const latePenaltyAmount = settings?.latePenaltyAmount ?? 10000;
 
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const todayStr = getLocalTodayStr();
+    const startOfMonth = getLocalStartOfDay(`${todayStr.slice(0, 7)}-01`);
 
     const logs = await prisma.attendance.findMany({
       where: {
@@ -830,9 +868,8 @@ router.get('/my-summary', authenticateToken, async (req: Request, res: Response)
       }
     });
 
-    // Cek status hari ini
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    // Cek status hari ini (WITA)
+    const todayStart = getLocalStartOfDay(todayStr);
     const todayLog = await prisma.attendance.findFirst({
       where: {
         userId: userDb.id,
@@ -1054,7 +1091,7 @@ router.post('/handover', authenticateToken, async (req: Request, res: Response) 
       return res.status(400).json({ error: 'Data serah terima shift tidak lengkap' });
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getLocalTodayStr();
     const handover = await prisma.shiftHandover.create({
       data: {
         tenantId,
@@ -1114,7 +1151,7 @@ router.post('/checklist', authenticateToken, async (req: Request, res: Response)
       return res.status(400).json({ error: 'Lengkapi data checklist SOP' });
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getLocalTodayStr();
     const itemsJsonStr = typeof items === 'string' ? items : JSON.stringify(items);
 
     // B-07: Cek apakah sudah ada checklist tipe ini hari ini untuk user ini
@@ -1172,7 +1209,7 @@ router.post('/checklist', authenticateToken, async (req: Request, res: Response)
 router.get('/checklist/today', authenticateToken, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getLocalTodayStr();
     const checklists = await prisma.kitchenChecklist.findMany({
       where: { date: todayStr, ...tenantWhere(tenantId) },
       include: {
@@ -1194,7 +1231,7 @@ router.get('/checklist/today', authenticateToken, async (req: Request, res: Resp
 // - Dipanggil dengan tenantId dari endpoint manual = scoped ke tenant yang meminta saja
 export async function runAttendanceAutoCutoff(tenantId?: string): Promise<{ count: number }> {
   try {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getLocalTodayStr();
     const unclosed = await prisma.attendance.findMany({
       where: {
         clockOut: null,
@@ -1315,7 +1352,7 @@ router.post('/sync-offline', authenticateToken, async (req: Request, res: Respon
       try {
         const uId = Number(att.userId);
         const clientDate = att.clientTimestamp ? new Date(att.clientTimestamp) : new Date();
-        const dateStr = clientDate.toISOString().slice(0, 10);
+        const dateStr = getLocalTodayStr(clientDate);
 
         // Find existing attendance for user on that date
         const existing = await prisma.attendance.findFirst({
