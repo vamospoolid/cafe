@@ -1,7 +1,7 @@
 import 'dotenv/config';
 if (!process.env.TZ) {
   process.env.TZ = process.env.APP_TIMEZONE || 'Asia/Makassar';
-} // Connected to standalone vamos_cafe_db (Default timezone: WITA / Asia/Makassar)
+} // Connected to standalone mukiramen_db (Default timezone: WITA / Asia/Makassar)
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import { createServer } from 'http';

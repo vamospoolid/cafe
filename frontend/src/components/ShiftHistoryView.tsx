@@ -34,11 +34,11 @@ const ShiftHistoryView = () => {
   const formatCurrency = (val: number) => `Rp ${Number(val || 0).toLocaleString('id-ID')}`;
   const formatTime = (iso: string) => {
     if (!iso) return '-';
-    return new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    return new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Makassar' });
   };
   const formatDate = (iso: string) => {
     if (!iso) return '-';
-    return new Date(iso).toLocaleDateString('id-ID');
+    return new Date(iso).toLocaleDateString('id-ID', { timeZone: 'Asia/Makassar' });
   };
 
   const fetchShifts = async () => {

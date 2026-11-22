@@ -762,7 +762,7 @@ const DashboardView = () => {
               </div>
             ) : (
               summary.crewOnDuty.map((att: any) => {
-                const clockInTime = att.clockIn ? new Date(att.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '-';
+                const clockInTime = att.clockIn ? new Date(att.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Makassar' }) + ' WITA' : '-';
                 const isLate = att.status === 'TERLAMBAT' || (att.lateMinutes || 0) > 0;
 
                 return (

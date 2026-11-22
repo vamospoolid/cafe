@@ -25,7 +25,7 @@ export const PlatformAdminLayout: React.FC<PlatformAdminLayoutProps> = ({ childr
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
-      setServerTime(now.toLocaleTimeString('id-ID', { hour12: false }) + ' WIB');
+      setServerTime(now.toLocaleTimeString('id-ID', { hour12: false, timeZone: 'Asia/Makassar' }) + ' WITA');
     };
     updateTime();
     const clockInterval = setInterval(updateTime, 1000);

@@ -116,8 +116,8 @@ export const AttendanceView: React.FC = () => {
 
   const handleOpenAdjustModal = (att: any) => {
     setEditingAttendance(att);
-    const inTime = att.clockIn ? new Date(att.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':') : '09:00';
-    const outTime = att.clockOut ? new Date(att.clockOut).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':') : '22:00';
+    const inTime = att.clockIn ? new Date(att.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Makassar' }).replace('.', ':') : '09:00';
+    const outTime = att.clockOut ? new Date(att.clockOut).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Makassar' }).replace('.', ':') : '22:00';
     
     setAdjustForm({
       clockInTime: inTime,
@@ -136,11 +136,11 @@ export const AttendanceView: React.FC = () => {
       const dateBase = editingAttendance.date || getTodayStr();
       let newClockIn = editingAttendance.clockIn;
       if (adjustForm.clockInTime) {
-        newClockIn = new Date(`${dateBase}T${adjustForm.clockInTime}:00`).toISOString();
+        newClockIn = new Date(`${dateBase}T${adjustForm.clockInTime}:00+08:00`).toISOString();
       }
       let newClockOut = null;
       if (adjustForm.clockOutTime) {
-        newClockOut = new Date(`${dateBase}T${adjustForm.clockOutTime}:00`).toISOString();
+        newClockOut = new Date(`${dateBase}T${adjustForm.clockOutTime}:00+08:00`).toISOString();
       }
 
       const res = await fetch(`/api/attendance/${editingAttendance.id}/adjust`, {
@@ -292,7 +292,7 @@ export const AttendanceView: React.FC = () => {
     if (!isoString) return '-';
     try {
       const d = new Date(isoString);
-      return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+      return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Makassar' });
     } catch {
       return '-';
     }

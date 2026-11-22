@@ -177,9 +177,9 @@ export const StaffPWAView: React.FC = () => {
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
-      setCurrentTime(now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
-      setCurrentSeconds(now.toLocaleTimeString('id-ID', { second: '2-digit' }));
-      setCurrentDateStr(now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' }));
+      setCurrentTime(now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Makassar' }));
+      setCurrentSeconds(now.toLocaleTimeString('id-ID', { second: '2-digit', timeZone: 'Asia/Makassar' }));
+      setCurrentDateStr(now.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Makassar' }));
     };
     updateTime();
     const timer = setInterval(updateTime, 1000);
@@ -1833,7 +1833,7 @@ export const StaffPWAView: React.FC = () => {
                         <span className="text-slate-500">Jam Masuk (Clock In):</span>
                         <span className="font-bold text-emerald-700 font-mono">
                           {mySummary?.todayStatus?.todayLog?.clockIn 
-                            ? new Date(mySummary.todayStatus.todayLog.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WITA'
+                            ? new Date(mySummary.todayStatus.todayLog.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Makassar' }) + ' WITA'
                             : '-'}
                         </span>
                       </div>
@@ -2274,7 +2274,7 @@ export const StaffPWAView: React.FC = () => {
                           </div>
 
                           <span className="text-[10px] text-slate-400 font-mono">
-                            {new Date(item.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} • {item.date}
+                            {new Date(item.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Makassar' })} WITA • {item.date}
                           </span>
                         </div>
 
@@ -3152,8 +3152,8 @@ export const StaffPWAView: React.FC = () => {
                             <div>
                               <div className="font-bold text-[#1A1033] text-[11px]">{log.date}</div>
                               <div className="text-[10px] text-slate-500">
-                                In: {new Date(log.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} • 
-                                Out: {log.clockOut ? new Date(log.clockOut).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '-'}
+                                In: {new Date(log.clockIn).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Makassar' })} WITA • 
+                                Out: {log.clockOut ? new Date(log.clockOut).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Makassar' }) + ' WITA' : '-'}
                               </div>
                             </div>
                           </div>
