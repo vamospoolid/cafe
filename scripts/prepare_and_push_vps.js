@@ -231,7 +231,7 @@ async function runRemoteVpsDeploy() {
           git fetch origin
           git checkout "${activeBranch}" || git checkout -b "${activeBranch}" "origin/${activeBranch}"
           git reset --hard "origin/${activeBranch}"
-          git clean -fd -e uploads/ -e backups/ -e backend/.env
+          git clean -fd -e uploads/ -e backups/ -e backend/.env -e 'backend/.env.bak*'
         fi
 
         # 2. SETUP BACKEND (JANGAN PERNAH menimpa .env produksi atau menyalin dari /var/www/poscafe!)
@@ -251,7 +251,8 @@ async function runRemoteVpsDeploy() {
 
         echo "   -> Membackup database produksi (pg_dump) sebelum migrasi..."
         mkdir -p "${REMOTE_DIR}/backend/backups"
-        DB_NAME_LIVE=$(node -e "const u=require('fs').readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)$/m)[1].trim().replace(/^['\"]|['\"]$/g,''); console.log(u.match(/\\/([^/?]+)(?:\\?|$)/)[1]);")
+        DB_NAME_LIVE=$(grep '^DATABASE_URL=' .env | head -n1 | tr -d '\\042\\047' | awk -F/ '{split($NF,a,"?"); print a[1]}')
+        echo "   -> Database target: $DB_NAME_LIVE"
         sudo -u postgres pg_dump "$DB_NAME_LIVE" | gzip > "${REMOTE_DIR}/backend/backups/pre_deploy_$(date +%Y%m%d_%H%M%S).sql.gz"
         echo "   ✔ Backup pre-deploy tersimpan di ${REMOTE_DIR}/backend/backups/"
 

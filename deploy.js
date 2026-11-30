@@ -67,7 +67,7 @@ if (target === 'backend') {
     
     echo "=== SETTING UP BACKEND ==="
     cd backend
-    DB_NAME_LIVE=$(node -e "const u=require('fs').readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)$/m)[1].trim().replace(/^['\\\"]|['\\\"]$/g,''); console.log(u.match(/\\/([^/?]+)(?:\\?|$)/)[1]);")
+    DB_NAME_LIVE=$(grep '^DATABASE_URL=' .env | head -n1 | tr -d '\\042\\047' | awk -F/ '{split($NF,a,"?"); print a[1]}')
     mkdir -p backups
     sudo -u postgres pg_dump "$DB_NAME_LIVE" | gzip > "backups/pre_deploy_$(date +%Y%m%d_%H%M%S).sql.gz"
     npm install --silent
@@ -105,7 +105,7 @@ if (target === 'backend') {
     
     echo "=== SETTING UP BACKEND ==="
     cd backend
-    DB_NAME_LIVE=$(node -e "const u=require('fs').readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)$/m)[1].trim().replace(/^['\\\"]|['\\\"]$/g,''); console.log(u.match(/\\/([^/?]+)(?:\\?|$)/)[1]);")
+    DB_NAME_LIVE=$(grep '^DATABASE_URL=' .env | head -n1 | tr -d '\\042\\047' | awk -F/ '{split($NF,a,"?"); print a[1]}')
     mkdir -p backups
     sudo -u postgres pg_dump "$DB_NAME_LIVE" | gzip > "backups/pre_deploy_$(date +%Y%m%d_%H%M%S).sql.gz"
     npm install --silent
