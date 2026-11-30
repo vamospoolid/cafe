@@ -529,6 +529,8 @@ router.get('/delivery-queue', authenticateToken, requirePermission(['pos.view', 
     let qrisPendingTotal = 0;
     let internalDeliveryFeeToday = 0;
     let externalDeliveryFeeToday = 0;
+    let internalDeliveryFeePending = 0;
+    let externalDeliveryFeePending = 0;
 
     const courierMap = new Map<string, {
       courierName: string;
@@ -564,6 +566,8 @@ router.get('/delivery-queue', authenticateToken, requirePermission(['pos.view', 
       }
 
       if (o.status === 'Pending') {
+        if (cType === 'EXTERNAL') externalDeliveryFeePending += fee;
+        else internalDeliveryFeePending += fee;
         const pm = String(o.paymentMethod || 'COD').toUpperCase();
         if (pm === 'QRIS_PENDING') {
           qrisPendingCount++;
@@ -637,6 +641,8 @@ router.get('/delivery-queue', authenticateToken, requirePermission(['pos.view', 
         qrisPendingTotal,
         internalDeliveryFeeToday,
         externalDeliveryFeeToday,
+        internalDeliveryFeePending,
+        externalDeliveryFeePending,
         courierSettlements: Array.from(courierMap.values()).sort((a, b) => b.totalCollect - a.totalCollect)
       }
     });

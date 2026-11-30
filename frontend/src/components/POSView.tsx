@@ -97,6 +97,12 @@ export const POSView = () => {
         setSelectedTableIds([tId]);
         setOrderType('Dine In');
       }
+      return;
+    }
+    const paramOrderType = searchParams.get('orderType');
+    if (paramOrderType === 'Delivery' || paramOrderType === 'Take Away' || paramOrderType === 'Dine In') {
+      setOrderType(paramOrderType);
+      if (paramOrderType !== 'Dine In') clearSelectedTables();
     }
   }, [searchParams]);
 
