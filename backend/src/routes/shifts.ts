@@ -24,9 +24,15 @@ const DEMO_TENANT_SLUGS = new Set([
   'sewabajubodo'
 ]);
 
-// Helper untuk menghitung jumlah bersih yang dibayarkan saat pelunasan Order (dikurangi DP reservasi yang sudah masuk ke CashFlow saat booking)
+// Helper untuk menghitung jumlah bersih hak kas kafe saat pelunasan Order:
+// - Dikurangi DP reservasi (sudah masuk CashFlow saat booking)
+// - Dikurangi ongkir kurir EKSTERNAL (titipan kurir, bukan pendapatan kas laci kafe; kurir INTERNAL tetap masuk kas)
 const getNetOrderAmount = (o: any): number => {
-  return Math.max(0, Number(o?.total || 0) - Number(o?.dpApplied || 0));
+  const externalCourierFee =
+    o?.orderType === 'Delivery' && String(o?.courierType || '').toUpperCase() === 'EXTERNAL'
+      ? Math.max(0, Number(o?.deliveryFee || 0))
+      : 0;
+  return Math.max(0, Number(o?.total || 0) - Number(o?.dpApplied || 0) - externalCourierFee);
 };
 
 // Shared helpers untuk menghitung porsi kas per metode pembayaran
@@ -131,7 +137,7 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
             { paidAt: null, createdAt: { gte: earliestOpen, lte: latestClose } }
           ]
         },
-        select: { status: true, paymentMethod: true, total: true, dpApplied: true, paidAt: true, createdAt: true }
+        select: { status: true, paymentMethod: true, total: true, dpApplied: true, orderType: true, courierType: true, deliveryFee: true, paidAt: true, createdAt: true }
       }),
       prisma.cashFlow.findMany({
         where: { tenantId, date: { gte: earliestOpen, lte: latestClose } },
@@ -497,6 +503,19 @@ router.get('/current-summary', authenticateToken, async (req: Request, res: Resp
       });
     }
 
+    const internalDeliveryFeeTotal = activeOrders
+      .filter(o => o.orderType === 'Delivery' && String(o.courierType || 'INTERNAL').toUpperCase() !== 'EXTERNAL')
+      .reduce((sum, o) => sum + Math.max(0, Number(o.deliveryFee || 0)), 0);
+    const externalDeliveryFeeTotal = activeOrders
+      .filter(o => o.orderType === 'Delivery' && String(o.courierType || '').toUpperCase() === 'EXTERNAL')
+      .reduce((sum, o) => sum + Math.max(0, Number(o.deliveryFee || 0)), 0);
+    const codPendingOrders = await prisma.order.findMany({
+      where: { tenantId, orderType: 'Delivery', status: 'Pending' },
+      select: { total: true }
+    });
+    const codPendingCount = codPendingOrders.length;
+    const codPendingTotal = codPendingOrders.reduce((s, o) => s + Math.max(0, Number(o.total || 0)), 0);
+
     res.json({
       activeShift,
       isBlindMode: false,
@@ -511,7 +530,11 @@ router.get('/current-summary', authenticateToken, async (req: Request, res: Resp
       manualCashIn,
       manualCashOut,
       cashDebtIncome,
-      nonCashDebtIncome
+      nonCashDebtIncome,
+      internalDeliveryFeeTotal,
+      externalDeliveryFeeTotal,
+      codPendingCount,
+      codPendingTotal
     });
   } catch (error) {
     console.error(error);

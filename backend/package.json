@@ -6,11 +6,12 @@
   "scripts": {
     "build": "tsc",
     "dev": "nodemon",
-    "test": "node scripts/test_tahap1_security.js && node scripts/test_tahap2_isolation.js && node scripts/test_tahap3_financial_integrity.js && node scripts/test_tahap4_launch_hardening.js && node scripts/test_fase0_cafe_tenant_isolation.js && node scripts/test_fase1_cafe_no_hardcode.js && node scripts/test_fase2_cafe_business_integrity.js && node scripts/test_fase3_cafe_self_serve.js && node scripts/test_fase4_production_readiness.js && node scripts/test_phase7_cross_tenant_isolation.js",
+    "test": "node scripts/test_tahap1_security.js && node scripts/test_tahap2_isolation.js && node scripts/test_tahap3_financial_integrity.js && node scripts/test_tahap4_launch_hardening.js && node scripts/test_cafe_delivery_cod_qris.js && node scripts/test_fase0_cafe_tenant_isolation.js && node scripts/test_fase1_cafe_no_hardcode.js && node scripts/test_fase2_cafe_business_integrity.js && node scripts/test_fase3_cafe_self_serve.js && node scripts/test_fase4_production_readiness.js && node scripts/test_phase7_cross_tenant_isolation.js",
     "test:tahap1": "node scripts/test_tahap1_security.js",
     "test:tahap2": "node scripts/test_tahap2_isolation.js",
     "test:tahap3": "node scripts/test_tahap3_financial_integrity.js",
     "test:tahap4": "node scripts/test_tahap4_launch_hardening.js",
+    "test:delivery": "node scripts/test_cafe_delivery_cod_qris.js",
     "test:isolation": "node scripts/test_fase0_cafe_tenant_isolation.js && node scripts/test_phase7_cross_tenant_isolation.js",
     "test:fase1": "node scripts/test_fase1_cafe_no_hardcode.js",
     "test:fase2": "node scripts/test_fase2_cafe_business_integrity.js",

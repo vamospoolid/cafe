@@ -388,6 +388,9 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
     });
 
     let totalRevenue = 0;
+    let totalDeliveryFeeInternal = 0;
+    let totalDeliveryFeeExternal = 0;
+    let deliveryOrderCount = 0;
     let totalHpp = 0;
     let totalServiceTime = 0;
     let servedCount = 0;
@@ -414,7 +417,17 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
     }
 
     todayOrders.forEach(order => {
-      totalRevenue += order.total;
+      const fee = order.orderType === 'Delivery' ? Math.max(0, Number(order.deliveryFee || 0)) : 0;
+      const menuRevenue = Math.max(0, Number(order.total || 0) - fee);
+      totalRevenue += menuRevenue;
+      if (order.orderType === 'Delivery') {
+        deliveryOrderCount += 1;
+        if (String(order.courierType || '').toUpperCase() === 'EXTERNAL') {
+          totalDeliveryFeeExternal += fee;
+        } else {
+          totalDeliveryFeeInternal += fee;
+        }
+      }
       
       // Calculate HPP
       order.items.forEach(item => {
@@ -682,6 +695,14 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
 
     res.json({
       revenue: totalRevenue,
+      menuRevenue: totalRevenue,
+      deliveryFeeSummary: {
+        deliveryOrderCount,
+        internal: totalDeliveryFeeInternal,
+        external: totalDeliveryFeeExternal,
+        total: totalDeliveryFeeInternal + totalDeliveryFeeExternal,
+        grossCollected: totalRevenue + totalDeliveryFeeInternal + totalDeliveryFeeExternal
+      },
       profit: totalProfit,
       transactions: totalTransactions,
       averageServiceTime: avgServiceTime,
@@ -753,6 +774,9 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
     });
 
     let totalRevenue = 0;
+    let totalDeliveryFeeInternal = 0;
+    let totalDeliveryFeeExternal = 0;
+    let deliveryOrderCount = 0;
     let totalHpp = 0;
     let totalDiscounts = 0;
     let totalTax = 0;
@@ -771,6 +795,7 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
 
     let periodDineIn = 0;
     let periodTakeaway = 0;
+    let periodDelivery = 0;
     let periodQrisTotal = 0;
     let periodQrisCount = 0;
 
@@ -780,16 +805,25 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
     const otherStats = { revenue: 0, qty: 0, cost: 0, profit: 0, margin: 0, percentage: 0 };
 
     orders.forEach(order => {
-      totalRevenue += order.total;
+      const fee = order.orderType === 'Delivery' ? Math.max(0, Number(order.deliveryFee || 0)) : 0;
+      const menuRev = Math.max(0, Number(order.total || 0) - fee);
+      totalRevenue += menuRev;
       totalDiscounts += order.discount;
       totalTax += order.tax;
       totalServiceCharge += order.serviceCharge;
 
-      // Dine-in vs Takeaway
-      if (order.tableId !== null) {
-        periodDineIn += order.total;
+      if (order.orderType === 'Delivery') {
+        deliveryOrderCount += 1;
+        if (String(order.courierType || '').toUpperCase() === 'EXTERNAL') {
+          totalDeliveryFeeExternal += fee;
+        } else {
+          totalDeliveryFeeInternal += fee;
+        }
+        periodDelivery += menuRev;
+      } else if (order.tableId !== null) {
+        periodDineIn += menuRev;
       } else {
-        periodTakeaway += order.total;
+        periodTakeaway += menuRev;
       }
 
       // Payments breakdown
@@ -1083,6 +1117,10 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
       growth: growthPercent,
       dineIn: periodDineIn,
       takeaway: periodTakeaway,
+      delivery: periodDelivery,
+      deliveryFeeInternal: totalDeliveryFeeInternal,
+      deliveryFeeExternal: totalDeliveryFeeExternal,
+      deliveryFeeTotal: totalDeliveryFeeInternal + totalDeliveryFeeExternal,
       qrisTotal: periodQrisTotal,
       qrisCount: periodQrisCount
     };
@@ -1161,6 +1199,12 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
     res.json({
       summary: {
         revenue: totalRevenue,
+        menuRevenue: totalRevenue,
+        deliveryOrderCount,
+        deliveryFeeInternal: totalDeliveryFeeInternal,
+        deliveryFeeExternal: totalDeliveryFeeExternal,
+        deliveryFeeTotal: totalDeliveryFeeInternal + totalDeliveryFeeExternal,
+        grossCollected: totalRevenue + totalDeliveryFeeInternal + totalDeliveryFeeExternal,
         profit: totalProfit,
         netIncome: periodNetIncome,
         hpp: totalHpp,
@@ -1270,13 +1314,24 @@ router.get('/accounting', authenticateToken, async (req: Request, res: Response)
 
     // --- Kalkulasi Laba Rugi (Profit & Loss) ---
     let salesRevenue = 0;
+    let deliveryFeeInternal = 0;
+    let deliveryFeeExternal = 0;
     let salesDiscount = 0;
     let salesTax = 0;
     let salesService = 0;
     let totalHpp = 0;
 
     orders.forEach(o => {
-      salesRevenue += o.total;
+      const fee = o.orderType === 'Delivery' ? Math.max(0, Number(o.deliveryFee || 0)) : 0;
+      const menuRevenue = Math.max(0, Number(o.total || 0) - fee);
+      salesRevenue += menuRevenue;
+      if (fee > 0) {
+        if (String(o.courierType || '').toUpperCase() === 'EXTERNAL') {
+          deliveryFeeExternal += fee;
+        } else {
+          deliveryFeeInternal += fee;
+        }
+      }
       salesDiscount += o.discount;
       salesTax += o.tax;
       salesService += o.serviceCharge;
@@ -1335,7 +1390,7 @@ router.get('/accounting', authenticateToken, async (req: Request, res: Response)
       }
     });
 
-    const operatingRevenue = salesRevenue + otherRevenue + shiftOverage;
+    const operatingRevenue = salesRevenue + deliveryFeeInternal + otherRevenue + shiftOverage;
     const grossProfit = operatingRevenue - totalHpp;
     const operatingExpenses = opexAmount + shiftShortage;
     const netIncome = grossProfit - operatingExpenses;
@@ -1343,6 +1398,8 @@ router.get('/accounting', authenticateToken, async (req: Request, res: Response)
     const profitLoss = {
       operatingRevenue,
       salesRevenue,
+      deliveryFeeRevenue: deliveryFeeInternal,
+      deliveryFeeExternal,
       otherRevenue,
       otherRevenueBreakdown,
       shiftOverage,
@@ -1360,16 +1417,17 @@ router.get('/accounting', authenticateToken, async (req: Request, res: Response)
     const cashFlow = {
       inflow: {
         salesReceipts: salesRevenue,
+        deliveryReceipts: deliveryFeeInternal,
         otherReceipts: otherRevenue,
         overages: shiftOverage,
-        total: salesRevenue + otherRevenue + shiftOverage
+        total: salesRevenue + deliveryFeeInternal + otherRevenue + shiftOverage
       },
       outflow: {
         opexPayments: opexAmount,
         shortages: shiftShortage,
         total: opexAmount + shiftShortage
       },
-      netCashFlow: (salesRevenue + otherRevenue + shiftOverage) - (opexAmount + shiftShortage)
+      netCashFlow: (salesRevenue + deliveryFeeInternal + otherRevenue + shiftOverage) - (opexAmount + shiftShortage)
     };
 
     // --- Generator Jurnal Akuntansi (General Ledger Journals) ---
@@ -1377,6 +1435,8 @@ router.get('/accounting', authenticateToken, async (req: Request, res: Response)
 
     // Jurnal untuk Penjualan Kasir & HPP
     orders.forEach(o => {
+      const fee = o.orderType === 'Delivery' ? Math.max(0, Number(o.deliveryFee || 0)) : 0;
+      const isExternalCourier = String(o.courierType || '').toUpperCase() === 'EXTERNAL';
       // 1. Jurnal Pembayaran Penjualan
       journals.push({
         date: o.createdAt,
@@ -1387,7 +1447,16 @@ router.get('/accounting', authenticateToken, async (req: Request, res: Response)
           ...(o.discount > 0 ? [{ account: '6-2000 - Beban Diskon Penjualan', debit: o.discount, credit: 0 }] : []),
           { account: '4-1000 - Pendapatan Penjualan', debit: 0, credit: o.subtotal },
           ...(o.tax > 0 ? [{ account: '2-1000 - Utang Pajak Restoran (PB1)', debit: 0, credit: o.tax }] : []),
-          ...(o.serviceCharge > 0 ? [{ account: '4-2000 - Pendapatan Service Charge', debit: 0, credit: o.serviceCharge }] : [])
+          ...(o.serviceCharge > 0 ? [{ account: '4-2000 - Pendapatan Service Charge', debit: 0, credit: o.serviceCharge }] : []),
+          ...(fee > 0
+            ? [{
+                account: isExternalCourier
+                  ? '2-2000 - Titipan Ongkir Kurir Eksternal'
+                  : '4-3000 - Pendapatan Ongkir (Kurir Internal)',
+                debit: 0,
+                credit: fee
+              }]
+            : [])
         ]
       });
 

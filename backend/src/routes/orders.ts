@@ -9,7 +9,7 @@ import prisma from '../db';
 
 const router = Router();
 
-import { getLocalDateRange, getCustomDateRange, getLocalOrderDatePrefix } from '../utils/dateHelper';
+import { getLocalDateRange, getCustomDateRange, getLocalOrderDatePrefix, getTodayDateStr } from '../utils/dateHelper';
 import { calculateOrderTotals } from '../utils/orderPricing';
 import { verifyTableQrToken, signReceiptToken } from '../utils/publicTokens';
 
@@ -114,7 +114,7 @@ export const enrichOrderWithJoinedTables = async (order: any, txPrisma: any = pr
       order.joinedTables = joined;
       order.joinedTableNumbers = joined.map((t: any) => t.tableNo);
     }
-  } catch (e) {}
+  } catch (e) { }
   return order;
 };
 
@@ -319,7 +319,7 @@ export const generateOrderNumber = async (tenantId?: string | null, tzOffset?: n
       const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true, name: true } });
       const rawCode = tenant?.slug || tenant?.name || tenantId;
       tenantCode = rawCode.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'ORD';
-    } catch (_) {}
+    } catch (_) { }
   }
   const prefix = `ORD-${tenantCode}-${dateString}`;
 
@@ -425,7 +425,7 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
         return res.json(normalizedOrders);
       }
     }
-    
+
     if (active === 'true') {
       whereCondition.OR = [
         { status: 'Pending' },
@@ -437,7 +437,7 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
     } else if (status) {
       whereCondition.status = status;
     }
-    
+
     if (date) {
       // Filter by specific local date (YYYY-MM-DD)
       const { startUtc, endUtc } = getLocalDateRange(date as string, tzOffset as string);
@@ -467,11 +467,182 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
       },
       orderBy: { id: 'desc' }
     });
-    
+
     res.json(orders);
   } catch (error) {
     console.error('Fetch Orders Error:', error);
     res.status(500).json({ error: 'Gagal mengambil riwayat transaksi' });
+  }
+});
+
+// ─── GET /api/orders/delivery-queue — Antrean Pengantaran Kafe & Rekap Setoran COD per Kurir ───
+router.get('/delivery-queue', authenticateToken, requirePermission(['pos.view', 'pos.create']), async (req: Request, res: Response) => {
+  try {
+    const user = (req as any).user;
+    const tenantId = (req as any).tenantId || user?.tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia.', code: 'MISSING_TENANT_CONTEXT' });
+    }
+
+    const filter = String(req.query.filter || 'active').toLowerCase();
+    const courierQuery = String(req.query.courierName || '').trim().toLowerCase();
+    const searchQuery = String(req.query.search || '').trim().toLowerCase();
+
+    const tzOffsetParam = (req.query.tzOffset as string) || -420;
+    const { startUtc: todayStart, endUtc: todayEnd } = getLocalDateRange(getTodayDateStr(tzOffsetParam), tzOffsetParam);
+
+    const allDeliveryOrders = await prisma.order.findMany({
+      where: {
+        tenantId,
+        orderType: 'Delivery',
+        status: { not: 'Void' },
+        OR: [
+          { status: 'Pending' },
+          { deliveryStatus: { not: 'DELIVERED' } },
+          { createdAt: { gte: todayStart, lte: todayEnd } }
+        ]
+      },
+      include: {
+        user: { select: { name: true, username: true } },
+        customer: { select: { id: true, name: true, phone: true } },
+        voucher: { select: { code: true } },
+        items: {
+          include: {
+            product: { select: { id: true, name: true, imageUrl: true } }
+          }
+        }
+      },
+      orderBy: [{ status: 'desc' }, { createdAt: 'desc' }]
+    });
+
+    const isToday = (dt: Date) => dt >= todayStart && dt <= todayEnd;
+
+    let activeCount = 0;
+    let pendingCount = 0;
+    let cookingCount = 0;
+    let readyCount = 0;
+    let onDeliveryCount = 0;
+    let deliveredTodayCount = 0;
+    let codUnpaidCount = 0;
+    let codUnpaidTotal = 0;
+    let qrisPendingCount = 0;
+    let qrisPendingTotal = 0;
+    let internalDeliveryFeeToday = 0;
+    let externalDeliveryFeeToday = 0;
+
+    const courierMap = new Map<string, {
+      courierName: string;
+      courierType: 'INTERNAL' | 'EXTERNAL';
+      courierPhone: string;
+      orderCount: number;
+      totalCollect: number;
+      menuNetToCafe: number;
+      internalDeliveryFee: number;
+      externalCourierFee: number;
+      orderIds: number[];
+    }>();
+
+    for (const o of allDeliveryOrders) {
+      const ds = (o.deliveryStatus || 'PENDING').toUpperCase();
+      const cType: 'INTERNAL' | 'EXTERNAL' = String(o.courierType || 'INTERNAL').toUpperCase() === 'EXTERNAL' ? 'EXTERNAL' : 'INTERNAL';
+      const fee = Math.max(0, Number(o.deliveryFee || 0));
+      const totalAmt = Math.max(0, Number(o.total || 0));
+      const menuAmt = Math.max(0, totalAmt - fee);
+
+      if (ds !== 'DELIVERED' || o.status === 'Pending') {
+        activeCount++;
+      }
+      if (ds === 'PENDING') pendingCount++;
+      else if (ds === 'COOKING') cookingCount++;
+      else if (ds === 'READY') readyCount++;
+      else if (ds === 'ON_DELIVERY') onDeliveryCount++;
+      else if (ds === 'DELIVERED' && isToday(o.deliveredAt || o.updatedAt)) deliveredTodayCount++;
+
+      if (o.status === 'Paid' && isToday(o.paidAt || o.createdAt)) {
+        if (cType === 'EXTERNAL') externalDeliveryFeeToday += fee;
+        else internalDeliveryFeeToday += fee;
+      }
+
+      if (o.status === 'Pending') {
+        const pm = String(o.paymentMethod || 'COD').toUpperCase();
+        if (pm === 'QRIS_PENDING') {
+          qrisPendingCount++;
+          qrisPendingTotal += totalAmt;
+        } else {
+          codUnpaidCount++;
+          codUnpaidTotal += totalAmt;
+          const cName = (o.courierName || 'Belum Ditugaskan').trim();
+          const mapKey = `${cName.toLowerCase()}::${cType}`;
+          const existing = courierMap.get(mapKey) || {
+            courierName: cName,
+            courierType: cType,
+            courierPhone: o.courierPhone || '',
+            orderCount: 0,
+            totalCollect: 0,
+            menuNetToCafe: 0,
+            internalDeliveryFee: 0,
+            externalCourierFee: 0,
+            orderIds: []
+          };
+          existing.orderCount += 1;
+          existing.totalCollect += totalAmt;
+          existing.menuNetToCafe += menuAmt;
+          if (cType === 'EXTERNAL') existing.externalCourierFee += fee;
+          else existing.internalDeliveryFee += fee;
+          if (!existing.courierPhone && o.courierPhone) existing.courierPhone = o.courierPhone;
+          existing.orderIds.push(o.id);
+          courierMap.set(mapKey, existing);
+        }
+      }
+    }
+
+    const filteredOrders = allDeliveryOrders.filter((o) => {
+      const ds = (o.deliveryStatus || 'PENDING').toUpperCase();
+      if (filter === 'active') {
+        if (ds === 'DELIVERED' && o.status === 'Paid') return false;
+      } else if (filter === 'cod_unpaid') {
+        if (o.status !== 'Pending') return false;
+      } else if (filter === 'delivered') {
+        if (ds !== 'DELIVERED') return false;
+      }
+      if (courierQuery && !String(o.courierName || '').toLowerCase().includes(courierQuery)) {
+        return false;
+      }
+      if (searchQuery) {
+        const hay = [
+          o.orderNumber,
+          o.trackingCode,
+          o.customerName,
+          o.customerPhone,
+          o.deliveryAddress,
+          o.courierName
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(searchQuery)) return false;
+      }
+      return true;
+    });
+
+    res.json({
+      orders: filteredOrders,
+      summary: {
+        activeCount,
+        pendingCount,
+        cookingCount,
+        readyCount,
+        onDeliveryCount,
+        deliveredTodayCount,
+        codUnpaidCount,
+        codUnpaidTotal,
+        qrisPendingCount,
+        qrisPendingTotal,
+        internalDeliveryFeeToday,
+        externalDeliveryFeeToday,
+        courierSettlements: Array.from(courierMap.values()).sort((a, b) => b.totalCollect - a.totalCollect)
+      }
+    });
+  } catch (error) {
+    console.error('Delivery Queue Error:', error);
+    res.status(500).json({ error: 'Gagal memuat antrean pengantaran delivery' });
   }
 });
 
@@ -843,7 +1014,7 @@ router.post('/dinein', async (req: Request, res: Response) => {
           status: 'Pending',
           kdsStatus: shouldAutoServe ? 'Served' : 'Pending',
           servedAt: shouldAutoServe ? new Date() : null,
-          
+
           items: {
             create: verifiedOrderItems
           }
@@ -928,7 +1099,7 @@ router.post('/dinein', async (req: Request, res: Response) => {
         try {
           const tb = await prisma.table.findUnique({ where: { id: resolvedTableId }, select: { tableNo: true } });
           if (tb) resolvedTableNo = tb.tableNo;
-        } catch (_) {}
+        } catch (_) { }
       }
 
       emitToTenant(result.tenantId, 'order:new', {
@@ -1018,15 +1189,15 @@ router.post('/sync', authenticateToken, requirePermission('pos.create'), async (
     let skippedDuplicateCount = 0;
 
     for (const orderData of orders) {
-      const { 
+      const {
         offlineId,
-        customerName, 
-        customerPhone, 
-        tableId, 
-        items, 
-        subtotal, 
-        tax, 
-        serviceCharge, 
+        customerName,
+        customerPhone,
+        tableId,
+        items,
+        subtotal,
+        tax,
+        serviceCharge,
         total,
         discount,
         customerId,
@@ -1117,296 +1288,296 @@ router.post('/sync', authenticateToken, requirePermission('pos.create'), async (
             }
           }
 
-        let finalCustomerId = customerId ? Number(customerId) : null;
-        if (!finalCustomerId && customerPhone) {
-          let cust = await tx.customer.findFirst({ where: { phone: customerPhone, tenantId } });
-          // Auto-save sebagai member HANYA jika ada nama + phone yang valid
-          // (bukan nama generik walk-in)
-          const genericNames = ['pelanggan umum', 'pelanggan walk-in', 'pelanggan', 'tamu', 'guest'];
-          const isRealName = customerName && !genericNames.includes(customerName.trim().toLowerCase());
-          if (!cust && isRealName) {
-            try {
-              cust = await tx.customer.create({
-                data: {
-                  tenantId,
-                  name: customerName.trim(),
-                  phone: customerPhone.trim(),
-                  points: 0,
-                  tier: 'Bronze',
-                  totalSpent: 0
+          let finalCustomerId = customerId ? Number(customerId) : null;
+          if (!finalCustomerId && customerPhone) {
+            let cust = await tx.customer.findFirst({ where: { phone: customerPhone, tenantId } });
+            // Auto-save sebagai member HANYA jika ada nama + phone yang valid
+            // (bukan nama generik walk-in)
+            const genericNames = ['pelanggan umum', 'pelanggan walk-in', 'pelanggan', 'tamu', 'guest'];
+            const isRealName = customerName && !genericNames.includes(customerName.trim().toLowerCase());
+            if (!cust && isRealName) {
+              try {
+                cust = await tx.customer.create({
+                  data: {
+                    tenantId,
+                    name: customerName.trim(),
+                    phone: customerPhone.trim(),
+                    points: 0,
+                    tier: 'Bronze',
+                    totalSpent: 0
+                  }
+                });
+              } catch (createErr: any) {
+                // P2002: unique constraint â€” customer sudah ada (race condition), coba fetch ulang
+                if (createErr.code === 'P2002') {
+                  cust = await tx.customer.findFirst({ where: { phone: customerPhone, tenantId } });
+                } else {
+                  console.error('[Orders] Customer auto-create error (non-fatal):', createErr.message);
                 }
-              });
-            } catch (createErr: any) {
-              // P2002: unique constraint â€” customer sudah ada (race condition), coba fetch ulang
-              if (createErr.code === 'P2002') {
-                cust = await tx.customer.findFirst({ where: { phone: customerPhone, tenantId } });
-              } else {
-                console.error('[Orders] Customer auto-create error (non-fatal):', createErr.message);
               }
             }
-          }
-          if (cust) {
-            finalCustomerId = cust.id;
-          }
-        }
-
-        const dateCreated = createdAt ? new Date(createdAt) : new Date();
-        const datePaid = paidAt ? new Date(paidAt) : (isPaid ? new Date() : null);
-
-        // Kurangi Stok Produk & Bahan Baku (Advanced Mode)
-        const settings = tenantId ? await tx.settings.findFirst({ where: { tenantId } }) : null;
-        const isAdvancedMode = settings?.ingredientTrackingEnabled ?? false;
-        const hasTable = Boolean(tableId);
-        const shouldAutoServe = !hasTable && (!settings || (settings as any).autoCompleteKDSOnPay || (settings as any).enableKDS === false);
-
-        // Validasi kepemilikan tableId & customerId bila disertakan
-        let validatedSyncTableId: number | null = null;
-        if (tableId) {
-          const tb = await tx.table.findFirst({ where: { id: Number(tableId), tenantId, deletedAt: null }, select: { id: true } });
-          if (!tb) throw new Error('Meja offline sync tidak ditemukan pada tenant ini.');
-          validatedSyncTableId = tb.id;
-        }
-        if (finalCustomerId) {
-          const cs = await tx.customer.findFirst({ where: { id: finalCustomerId, tenantId }, select: { id: true } });
-          if (!cs) throw new Error('Pelanggan offline sync tidak ditemukan pada tenant ini.');
-        }
-
-        // Hitung ulang total secara otoritatif di server (abaikan manipulasi harga negatif/nol)
-        const syncPricingItems = items.map((item: any) => {
-          const serverProd = productMap.get(Number(item.productId));
-          const serverPrice = Number(serverProd?.sellPrice || 0);
-          const rawOfflinePrice = Number(item.price || 0);
-          const effectiveUnitPrice = rawOfflinePrice > 0 ? rawOfflinePrice : serverPrice;
-          return {
-            productId: Number(item.productId),
-            qty: Number(item.qty),
-            price: effectiveUnitPrice,
-            buyPrice: buyPriceMap.get(Number(item.productId)) || 0,
-            subtotal: Math.round(effectiveUnitPrice * Number(item.qty)),
-            notes: item.notes
-          };
-        });
-        const syncServerPricing = calculateOrderTotals(
-          syncPricingItems.map((si: any) => ({ price: si.price, qty: si.qty })),
-          {
-            discount: Math.max(0, Number(discount) || 0),
-            taxRate: settings?.taxRate ?? 0,
-            serviceChargeRate: settings?.serviceCharge ?? 0,
-            includeTax: settings?.includeTax ?? false
-          }
-        );
-
-        // Buat Order Induk
-        const createdOrder = await tx.order.create({
-          data: {
-            tenantId: tenantId || null,
-            outletId: outletId || null,
-            orderNumber,
-            offlineId,
-            customerName: customerName || 'Pelanggan',
-            customerPhone,
-            customerId: finalCustomerId,
-            tableId: validatedSyncTableId,
-            userId,
-            subtotal: syncServerPricing.subtotal,
-            discount: syncServerPricing.discount,
-            tax: syncServerPricing.tax,
-            serviceCharge: syncServerPricing.serviceCharge,
-            total: syncServerPricing.total,
-            paymentMethod: isPaid ? paymentMethod : null,
-            status: isPaid ? 'Paid' : 'Pending',
-            kdsStatus: (isPaid && shouldAutoServe) ? 'Served' : 'Pending',
-            servedAt: (isPaid && shouldAutoServe) ? datePaid : null,
-            createdAt: dateCreated,
-            paidAt: datePaid,
-            
-            items: {
-              create: syncPricingItems.map((si: any) => ({
-                tenantId: tenantId || null,
-                outletId: outletId || null,
-                productId: si.productId,
-                qty: si.qty,
-                price: si.price,
-                buyPrice: si.buyPrice,
-                subtotal: si.subtotal,
-                notes: si.notes
-              }))
+            if (cust) {
+              finalCustomerId = cust.id;
             }
-          },
-          include: { items: true, table: true }
-        });
+          }
 
-        for (const item of items) {
-          // Kurangi stok bahan baku berdasarkan resep produk jika tersedia
-          const recipes = await tx.recipeItem.findMany({
-            where: { productId: Number(item.productId) }
+          const dateCreated = createdAt ? new Date(createdAt) : new Date();
+          const datePaid = paidAt ? new Date(paidAt) : (isPaid ? new Date() : null);
+
+          // Kurangi Stok Produk & Bahan Baku (Advanced Mode)
+          const settings = tenantId ? await tx.settings.findFirst({ where: { tenantId } }) : null;
+          const isAdvancedMode = settings?.ingredientTrackingEnabled ?? false;
+          const hasTable = Boolean(tableId);
+          const shouldAutoServe = !hasTable && (!settings || (settings as any).autoCompleteKDSOnPay || (settings as any).enableKDS === false);
+
+          // Validasi kepemilikan tableId & customerId bila disertakan
+          let validatedSyncTableId: number | null = null;
+          if (tableId) {
+            const tb = await tx.table.findFirst({ where: { id: Number(tableId), tenantId, deletedAt: null }, select: { id: true } });
+            if (!tb) throw new Error('Meja offline sync tidak ditemukan pada tenant ini.');
+            validatedSyncTableId = tb.id;
+          }
+          if (finalCustomerId) {
+            const cs = await tx.customer.findFirst({ where: { id: finalCustomerId, tenantId }, select: { id: true } });
+            if (!cs) throw new Error('Pelanggan offline sync tidak ditemukan pada tenant ini.');
+          }
+
+          // Hitung ulang total secara otoritatif di server (abaikan manipulasi harga negatif/nol)
+          const syncPricingItems = items.map((item: any) => {
+            const serverProd = productMap.get(Number(item.productId));
+            const serverPrice = Number(serverProd?.sellPrice || 0);
+            const rawOfflinePrice = Number(item.price || 0);
+            const effectiveUnitPrice = rawOfflinePrice > 0 ? rawOfflinePrice : serverPrice;
+            return {
+              productId: Number(item.productId),
+              qty: Number(item.qty),
+              price: effectiveUnitPrice,
+              buyPrice: buyPriceMap.get(Number(item.productId)) || 0,
+              subtotal: Math.round(effectiveUnitPrice * Number(item.qty)),
+              notes: item.notes
+            };
           });
-          const hasRecipe = recipes.length > 0;
+          const syncServerPricing = calculateOrderTotals(
+            syncPricingItems.map((si: any) => ({ price: si.price, qty: si.qty })),
+            {
+              discount: Math.max(0, Number(discount) || 0),
+              taxRate: settings?.taxRate ?? 0,
+              serviceChargeRate: settings?.serviceCharge ?? 0,
+              includeTax: settings?.includeTax ?? false
+            }
+          );
 
-          // Hanya kurangi product.stock jika TIDAK ada resep bahan baku (Advanced Mode)
-          if (!hasRecipe) {
-            await tx.product.updateMany({
-              where: {
-                id: Number(item.productId),
-                tenantId
-              },
-              data: { stock: { decrement: Number(item.qty) } }
-            });
-          }
-
-          for (const recipe of recipes) {
-            const used = recipe.qtyPerServing * Number(item.qty);
-            await tx.ingredient.update({
-              where: { id: recipe.ingredientId },
-              data: { stock: { decrement: used } }
-            });
-            await tx.ingredientLog.create({
-              data: {
-                tenantId: tenantId || null,
-                outletId: outletId || null,
-                ingredientId: recipe.ingredientId,
-                change: -used,
-                type: 'Produksi',
-                description: `Order ${orderNumber} (Sync Offline)`,
-                referenceId: orderNumber
-              }
-            });
-          }
-
-          // Kurangi stok bahan baku modifier/addon berbayar jika ada
-          await deductModifierIngredients(tx, item, tenantId, outletId, orderNumber, 'Sync Offline');
-        }
-
-        // Poin Loyalitas (gunakan createdOrder.total hasil perhitungan server)
-        if (finalCustomerId && isPaid) {
-          if (pointsUsed && pointsUsed > 0) {
-            await processLoyaltyRedemption(tx, finalCustomerId, Number(pointsUsed), orderNumber, tenantId);
-          }
-          await processLoyaltyEarnings(tx, finalCustomerId, Number(createdOrder.total), orderNumber, tenantId);
-        }
-
-        // Piutang
-        if (isPaid && paymentMethod === 'Piutang') {
-          if (!finalCustomerId) {
-            throw new Error('Pelanggan (Member) wajib dipilih untuk transaksi Piutang');
-          }
-          await tx.debt.create({
+          // Buat Order Induk
+          const createdOrder = await tx.order.create({
             data: {
               tenantId: tenantId || null,
+              outletId: outletId || null,
+              orderNumber,
+              offlineId,
+              customerName: customerName || 'Pelanggan',
+              customerPhone,
               customerId: finalCustomerId,
-              orderId: createdOrder.id,
-              amount: Number(createdOrder.total),
-              remaining: Number(createdOrder.total),
-              status: 'Belum Lunas',
-              dueDate: orderData.dueDate ? new Date(orderData.dueDate) : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
-              notes: orderData.debtNotes || null
+              tableId: validatedSyncTableId,
+              userId,
+              subtotal: syncServerPricing.subtotal,
+              discount: syncServerPricing.discount,
+              tax: syncServerPricing.tax,
+              serviceCharge: syncServerPricing.serviceCharge,
+              total: syncServerPricing.total,
+              paymentMethod: isPaid ? paymentMethod : null,
+              status: isPaid ? 'Paid' : 'Pending',
+              kdsStatus: (isPaid && shouldAutoServe) ? 'Served' : 'Pending',
+              servedAt: (isPaid && shouldAutoServe) ? datePaid : null,
+              createdAt: dateCreated,
+              paidAt: datePaid,
+
+              items: {
+                create: syncPricingItems.map((si: any) => ({
+                  tenantId: tenantId || null,
+                  outletId: outletId || null,
+                  productId: si.productId,
+                  qty: si.qty,
+                  price: si.price,
+                  buyPrice: si.buyPrice,
+                  subtotal: si.subtotal,
+                  notes: si.notes
+                }))
+              }
+            },
+            include: { items: true, table: true }
+          });
+
+          for (const item of items) {
+            // Kurangi stok bahan baku berdasarkan resep produk jika tersedia
+            const recipes = await tx.recipeItem.findMany({
+              where: { productId: Number(item.productId) }
+            });
+            const hasRecipe = recipes.length > 0;
+
+            // Hanya kurangi product.stock jika TIDAK ada resep bahan baku (Advanced Mode)
+            if (!hasRecipe) {
+              await tx.product.updateMany({
+                where: {
+                  id: Number(item.productId),
+                  tenantId
+                },
+                data: { stock: { decrement: Number(item.qty) } }
+              });
             }
-          });
-        }
 
-        // Rekalkulasi data shift jika order ini disinkronkan ke dalam shift yang sudah berstatus Closed
-        if (isPaid && datePaid) {
-          const closedShiftWhere: any = {
-            userId: userId,
-            status: 'Closed',
-            waktuBuka: { lte: datePaid },
-            waktuTutup: { gte: datePaid }
-          };
-          if (tenantId) closedShiftWhere.tenantId = tenantId;
-          const closedShift = await tx.shift.findFirst({
-            where: closedShiftWhere
-          });
-
-          if (closedShift) {
-            // Ambil semua order paid yang masuk ke rentang shift tertutup tersebut
-            const shiftOrderWhere: any = {
-              status: 'Paid',
-              OR: [
-                { paidAt: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! } },
-                { paidAt: null, createdAt: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! } }
-              ]
-            };
-            if (closedShift.tenantId || tenantId) shiftOrderWhere.tenantId = closedShift.tenantId || tenantId;
-            const shiftOrders = await tx.order.findMany({
-              where: shiftOrderWhere
-            });
-
-            const getCashPortion = (pm: string | null, tot: number) => {
-              if (!pm) return 0;
-              const trimmed = pm.trim();
-              if (trimmed.toLowerCase() === 'cash' || trimmed.toLowerCase() === 'tunai') return tot;
-              if (trimmed.startsWith('Split')) {
-                const match = trimmed.match(/Tunai\s+(?:Rp)+\s*([\d\.]+)/i);
-                if (match && match[1]) {
-                  return Number(match[1].replace(/\./g, '')) || 0;
+            for (const recipe of recipes) {
+              const used = recipe.qtyPerServing * Number(item.qty);
+              await tx.ingredient.update({
+                where: { id: recipe.ingredientId },
+                data: { stock: { decrement: used } }
+              });
+              await tx.ingredientLog.create({
+                data: {
+                  tenantId: tenantId || null,
+                  outletId: outletId || null,
+                  ingredientId: recipe.ingredientId,
+                  change: -used,
+                  type: 'Produksi',
+                  description: `Order ${orderNumber} (Sync Offline)`,
+                  referenceId: orderNumber
                 }
-              }
-              return 0;
-            };
+              });
+            }
 
-            const getNonCashPortion = (pm: string | null, tot: number) => {
-              if (!pm) return 0;
-              const trimmed = pm.trim();
-              const lower = trimmed.toLowerCase();
-              if (lower === 'cash' || lower === 'tunai') return 0;
-              if (lower === 'piutang') return 0;
-              if (lower === 'qris' || lower === 'debit' || lower === 'transfer' || lower === 'credit' || lower === 'non-tunai') return tot;
-              if (trimmed.startsWith('Split')) {
-                const match = trimmed.match(/Tunai\s+(?:Rp)+\s*([\d\.]+)/i);
-                const cashAmt = match ? Number(match[1].replace(/\./g, '')) || 0 : 0;
-                return Math.max(0, tot - cashAmt);
-              }
-              return tot;
-            };
+            // Kurangi stok bahan baku modifier/addon berbayar jika ada
+            await deductModifierIngredients(tx, item, tenantId, outletId, orderNumber, 'Sync Offline');
+          }
 
-            const cashSalesIncome = shiftOrders.reduce((sum: number, o: any) => sum + getCashPortion(o.paymentMethod, o.total), 0);
-            const nonCashSalesIncome = shiftOrders.reduce((sum: number, o: any) => sum + getNonCashPortion(o.paymentMethod, o.total), 0);
+          // Poin Loyalitas (gunakan createdOrder.total hasil perhitungan server)
+          if (finalCustomerId && isPaid) {
+            if (pointsUsed && pointsUsed > 0) {
+              await processLoyaltyRedemption(tx, finalCustomerId, Number(pointsUsed), orderNumber, tenantId);
+            }
+            await processLoyaltyEarnings(tx, finalCustomerId, Number(createdOrder.total), orderNumber, tenantId);
+          }
 
-            const targetShiftTenantId = closedShift.tenantId || tenantId;
-            const cashFlows = await tx.cashFlow.findMany({
-              where: {
-                tenantId: targetShiftTenantId,
-                date: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! }
-              }
-            });
-
-            const debtPayments = await tx.debtPayment.findMany({
-              where: {
-                tenantId: targetShiftTenantId,
-                createdAt: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! }
-              }
-            });
-
-            const cashDebtIncome = debtPayments
-              .filter((dp: any) => dp.paymentMethod.toLowerCase() === 'tunai' || dp.paymentMethod.toLowerCase() === 'cash')
-              .reduce((sum: number, dp: any) => sum + dp.amountPaid, 0);
-
-            const nonCashDebtIncome = debtPayments
-              .filter((dp: any) => dp.paymentMethod.toLowerCase() !== 'tunai' && dp.paymentMethod.toLowerCase() !== 'cash')
-              .reduce((sum: number, dp: any) => sum + dp.amountPaid, 0);
-
-            const manualCashIn = cashFlows
-              .filter((cf: any) => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang')
-              .reduce((sum: number, cf: any) => sum + cf.amount, 0);
-            const manualCashOut = cashFlows.filter((cf: any) => cf.type === 'Pengeluaran').reduce((sum: number, cf: any) => sum + cf.amount, 0);
-
-            const newSaldoSistem = closedShift.saldoAwal + cashSalesIncome + cashDebtIncome + manualCashIn - manualCashOut;
-            const newSaldoElektronik = nonCashSalesIncome + nonCashDebtIncome;
-            const newSelisih = (closedShift.saldoFisikLaci || 0) - newSaldoSistem;
-
-            await tx.shift.update({
-              where: { id: closedShift.id },
+          // Piutang
+          if (isPaid && paymentMethod === 'Piutang') {
+            if (!finalCustomerId) {
+              throw new Error('Pelanggan (Member) wajib dipilih untuk transaksi Piutang');
+            }
+            await tx.debt.create({
               data: {
-                saldoSistem: newSaldoSistem,
-                saldoElektronik: newSaldoElektronik,
-                selisih: newSelisih
+                tenantId: tenantId || null,
+                customerId: finalCustomerId,
+                orderId: createdOrder.id,
+                amount: Number(createdOrder.total),
+                remaining: Number(createdOrder.total),
+                status: 'Belum Lunas',
+                dueDate: orderData.dueDate ? new Date(orderData.dueDate) : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+                notes: orderData.debtNotes || null
               }
             });
           }
-        }
 
-        return createdOrder;
-      });
+          // Rekalkulasi data shift jika order ini disinkronkan ke dalam shift yang sudah berstatus Closed
+          if (isPaid && datePaid) {
+            const closedShiftWhere: any = {
+              userId: userId,
+              status: 'Closed',
+              waktuBuka: { lte: datePaid },
+              waktuTutup: { gte: datePaid }
+            };
+            if (tenantId) closedShiftWhere.tenantId = tenantId;
+            const closedShift = await tx.shift.findFirst({
+              where: closedShiftWhere
+            });
+
+            if (closedShift) {
+              // Ambil semua order paid yang masuk ke rentang shift tertutup tersebut
+              const shiftOrderWhere: any = {
+                status: 'Paid',
+                OR: [
+                  { paidAt: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! } },
+                  { paidAt: null, createdAt: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! } }
+                ]
+              };
+              if (closedShift.tenantId || tenantId) shiftOrderWhere.tenantId = closedShift.tenantId || tenantId;
+              const shiftOrders = await tx.order.findMany({
+                where: shiftOrderWhere
+              });
+
+              const getCashPortion = (pm: string | null, tot: number) => {
+                if (!pm) return 0;
+                const trimmed = pm.trim();
+                if (trimmed.toLowerCase() === 'cash' || trimmed.toLowerCase() === 'tunai') return tot;
+                if (trimmed.startsWith('Split')) {
+                  const match = trimmed.match(/Tunai\s+(?:Rp)+\s*([\d\.]+)/i);
+                  if (match && match[1]) {
+                    return Number(match[1].replace(/\./g, '')) || 0;
+                  }
+                }
+                return 0;
+              };
+
+              const getNonCashPortion = (pm: string | null, tot: number) => {
+                if (!pm) return 0;
+                const trimmed = pm.trim();
+                const lower = trimmed.toLowerCase();
+                if (lower === 'cash' || lower === 'tunai') return 0;
+                if (lower === 'piutang') return 0;
+                if (lower === 'qris' || lower === 'debit' || lower === 'transfer' || lower === 'credit' || lower === 'non-tunai') return tot;
+                if (trimmed.startsWith('Split')) {
+                  const match = trimmed.match(/Tunai\s+(?:Rp)+\s*([\d\.]+)/i);
+                  const cashAmt = match ? Number(match[1].replace(/\./g, '')) || 0 : 0;
+                  return Math.max(0, tot - cashAmt);
+                }
+                return tot;
+              };
+
+              const cashSalesIncome = shiftOrders.reduce((sum: number, o: any) => sum + getCashPortion(o.paymentMethod, o.total), 0);
+              const nonCashSalesIncome = shiftOrders.reduce((sum: number, o: any) => sum + getNonCashPortion(o.paymentMethod, o.total), 0);
+
+              const targetShiftTenantId = closedShift.tenantId || tenantId;
+              const cashFlows = await tx.cashFlow.findMany({
+                where: {
+                  tenantId: targetShiftTenantId,
+                  date: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! }
+                }
+              });
+
+              const debtPayments = await tx.debtPayment.findMany({
+                where: {
+                  tenantId: targetShiftTenantId,
+                  createdAt: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! }
+                }
+              });
+
+              const cashDebtIncome = debtPayments
+                .filter((dp: any) => dp.paymentMethod.toLowerCase() === 'tunai' || dp.paymentMethod.toLowerCase() === 'cash')
+                .reduce((sum: number, dp: any) => sum + dp.amountPaid, 0);
+
+              const nonCashDebtIncome = debtPayments
+                .filter((dp: any) => dp.paymentMethod.toLowerCase() !== 'tunai' && dp.paymentMethod.toLowerCase() !== 'cash')
+                .reduce((sum: number, dp: any) => sum + dp.amountPaid, 0);
+
+              const manualCashIn = cashFlows
+                .filter((cf: any) => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang')
+                .reduce((sum: number, cf: any) => sum + cf.amount, 0);
+              const manualCashOut = cashFlows.filter((cf: any) => cf.type === 'Pengeluaran').reduce((sum: number, cf: any) => sum + cf.amount, 0);
+
+              const newSaldoSistem = closedShift.saldoAwal + cashSalesIncome + cashDebtIncome + manualCashIn - manualCashOut;
+              const newSaldoElektronik = nonCashSalesIncome + nonCashDebtIncome;
+              const newSelisih = (closedShift.saldoFisikLaci || 0) - newSaldoSistem;
+
+              await tx.shift.update({
+                where: { id: closedShift.id },
+                data: {
+                  saldoSistem: newSaldoSistem,
+                  saldoElektronik: newSaldoElektronik,
+                  selisih: newSelisih
+                }
+              });
+            }
+          }
+
+          return createdOrder;
+        });
       } catch (orderSyncErr: any) {
         rejectedOrders.push({
           offlineId,
@@ -1422,7 +1593,7 @@ router.post('/sync', authenticateToken, requirePermission('pos.create'), async (
 
       // Emit event socket untuk KDS/real-time updates â€” hanya ke tenant terkait
       if (result.tenantId) {
-        emitToTenant(result.tenantId, 'order:new', { 
+        emitToTenant(result.tenantId, 'order:new', {
           orderId: result.id,
           orderNumber: result.orderNumber,
           tableId: result.tableId,
@@ -1433,7 +1604,7 @@ router.post('/sync', authenticateToken, requirePermission('pos.create'), async (
           timestamp: new Date().toISOString()
         });
       }
-      
+
       // Auto-Print KDS & Receipt
       try {
         const settings = result.tenantId ? await prisma.settings.findFirst({ where: { tenantId: result.tenantId } }) : null;
@@ -1474,12 +1645,12 @@ router.post('/sync', authenticateToken, requirePermission('pos.create'), async (
 // POST Create Order (POS Checkout)
 router.post('/', authenticateToken, requirePermission('pos.create'), async (req: Request, res: Response) => {
   try {
-    const { 
-      customerName, 
-      customerPhone, 
-      tableId, 
+    const {
+      customerName,
+      customerPhone,
+      tableId,
       joinedTableIds,
-      items, 
+      items,
       discount,
       customerId,
       voucherId,
@@ -1487,7 +1658,7 @@ router.post('/', authenticateToken, requirePermission('pos.create'), async (req:
       paymentMethod,
       isPaid
     } = req.body;
-    
+
     // Ambil userId & tenantId dari token middleware
     const user = (req as any).user;
     const userId = user.id;
@@ -1519,9 +1690,9 @@ router.post('/', authenticateToken, requirePermission('pos.create'), async (req:
           : { status: { in: ['Open', 'OPEN'] } }
       });
       if (!activeShift) {
-        return res.status(400).json({ 
+        return res.status(400).json({
           error: 'Shift kasir belum dibuka. Harap buka shift baru dan masukkan modal awal kasir sebelum melayani transaksi.',
-          shiftRequired: true 
+          shiftRequired: true
         });
       }
     }
@@ -1538,7 +1709,7 @@ router.post('/', authenticateToken, requirePermission('pos.create'), async (req:
         try {
           const parsed = JSON.parse(joinedTableIds);
           if (Array.isArray(parsed)) parsedJoinedTableIds = parsed.map(Number).filter(n => Number.isInteger(n) && n > 0);
-        } catch {}
+        } catch { }
         formattedJoinedTableIds = joinedTableIds;
       }
     }
@@ -1703,10 +1874,24 @@ router.post('/', authenticateToken, requirePermission('pos.create'), async (req:
       // Cek settings toko
       const settings = tenantId ? await tx.settings.findFirst({ where: { tenantId } }) : null;
       const hasTable = Boolean(validatedTableId);
+      const requestedOrderType = String((req.body as any)?.orderType || '').trim();
+      const resolvedOrderType = hasTable ? 'Dine In' : (requestedOrderType === 'Delivery' ? 'Delivery' : 'Take Away');
+      const isDeliveryOrder = resolvedOrderType === 'Delivery';
+      const normalizedPm = String(paymentMethod || '').trim();
+      const isDeferredPayment = normalizedPm === 'COD' || normalizedPm === 'QRIS_PENDING';
       const isKDSEnabled = settings?.enableKDS !== false;
-      const shouldAutoServe = !isKDSEnabled || (!hasTable && (settings as any)?.autoCompleteKDSOnPay === true);
-      const isActuallyPaid = Boolean(isPaid);
+      const shouldAutoServe = !isKDSEnabled || (!hasTable && !isDeliveryOrder && (settings as any)?.autoCompleteKDSOnPay === true);
+      const isActuallyPaid = Boolean(isPaid) && !isDeferredPayment;
       const nowPaid = isActuallyPaid ? new Date() : null;
+      const rawDeliveryFee = isDeliveryOrder ? Math.max(0, Math.min(10000000, Math.round(Number((req.body as any)?.deliveryFee) || 0))) : 0;
+      const normalizedCourierType = isDeliveryOrder
+        ? (String((req.body as any)?.courierType || 'INTERNAL').toUpperCase() === 'EXTERNAL' ? 'EXTERNAL' : 'INTERNAL')
+        : null;
+      const sanitizedDeliveryAddress = isDeliveryOrder ? (String((req.body as any)?.deliveryAddress || '').trim() || null) : null;
+      const sanitizedDeliveryNotes = isDeliveryOrder ? (String((req.body as any)?.deliveryNotes || '').trim() || null) : null;
+      const sanitizedCourierName = isDeliveryOrder ? (String((req.body as any)?.courierName || '').trim() || null) : null;
+      const sanitizedCourierPhone = isDeliveryOrder ? (String((req.body as any)?.courierPhone || '').trim() || null) : null;
+      const trackingCode = isDeliveryOrder ? generateTrackingCode('ORD') : null;
 
       // 0.8. Hitung subtotal mentah, validasi Voucher & Poin Loyalitas & Diskon Manual
       const rawSubtotal = resolvedOrderItems.reduce((sum, ri) => sum + ri.subtotal, 0);
@@ -1731,7 +1916,7 @@ router.post('/', authenticateToken, requirePermission('pos.create'), async (req:
       }
       const authoritativeDiscount = Math.min(rawSubtotal, automaticDiscount + manualExtraDiscount);
 
-      // 1. Hitung ulang subtotal, pajak, service charge, dan total secara otoritatif di server
+      // 1. Hitung ulang subtotal, pajak, service charge, ongkir, dan total secara otoritatif di server
       const serverPricing = calculateOrderTotals(
         resolvedOrderItems.map((ri) => ({ price: ri.unitPrice, qty: ri.qty })),
         {
@@ -1739,7 +1924,7 @@ router.post('/', authenticateToken, requirePermission('pos.create'), async (req:
           taxRate: settings?.taxRate ?? 0,
           serviceChargeRate: settings?.serviceCharge ?? 0,
           includeTax: settings?.includeTax ?? false,
-          deliveryFee: Math.max(0, Number((req.body as any)?.deliveryFee) || 0)
+          deliveryFee: rawDeliveryFee
         }
       );
       const numSubtotal = serverPricing.subtotal;
@@ -1825,14 +2010,22 @@ router.post('/', authenticateToken, requirePermission('pos.create'), async (req:
               discount: safeDiscount,
               tax: numTax,
               serviceCharge: numService,
+              deliveryFee: serverPricing.deliveryFee,
+              deliveryAddress: sanitizedDeliveryAddress,
+              deliveryNotes: sanitizedDeliveryNotes,
+              courierType: normalizedCourierType,
+              courierName: sanitizedCourierName,
+              courierPhone: sanitizedCourierPhone,
+              deliveryStatus: isDeliveryOrder ? 'PENDING' : null,
+              trackingCode,
               total: safeTotal,
-              orderType: hasTable ? 'Dine In' : ((req.body as any)?.orderType || 'Take Away'),
-              paymentMethod: isActuallyPaid ? paymentMethod : null,
+              orderType: resolvedOrderType,
+              paymentMethod: isActuallyPaid ? normalizedPm : (isDeferredPayment ? normalizedPm : null),
               status: isActuallyPaid ? 'Paid' : 'Pending',
               kdsStatus: (isActuallyPaid && shouldAutoServe) ? 'Served' : 'Pending',
               servedAt: (isActuallyPaid && shouldAutoServe) ? nowPaid : null,
               paidAt: nowPaid,
-              
+
               items: {
                 create: resolvedOrderItems.map((ri) => {
                   const item = ri.rawItem;
@@ -2050,9 +2243,9 @@ router.patch('/:id/payment', authenticateToken, requirePermission('pos.create'),
       }
     });
     if (!activeShift) {
-      return res.status(400).json({ 
+      return res.status(400).json({
         error: 'Shift kasir belum dibuka. Harap buka shift kasir terlebih dahulu sebelum memproses pelunasan pembayaran.',
-        shiftRequired: true 
+        shiftRequired: true
       });
     }
 
@@ -2092,7 +2285,7 @@ router.patch('/:id/payment', authenticateToken, requirePermission('pos.create'),
       const settings = effectiveTenantId ? await tx.settings.findFirst({ where: { tenantId: effectiveTenantId } }) : null;
       const hasAnyTable = orders.some(o => Boolean(o.tableId));
       const shouldAutoServe = !hasAnyTable && (!settings || (settings as any).autoCompleteKDSOnPay || (settings as any).enableKDS === false);
-      
+
       // Validasi kepemilikan Customer jika disertakan
       let finalCustomerId = req.body.customerId ? Number(req.body.customerId) : (orders[0]?.customerId || null);
       if (finalCustomerId) {
@@ -2175,14 +2368,16 @@ router.patch('/:id/payment', authenticateToken, requirePermission('pos.create'),
         }
         remainingDiscount = Math.max(0, remainingDiscount - orderDiscount);
 
-        // Hitung ulang total secara OTORITATIF di server (abaikan req.body.total dari client!)
+        // Hitung ulang total secara OTORITATIF di server (pertahankan deliveryFee jika order Delivery!)
+        const orderDeliveryFee = o.orderType === 'Delivery' ? Math.max(0, Number(o.deliveryFee || 0)) : 0;
         const recalculated = calculateOrderTotals(
           [{ price: oSub, qty: 1 }],
           {
             discount: orderDiscount,
             taxRate: settings?.taxRate ?? 0,
             serviceChargeRate: settings?.serviceCharge ?? 0,
-            includeTax: settings?.includeTax ?? false
+            includeTax: settings?.includeTax ?? false,
+            deliveryFee: orderDeliveryFee
           }
         );
 
@@ -2193,8 +2388,19 @@ router.patch('/:id/payment', authenticateToken, requirePermission('pos.create'),
           discount: recalculated.discount,
           tax: recalculated.tax,
           serviceCharge: recalculated.serviceCharge,
+          deliveryFee: orderDeliveryFee,
           total: recalculated.total
         };
+        if (req.body?.markDelivered === true && o.orderType === 'Delivery') {
+          updateData.deliveryStatus = 'DELIVERED';
+          updateData.deliveredAt = o.deliveredAt || paidNow;
+        }
+        if (req.body?.courierName !== undefined && o.orderType === 'Delivery') {
+          updateData.courierName = String(req.body.courierName || '').trim() || null;
+        }
+        if (req.body?.courierPhone !== undefined && o.orderType === 'Delivery') {
+          updateData.courierPhone = String(req.body.courierPhone || '').trim() || null;
+        }
         if (resolvedVoucherId && i === 0) {
           updateData.voucherId = resolvedVoucherId;
         }
@@ -2276,7 +2482,8 @@ router.patch('/:id/payment', authenticateToken, requirePermission('pos.create'),
       return updatedOrders;
     });
 
-    // Emit hanya ke tenant terkait â€” tidak global
+    // Emit hanya ke tenant terkait & ke tracking live pelanggan jika ada trackingCode
+    const { emitToTracking } = require('../index');
     const targetTenantId = result[0]?.tenantId || tenantId;
     if (targetTenantId) {
       emitToTenant(targetTenantId, 'order:paid', { orderIds: result.map((o: any) => o.id) });
@@ -2284,6 +2491,16 @@ router.patch('/:id/payment', authenticateToken, requirePermission('pos.create'),
     for (const ord of result) {
       if (ord.tableId && targetTenantId) {
         emitToTenant(targetTenantId, 'table:update', { tableId: ord.tableId });
+      }
+      if (ord.trackingCode) {
+        emitToTracking(ord.trackingCode, 'payment:success', {
+          status: ord.status,
+          paymentStatus: 'PAID',
+          paymentMethod: ord.paymentMethod,
+          paidAt: ord.paidAt,
+          deliveryStatus: ord.deliveryStatus,
+          deliveredAt: ord.deliveredAt
+        });
       }
     }
 
@@ -2644,10 +2861,10 @@ router.post('/split', authenticateToken, requirePermission('pos.create'), async 
 
     const result = await prisma.$transaction(async (tx) => {
       const orderNumber = await generateOrderNumber(tenantIdForSplit);
-      
+
       const firstActiveOrder = await tx.order.findFirst({
-        where: { 
-          tableId: numTableId, 
+        where: {
+          tableId: numTableId,
           status: 'Pending',
           tenantId: tenantIdForSplit
         },
@@ -2880,7 +3097,7 @@ router.post('/move-table', authenticateToken, requirePermission('pos.create'), a
         try {
           const ids = typeof o.joinedTableIds === 'string' ? JSON.parse(o.joinedTableIds) : o.joinedTableIds;
           if (Array.isArray(ids) && ids.map(Number).includes(tId)) return true;
-        } catch (e) {}
+        } catch (e) { }
       }
       return false;
     });
@@ -2896,7 +3113,7 @@ router.post('/move-table', authenticateToken, requirePermission('pos.create'), a
         try {
           const ids = typeof o.joinedTableIds === 'string' ? JSON.parse(o.joinedTableIds) : o.joinedTableIds;
           if (Array.isArray(ids) && ids.map(Number).includes(sId)) return true;
-        } catch (e) {}
+        } catch (e) { }
       }
       return false;
     });
@@ -2923,7 +3140,7 @@ router.post('/move-table', authenticateToken, requirePermission('pos.create'), a
                 data: { joinedTableIds: JSON.stringify(ids) }
               });
             }
-          } catch (e) {}
+          } catch (e) { }
         }
       }
       if (moveTenantId) {
@@ -3001,7 +3218,7 @@ router.post('/merge-table', authenticateToken, requirePermission('pos.create'), 
           try {
             const ids = typeof o.joinedTableIds === 'string' ? JSON.parse(o.joinedTableIds) : o.joinedTableIds;
             if (Array.isArray(ids) && ids.map(Number).includes(sId)) return true;
-          } catch (e) {}
+          } catch (e) { }
         }
         return false;
       });
@@ -3017,7 +3234,7 @@ router.post('/merge-table', authenticateToken, requirePermission('pos.create'), 
           try {
             const ids = typeof o.joinedTableIds === 'string' ? JSON.parse(o.joinedTableIds) : o.joinedTableIds;
             if (Array.isArray(ids) && ids.map(Number).includes(tId)) return true;
-          } catch (e) {}
+          } catch (e) { }
         }
         return false;
       });
@@ -3059,9 +3276,9 @@ router.post('/merge-table', authenticateToken, requirePermission('pos.create'), 
       emitToTenant(mergeTenantId, 'kds:statusChanged', { message: 'Table merged KDS' });
     }
 
-    res.json({ 
-      message: result.type === 'move' ? 'Meja berhasil dipindahkan' : 'Meja berhasil digabungkan', 
-      type: result.type 
+    res.json({
+      message: result.type === 'move' ? 'Meja berhasil dipindahkan' : 'Meja berhasil digabungkan',
+      type: result.type
     });
   } catch (error: any) {
     console.error('Merge Table Error:', error);
@@ -3071,7 +3288,7 @@ router.post('/merge-table', authenticateToken, requirePermission('pos.create'), 
 
 
 // PATCH /api/orders/:id/delivery-status (Update status kurir & pengantaran)
-router.patch('/:id/delivery-status', authenticateToken, async (req: Request, res: Response) => {
+router.patch('/:id/delivery-status', authenticateToken, requirePermission('pos.create'), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const tenantId = user?.tenantId || (req as any).tenantId;
@@ -3079,7 +3296,15 @@ router.patch('/:id/delivery-status', authenticateToken, async (req: Request, res
       return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     }
     const orderId = Number(req.params.id);
-    const { deliveryStatus, courierName, courierPhone } = req.body;
+    const {
+      deliveryStatus,
+      courierType,
+      courierName,
+      courierPhone,
+      deliveryAddress,
+      deliveryNotes,
+      deliveryFee
+    } = req.body;
 
     const existing = await prisma.order.findFirst({
       where: tenantId ? { id: orderId, tenantId } : { id: orderId }
@@ -3089,17 +3314,64 @@ router.patch('/:id/delivery-status', authenticateToken, async (req: Request, res
       return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
     }
 
+    const ALLOWED_DELIVERY_STATUSES = new Set(['PENDING', 'COOKING', 'READY', 'ON_DELIVERY', 'DELIVERED']);
+    if (deliveryStatus !== undefined && !ALLOWED_DELIVERY_STATUSES.has(String(deliveryStatus).toUpperCase())) {
+      return res.status(400).json({ error: 'Status pengantaran tidak valid.', code: 'INVALID_DELIVERY_STATUS' });
+    }
+
     const updateData: any = {
-      ...(deliveryStatus ? { deliveryStatus } : {}),
-      ...(courierName !== undefined ? { courierName } : {}),
-      ...(courierPhone !== undefined ? { courierPhone } : {}),
-      ...(deliveryStatus === 'DELIVERED' ? { deliveredAt: new Date() } : {})
+      ...(deliveryStatus ? { deliveryStatus: String(deliveryStatus).toUpperCase() } : {}),
+      ...(courierType !== undefined ? { courierType: String(courierType).toUpperCase() === 'EXTERNAL' ? 'EXTERNAL' : 'INTERNAL' } : {}),
+      ...(courierName !== undefined ? { courierName: String(courierName || '').trim() || null } : {}),
+      ...(courierPhone !== undefined ? { courierPhone: String(courierPhone || '').trim() || null } : {}),
+      ...(deliveryAddress !== undefined ? { deliveryAddress: String(deliveryAddress || '').trim() || null } : {}),
+      ...(deliveryNotes !== undefined ? { deliveryNotes: String(deliveryNotes || '').trim() || null } : {}),
+      ...(String(deliveryStatus || '').toUpperCase() === 'DELIVERED' ? { deliveredAt: existing.deliveredAt || new Date() } : {})
     };
+
+    let feeChanged = false;
+    if (deliveryFee !== undefined && deliveryFee !== null && String(deliveryFee).trim() !== '') {
+      const parsedNewFee = Math.round(Number(deliveryFee));
+      if (!Number.isFinite(parsedNewFee) || parsedNewFee < 0 || parsedNewFee > 10000000) {
+        return res.status(400).json({ error: 'Nominal ongkir tidak valid (harus 0 s/d 10.000.000).', code: 'INVALID_DELIVERY_FEE' });
+      }
+      const oldFee = Math.max(0, Number(existing.deliveryFee || 0));
+      if (parsedNewFee !== oldFee) {
+        if (existing.status !== 'Pending') {
+          return res.status(400).json({
+            error: 'Ongkir tidak dapat diubah setelah pesanan berstatus Lunas atau Void.',
+            code: 'CANNOT_EDIT_PAID_DELIVERY_FEE'
+          });
+        }
+        const baseMenuTotal = Math.max(0, Number(existing.total || 0) - oldFee);
+        updateData.deliveryFee = parsedNewFee;
+        updateData.total = baseMenuTotal + parsedNewFee;
+        feeChanged = true;
+      }
+    }
 
     const updated = await prisma.order.update({
       where: { id: orderId },
-      data: updateData
+      data: updateData,
+      include: {
+        items: { include: { product: { select: { id: true, name: true, imageUrl: true } } } },
+        customer: { select: { id: true, name: true, phone: true } },
+        user: { select: { name: true, username: true } }
+      }
     });
+
+    if (feeChanged) {
+      await AuditLogger.log({
+        tenantId: existing.tenantId,
+        action: 'DELIVERY_FEE_ADJUSTED',
+        resource: 'ORDER',
+        resourceId: String(updated.id),
+        description: `Penyesuaian ongkir pesanan #${updated.orderNumber}: Rp ${Number(existing.deliveryFee || 0).toLocaleString('id-ID')} -> Rp ${Number(updated.deliveryFee || 0).toLocaleString('id-ID')} (Total baru: Rp ${Number(updated.total || 0).toLocaleString('id-ID')})`,
+        oldValue: { deliveryFee: existing.deliveryFee, total: existing.total },
+        newValue: { deliveryFee: updated.deliveryFee, total: updated.total },
+        severity: 'WARNING'
+      }, req);
+    }
 
     const { emitToTenant, emitToTracking } = require('../index');
     if (updated.tenantId) {
@@ -3108,8 +3380,13 @@ router.patch('/:id/delivery-status', authenticateToken, async (req: Request, res
     if (updated.trackingCode) {
       emitToTracking(updated.trackingCode, 'tracking:updated', {
         deliveryStatus: updated.deliveryStatus,
+        courierType: updated.courierType,
         courierName: updated.courierName,
         courierPhone: updated.courierPhone,
+        deliveryAddress: updated.deliveryAddress,
+        deliveryNotes: updated.deliveryNotes,
+        deliveryFee: updated.deliveryFee,
+        total: updated.total,
         deliveredAt: updated.deliveredAt
       });
     }

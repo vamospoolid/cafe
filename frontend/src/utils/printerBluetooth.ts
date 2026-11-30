@@ -881,6 +881,22 @@ export const printBluetoothReceipt = async (
     if (order.customerName) {
       encoded = encoded.line(`Pelanggan: ${order.customerName}`);
     }
+    const isDeliveryOrder = order.orderType === 'Delivery' || order.orderType === 'DELIVERY';
+    const isUnpaidOrder = order.status === 'Pending' || order.paymentMethod === 'COD' || order.paymentMethod === 'QRIS_PENDING';
+    if (isDeliveryOrder) {
+      encoded = encoded
+        .bold(true)
+        .line(isUnpaidOrder ? '*** DELIVERY - BELUM LUNAS ***' : '*** DELIVERY - LUNAS ***')
+        .bold(false);
+      if (order.customerPhone) encoded = encoded.line(`HP: ${order.customerPhone}`);
+      if (order.deliveryAddress) encoded = encoded.line(`Alamat: ${order.deliveryAddress}`);
+      if (order.deliveryNotes) encoded = encoded.line(`Patokan: ${order.deliveryNotes}`);
+      if (order.courierName) {
+        const cLabel = order.courierType === 'EXTERNAL' ? 'Eksternal' : 'Internal';
+        encoded = encoded.line(`Kurir: ${order.courierName} (${cLabel})`);
+      }
+      if (order.trackingCode) encoded = encoded.line(`Lacak: ${order.trackingCode}`);
+    }
     encoded = encoded.line(subDivider);
 
     // Items list (formatted for 32 chars 58mm or 48 chars 80mm)
@@ -908,8 +924,10 @@ export const printBluetoothReceipt = async (
     // Totals Section
     const subtotal = order.subtotal || order.total || 0;
     const tax = order.tax || 0;
+    const serviceCharge = order.serviceCharge || 0;
+    const deliveryFee = Math.max(0, Number(order.deliveryFee || 0));
     const discount = order.discount !== undefined ? order.discount : (order.discountAmount || 0);
-    const grandTotal = order.total || order.grandTotal || (subtotal - discount + tax);
+    const grandTotal = order.total || order.grandTotal || (subtotal - discount + tax + serviceCharge + deliveryFee);
     const cashReceived = order.cashReceived || grandTotal;
     const changeDue = order.changeDue || Math.max(0, cashReceived - grandTotal);
     const paymentMethod = (order.paymentMethod || 'TUNAI').toUpperCase();
@@ -928,13 +946,34 @@ export const printBluetoothReceipt = async (
     if (tax > 0) {
       encoded = encoded.line(`Pajak: Rp ${Math.round(tax).toLocaleString('id-ID')}`);
     }
+    if (serviceCharge > 0) {
+      encoded = encoded.line(`Layanan: Rp ${Math.round(serviceCharge).toLocaleString('id-ID')}`);
+    }
+    if (isDeliveryOrder || deliveryFee > 0) {
+      encoded = encoded.line(
+        deliveryFee > 0
+          ? `Ongkir: Rp ${Math.round(deliveryFee).toLocaleString('id-ID')}`
+          : 'Ongkir: Gratis'
+      );
+    }
 
     encoded = encoded
       .bold(true)
-      .line(`TOTAL: Rp ${Math.round(grandTotal).toLocaleString('id-ID')}`)
-      .bold(false)
-      .line(`Bayar (${paymentMethod}): Rp ${Math.round(cashReceived).toLocaleString('id-ID')}`)
-      .line(`Kembali: Rp ${Math.round(changeDue).toLocaleString('id-ID')}`)
+      .line(`${isUnpaidOrder ? 'TAGIHAN' : 'TOTAL'}: Rp ${Math.round(grandTotal).toLocaleString('id-ID')}`)
+      .bold(false);
+
+    if (isUnpaidOrder) {
+      encoded = encoded
+        .bold(true)
+        .line(paymentMethod === 'QRIS_PENDING' ? 'STATUS: MENUNGGU QRIS' : 'STATUS: BELUM LUNAS (COD)')
+        .bold(false);
+    } else {
+      encoded = encoded
+        .line(`Bayar (${paymentMethod}): Rp ${Math.round(cashReceived).toLocaleString('id-ID')}`)
+        .line(`Kembali: Rp ${Math.round(changeDue).toLocaleString('id-ID')}`);
+    }
+
+    encoded = encoded
       .line(divider)
       .align('center')
       .line(settings.footer || 'Terima Kasih Atas Kunjungan Anda!')
@@ -944,8 +983,8 @@ export const printBluetoothReceipt = async (
     const bytes = encoded.encode();
     await printRawBytes(bytes, 'cashier');
 
-    // Otomatis kick laci kasir jika pembayaran tunai
-    const shouldKick = options?.autoKickDrawer ?? (paymentMethod === 'TUNAI' || paymentMethod === 'CASH');
+    // Otomatis kick laci kasir HANYA jika sudah lunas tunai (jangan buka laci untuk COD belum bayar)
+    const shouldKick = !isUnpaidOrder && (options?.autoKickDrawer ?? (paymentMethod === 'TUNAI' || paymentMethod === 'CASH'));
     if (shouldKick) {
       await kickCashDrawer();
     }

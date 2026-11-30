@@ -27,10 +27,15 @@ export interface ReceiptOrderData {
   serviceCharge?: number;
   total: number;
   paymentMethod?: string;
+  status?: string;
   isPaid?: boolean;
+  orderType?: string;
   trackingCode?: string;
   deliveryAddress?: string;
+  deliveryNotes?: string;
   deliveryFee?: number;
+  courierType?: string;
+  courierName?: string;
 }
 
 export interface ReceiptSettings {
@@ -80,10 +85,16 @@ export const generateWhatsAppReceiptText = (
   });
 
   const cashier = order.cashierName || order.user?.name || order.user?.username || 'Kasir';
-  const tableName = order.table?.tableNo ? `Meja ${order.table.tableNo}` : 'Take Away / Bungkus';
+  const isDelivery = order.orderType === 'Delivery' || Boolean(order.deliveryAddress) || Number(order.deliveryFee || 0) > 0;
+  const tableName = isDelivery
+    ? '🛵 Delivery (Pesan Antar)'
+    : order.table?.tableNo
+    ? `Meja ${order.table.tableNo}`
+    : 'Take Away / Bungkus';
   const custName = order.customerName || 'Pelanggan Terhormat';
+  const isPaidOrder = order.isPaid !== undefined ? order.isPaid : order.status === 'Paid';
 
-  let text = `🧾 *STRUK PEMBELIAN - ${storeName.toUpperCase()}*\n`;
+  let text = `🧾 *${isDelivery && !isPaidOrder ? 'TAGIHAN DELIVERY' : 'STRUK PEMBELIAN'} - ${storeName.toUpperCase()}*\n`;
   if (address) text += `📍 ${address}\n`;
   if (phone) text += `📞 Telp: ${phone}\n`;
   text += `━━━━━━━━━━━━━━━━━━━━\n`;
@@ -92,6 +103,13 @@ export const generateWhatsAppReceiptText = (
   text += `*Kasir*    : ${cashier}\n`;
   text += `*Tipe*     : ${tableName}\n`;
   text += `*Pelanggan*: ${custName}\n`;
+  if (isDelivery) {
+    if (order.deliveryAddress) text += `*Alamat*   : ${order.deliveryAddress}\n`;
+    if (order.deliveryNotes) text += `*Patokan*  : ${order.deliveryNotes}\n`;
+    if (order.courierName) {
+      text += `*Kurir*    : ${order.courierName} (${order.courierType === 'EXTERNAL' ? 'Eksternal' : 'Internal'})\n`;
+    }
+  }
   text += `━━━━━━━━━━━━━━━━━━━━\n\n`;
   text += `*DETAIL PESANAN:*\n`;
 
@@ -122,11 +140,24 @@ export const generateWhatsAppReceiptText = (
   if (order.serviceCharge && order.serviceCharge > 0) {
     text += `*Service Charge* : ${fmtRp(order.serviceCharge)}\n`;
   }
-  text += `*TOTAL AKHIR*    : *${fmtRp(order.total)}*\n`;
+  if (isDelivery || (order.deliveryFee && order.deliveryFee > 0)) {
+    const feeVal = Number(order.deliveryFee) || 0;
+    text += `*Ongkir*         : ${feeVal > 0 ? fmtRp(feeVal) : 'Gratis'}\n`;
+  }
+  text += `*TOTAL ${isPaidOrder ? 'AKHIR' : 'TAGIHAN'}*  : *${fmtRp(order.total)}*\n`;
   text += `━━━━━━━━━━━━━━━━━━━━\n`;
-  text += `*Pembayaran*     : ${order.paymentMethod || 'Tunai'} (${order.isPaid ? 'LUNAS ✅' : 'BELUM LUNAS'})\n\n`;
+  const pmLabel =
+    order.paymentMethod === 'COD'
+      ? 'COD (Bayar Saat Barang Diterima)'
+      : order.paymentMethod === 'QRIS_PENDING'
+      ? 'QRIS (Menunggu Pembayaran)'
+      : order.paymentMethod || 'Tunai';
+  text += `*Pembayaran*     : ${pmLabel} (${isPaidOrder ? 'LUNAS ✅' : 'BELUM LUNAS ⏳'})\n\n`;
   if (order.trackingCode) {
-    text += `📲 *Lacak Pesanan & Kurir Live:*\n${typeof window !== 'undefined' ? window.location.origin : ''}/track/${order.trackingCode}\n\n`;
+    const trackUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/track/${order.trackingCode}`;
+    text += isPaidOrder
+      ? `📲 *Lacak Pesanan & Kurir Live:*\n${trackUrl}\n\n`
+      : `📲 *Lacak Kurir & Bayar QRIS Langsung:*\n${trackUrl}\n\n`;
   }
 
   if (settings?.wifiName || settings?.wifiPassword) {

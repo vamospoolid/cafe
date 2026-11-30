@@ -41,6 +41,12 @@ router.get('/public/:code', async (req: Request, res: Response) => {
     });
 
     if (cafeOrder) {
+      const paymentCfg = cafeOrder.tenantId
+        ? await prisma.tenantPaymentConfig.findUnique({
+            where: { tenantId: cafeOrder.tenantId },
+            select: { isMidtransEnabled: true, serverKey: true, qrisStaticPayload: true }
+          })
+        : null;
       // Sanitasi Data Kafe: Tidak membocorkan HPP, gross margin, supplier, dsb.
       return res.json({
         success: true,
@@ -66,6 +72,8 @@ router.get('/public/:code', async (req: Request, res: Response) => {
         tax: cafeOrder.tax,
         serviceCharge: cafeOrder.serviceCharge,
         total: cafeOrder.total,
+        isMidtransEnabled: Boolean(paymentCfg?.isMidtransEnabled && paymentCfg?.serverKey),
+        hasCustomQris: Boolean(paymentCfg?.qrisStaticPayload && paymentCfg.qrisStaticPayload.trim().startsWith('000201')),
         createdAt: cafeOrder.createdAt,
         tenant: cafeOrder.tenant,
         items: cafeOrder.items.map(it => ({

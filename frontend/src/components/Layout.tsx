@@ -166,6 +166,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
     '/ai-menu-studio': 'AI Culinary Menu Studio',
     '/kategori': 'Kategori Produk',
     '/reservasi': 'Buku Reservasi',
+    '/delivery': 'Antrean Delivery & COD',
     '/kds': 'Dapur (KDS)',
     '/bahan-baku': 'Manajemen Bahan Baku',
     '/po': 'Purchase Order (PO)',
@@ -572,6 +573,12 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                   <NavLink to="/reservasi" title="Reservasi" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <Calendar size={20} className="shrink-0" />
                     <span>Reservasi</span>
+                  </NavLink>
+                )}
+                {isCafe && checkAccess(['Admin', 'Kasir', 'Waiter']) && (
+                  <NavLink to="/delivery" title="Delivery & COD" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Bike size={20} className="shrink-0 text-indigo-400" />
+                    <span>Delivery &amp; COD</span>
                   </NavLink>
                 )}
                 {isLaundry && checkAccess(['Admin', 'Kasir']) && (
@@ -1341,6 +1348,16 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                     <Calendar size={20} className="text-blue-600" />
                   </div>
                   <span className="text-[10px] font-bold text-slate-700 leading-tight">Reservasi</span>
+                </NavLink>
+              )}
+
+              {isCafe && checkAccess(['Admin', 'Kasir', 'Waiter']) && (
+                <NavLink to="/delivery" onClick={() => setIsMoreMenuOpen(false)}
+                  className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm">
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-100 flex items-center justify-center">
+                    <Bike size={20} className="text-indigo-600" />
+                  </div>
+                  <span className="text-[10px] font-bold text-slate-700 leading-tight">Delivery &amp; COD</span>
                 </NavLink>
               )}
 

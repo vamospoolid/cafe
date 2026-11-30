@@ -62,6 +62,7 @@ const TenantOutletHubView = React.lazy(() => import('./components/TenantOutletHu
 const PublicInvoiceView = React.lazy(() => import('./components/PublicInvoiceView'));
 const CustomerTrackingView = React.lazy(() => import('./pages/CustomerTrackingView'));
 const LaundryCustomerPortal = React.lazy(() => import('./verticals/laundry/LaundryCustomerPortal'));
+const CafeDeliveryView = React.lazy(() => import('./components/CafeDeliveryView'));
 
 const RouteSuspenseFallback = () => (
   <div className="flex-1 flex flex-col items-center justify-center p-12 min-h-[350px] text-center bg-slate-50 gap-2.5">
@@ -462,6 +463,16 @@ const AppRoutes = () => {
                     }
                   />
                   <Route path="/kds" element={<FeatureGuard featureKey="pos.kds"><KDSView /></FeatureGuard>} />
+                  <Route
+                    path="/delivery"
+                    element={
+                      <VerticalGuard allow="CAFE">
+                        <Suspense fallback={<RouteSuspenseFallback />}>
+                          <CafeDeliveryView />
+                        </Suspense>
+                      </VerticalGuard>
+                    }
+                  />
                   <Route
                     path="/meja"
                     element={

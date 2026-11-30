@@ -11,6 +11,7 @@ import RecycleBinModal from './RecycleBinModal';
 import TenantPWASection from './TenantPWASection';
 import SettingsWhatsAppGateway from './settings/SettingsWhatsAppGateway';
 import { SettingsCafeModifiersAndSOP } from './settings/SettingsCafeModifiersAndSOP';
+import { SettingsQrisConfig } from './settings/SettingsQrisConfig';
 import { LocalBackupService } from '../services/LocalBackupService';
 import { LicenseService } from '../services/LicenseService';
 
@@ -2590,17 +2591,9 @@ const SettingsView = () => {
                 <div className="space-y-4">
                   <h4 className="font-bold text-xs text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
                     <Smartphone size={14} className="text-slate-400" />
-                    <span>Kode QRIS Statis Toko</span>
+                    <span>Kode QRIS Statis &amp; Dinamis Toko (EMVCo)</span>
                   </h4>
-                  <div className="border-2 border-dashed border-slate-200 hover:border-indigo-500 hover:bg-indigo-50/10 rounded-3xl bg-slate-50 p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-all duration-300 group min-h-[220px]">
-                    <div className="w-12 h-12 rounded-full bg-white flex items-center justify-center text-slate-400 shadow-sm border border-slate-100 group-hover:text-indigo-600 group-hover:scale-110 transition-all mb-3">
-                      <UploadCloud size={20} />
-                    </div>
-                    <span className="text-xs font-bold text-slate-700">Unggah File QRIS (JPEG/PNG)</span>
-                    <span className="text-[10px] text-slate-400 mt-1.5 px-4 leading-relaxed">
-                      Kode QR ini akan otomatis muncul pada layar pembayar QRIS di terminal kasir untuk kemudahan scan pelanggan.
-                    </span>
-                  </div>
+                  <SettingsQrisConfig />
                 </div>
               </div>
             </div>

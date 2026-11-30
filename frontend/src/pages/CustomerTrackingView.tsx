@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import io from 'socket.io-client';
+import LocalQRCode, { downloadLocalQrPng } from '../components/LocalQRCode';
 import {
   Utensils,
   Shirt,
@@ -68,6 +69,8 @@ interface TrackingData {
   serviceSpeed?: string;
   serviceCategory?: string;
   rackLocation?: string;
+  isMidtransEnabled?: boolean;
+  hasCustomQris?: boolean;
   createdAt: string;
   tenant?: {
     name: string;
@@ -156,16 +159,38 @@ export default function CustomerTrackingView() {
     }
   };
 
+  // Fetch / Generate EMVCo Dynamic QRIS for Cafe Delivery (includes latest deliveryFee)
+  const generateCafeDynamicQris = async () => {
+    if (!trackingCode || qrisLoading) return;
+    setQrisLoading(true);
+    try {
+      const res = await fetch(`/api/payments/public/generate-qris/${encodeURIComponent(trackingCode)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const json = await res.json();
+      if (res.ok && !json.alreadyPaid && json.qrisDynamicString) {
+        setQrisData(json);
+      }
+    } catch (err) {
+      console.warn('[Cafe Dynamic QRIS Fetch Warning]:', err);
+    } finally {
+      setQrisLoading(false);
+    }
+  };
+
   useEffect(() => {
     fetchTracking();
   }, [trackingCode]);
 
-  // Auto-generate Dynamic QRIS when Laundry order is unpaid
+  // Auto-generate Dynamic QRIS when Laundry OR Cafe order is unpaid (and refresh if ongkir/total updated live!)
   useEffect(() => {
     if (data && data.vertical === 'LAUNDRY' && data.paymentStatus !== 'PAID') {
       generateLaundryDynamicQris();
+    } else if (data && data.vertical === 'CAFE' && data.status !== 'Paid' && data.status !== 'Void') {
+      generateCafeDynamicQris();
     }
-  }, [data?.vertical, data?.paymentStatus, data?.totalAmount, data?.paidAmount]);
+  }, [data?.vertical, data?.paymentStatus, data?.status, data?.totalAmount, data?.paidAmount, data?.total, data?.deliveryFee]);
 
   // 2. Load Midtrans Snap SDK Dynamically
   useEffect(() => {
@@ -879,39 +904,90 @@ export default function CustomerTrackingView() {
                 )}
               </div>
             ) : (
-              /* CAFE MIDTRANS SNAP FLOW (UNCHANGED) */
-              <div className="bg-gradient-to-r from-indigo-950/80 to-purple-950/80 border border-indigo-500/40 rounded-2xl p-4 shadow-xl">
-                <div className="flex items-center justify-between mb-3">
+              /* CAFE DUAL QRIS FLOW: EMVCo DYNAMIC QRIS (0% FEE) + MIDTRANS SNAP (IF ENABLED) */
+              <div className="bg-gradient-to-br from-indigo-950/90 via-slate-900 to-purple-950/80 border border-indigo-500/40 rounded-2xl p-4 shadow-xl space-y-4">
+                <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-[10px] font-bold text-slate-400 uppercase">Total Belum Dibayar</p>
-                    <p className="text-base font-black text-white">Rp {finalTotal.toLocaleString('id-ID')}</p>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[10px] font-extrabold text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20">
-                      Auto-Payment Midtrans
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                      <Zap size={11} /> {data.paymentMethod === 'COD' ? 'COD / Bayar QRIS di Tempat' : 'QRIS Dinamis Delivery'}
                     </span>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Total Tagihan{data.deliveryFee > 0 ? ` (incl. Ongkir Rp ${data.deliveryFee.toLocaleString('id-ID')})` : ''}
+                    </p>
+                    <p className="text-lg font-black text-white">Rp {finalTotal.toLocaleString('id-ID')}</p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={generateCafeDynamicQris}
+                    disabled={qrisLoading}
+                    className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+                    title="Segarkan QRIS"
+                  >
+                    <RefreshCw size={14} className={qrisLoading ? 'animate-spin' : ''} />
+                  </button>
                 </div>
 
-                <button
-                  onClick={handlePayNow}
-                  disabled={isPaying}
-                  className="w-full py-3.5 bg-gradient-to-r from-indigo-600 via-indigo-500 to-violet-600 hover:from-indigo-500 hover:to-violet-500 active:scale-[0.98] text-white font-extrabold text-xs rounded-xl shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 transition disabled:opacity-60"
-                >
-                  {isPaying ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      Menyiapkan Gerbang Pembayaran...
-                    </>
-                  ) : (
-                    <>
-                      <CreditCard size={15} /> Bayar Sekarang (QRIS / GoPay / VA)
-                    </>
-                  )}
-                </button>
-                <p className="text-[10px] text-slate-400 text-center mt-2 flex items-center justify-center gap-1">
-                  <ShieldCheck size={12} className="text-emerald-400" /> Pembayaran aman terverifikasi otomatis via
-                  Midtrans
+                {qrisData?.qrisDynamicString && (
+                  <div className="bg-white text-slate-900 rounded-2xl p-4 flex flex-col items-center shadow-lg">
+                    <div className="w-full flex items-center justify-between border-b border-slate-200 pb-2 mb-3">
+                      <div>
+                        <p className="text-[10px] font-black uppercase tracking-wider text-rose-600">QRIS DINAMIS</p>
+                        <p className="text-xs font-extrabold text-slate-800">{qrisData.merchantName}</p>
+                      </div>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
+                        {qrisData.orderNumber}
+                      </span>
+                    </div>
+
+                    <LocalQRCode
+                      value={qrisData.qrisDynamicString}
+                      size={240}
+                      className="w-52 h-52 rounded-xl border border-slate-200 p-1"
+                    />
+
+                    <div className="w-full mt-3 pt-2.5 border-t border-dashed border-slate-300 text-center">
+                      <p className="text-[10px] font-bold text-slate-500 uppercase">
+                        Nominal Terkunci Otomatis (Tanpa Ketik Manual):
+                      </p>
+                      <p className="text-xl font-black text-indigo-700 mt-0.5">
+                        Rp {qrisData.qrisUniqueAmount.toLocaleString('id-ID')}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => downloadLocalQrPng(qrisData.qrisDynamicString, `QRIS-${qrisData.orderNumber}.png`, 480)}
+                      className="mt-3 w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition"
+                    >
+                      <Download size={14} /> Simpan Gambar QRIS ke Galeri HP
+                    </button>
+                  </div>
+                )}
+
+                {(data.isMidtransEnabled || (qrisData as any)?.isMidtransEnabled) && (
+                  <button
+                    onClick={handlePayNow}
+                    disabled={isPaying}
+                    className="w-full py-3.5 bg-gradient-to-r from-indigo-600 via-indigo-500 to-violet-600 hover:from-indigo-500 hover:to-violet-50 active:scale-[0.98] text-white font-extrabold text-xs rounded-xl shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 transition disabled:opacity-60"
+                  >
+                    {isPaying ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        Menyiapkan Gerbang Pembayaran...
+                      </>
+                    ) : (
+                      <>
+                        <CreditCard size={15} /> Bayar Instan via Midtrans (QRIS / GoPay / VA)
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <p className="text-[10px] text-slate-400 text-center flex items-center justify-center gap-1">
+                  <ShieldCheck size={12} className="text-emerald-400" />
+                  {data.paymentMethod === 'COD'
+                    ? 'Anda dapat scan QRIS di atas atau bayar tunai langsung ke kurir saat barang diterima.'
+                    : 'Scan QRIS menggunakan m-Banking atau e-Wallet, lalu tunjukkan bukti bayar ke kurir/kasir.'}
                 </p>
               </div>
             )}

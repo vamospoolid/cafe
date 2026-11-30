@@ -1146,9 +1146,24 @@ export const POSView = () => {
                 <span>{formatCurrency(serviceCharge)}</span>
               </div>
             )}
+            {orderType === 'Delivery' && (
+              <div className="summary-row">
+                <span>
+                  Ongkir{' '}
+                  <span className="text-muted" style={{fontSize: '10px'}}>
+                    ({courierType === 'EXTERNAL' ? 'Titipan Kurir' : 'Kurir Internal'})
+                  </span>
+                </span>
+                <span className="font-semibold text-indigo-600">
+                  {deliveryFee > 0 ? `+${formatCurrency(deliveryFee)}` : 'Gratis'}
+                </span>
+              </div>
+            )}
             <div className="summary-total border-t pt-3 mt-2 mb-3">
               <span>Total</span>
-              <span className="text-xl font-black text-emerald-600">{formatCurrency(total)}</span>
+              <span className="text-xl font-black text-emerald-600">
+                {formatCurrency(total + (orderType === 'Delivery' ? (Number(deliveryFee) || 0) : 0))}
+              </span>
             </div>
             
             {/* Customer Selection */}
@@ -1211,7 +1226,27 @@ export const POSView = () => {
                 <div className="p-3 bg-indigo-50/60 border border-indigo-100 rounded-xl space-y-2 text-xs animate-in fade-in">
                   <div className="flex items-center justify-between font-bold text-indigo-900">
                     <span className="flex items-center gap-1"><MapPin size={13} className="text-indigo-600" /> Detail Pengantaran</span>
-                    <span className="text-[10px] text-indigo-600 bg-white px-2 py-0.5 rounded-full border border-indigo-200">Delivery</span>
+                    <div className="flex bg-white p-0.5 rounded-lg border border-indigo-200 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setCourierType('INTERNAL')}
+                        className={`px-2 py-0.5 rounded-md font-bold transition ${courierType === 'INTERNAL' ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:text-indigo-700'}`}
+                      >
+                        Internal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCourierType('EXTERNAL')}
+                        className={`px-2 py-0.5 rounded-md font-bold transition ${courierType === 'EXTERNAL' ? 'bg-amber-500 text-white' : 'text-slate-500 hover:text-amber-700'}`}
+                      >
+                        Eksternal
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-[10px] text-slate-500 -mt-1">
+                    {courierType === 'EXTERNAL'
+                      ? 'Kurir eksternal (Ojol/Mitra): ongkir dicatat sebagai titipan kurir, tidak menambah kas laci.'
+                      : 'Kurir internal toko: ongkir masuk kas kafe & dipisahkan dari omzet menu.'}
                   </div>
                   <input
                     type="text"
@@ -1227,17 +1262,36 @@ export const POSView = () => {
                     onChange={e => setDeliveryNotes(e.target.value)}
                     className="w-full p-2 bg-white border border-indigo-200 rounded-lg text-xs outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800"
                   />
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
                       <span className="text-[10px] font-bold text-slate-500">Ongkir (Rp):</span>
-                      <input
-                        type="number"
-                        placeholder="0"
-                        value={deliveryFee || ''}
-                        onChange={e => setDeliveryFee(Math.max(0, Number(e.target.value) || 0))}
-                        className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-indigo-700 outline-none"
-                      />
+                      <div className="flex gap-1">
+                        {[0, 5000, 10000, 15000].map(preset => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setDeliveryFee(preset)}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition ${
+                              deliveryFee === preset
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white text-slate-600 border-indigo-200 hover:bg-indigo-50'
+                            }`}
+                          >
+                            {preset === 0 ? 'Gratis' : `${preset / 1000}rb`}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder="0"
+                      value={deliveryFee || ''}
+                      onChange={e => setDeliveryFee(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-indigo-700 outline-none"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
                     <div>
                       <span className="text-[10px] font-bold text-slate-500">Nama Kurir:</span>
                       <input
@@ -1245,6 +1299,16 @@ export const POSView = () => {
                         placeholder="Kurir Toko / Ojol"
                         value={courierName}
                         onChange={e => setCourierName(e.target.value)}
+                        className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg text-xs outline-none"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold text-slate-500">HP Kurir (opsional):</span>
+                      <input
+                        type="text"
+                        placeholder="08xxx"
+                        value={courierPhone}
+                        onChange={e => setCourierPhone(e.target.value)}
                         className="w-full p-1.5 bg-white border border-indigo-200 rounded-lg text-xs outline-none"
                       />
                     </div>
@@ -1639,6 +1703,12 @@ export const POSView = () => {
           setCart([]);
           setCustomer(null);
           clearSelectedTables();
+          setDeliveryAddress('');
+          setDeliveryNotes('');
+          setDeliveryFee(0);
+          setCourierName('');
+          setCourierPhone('');
+          setCourierType('INTERNAL');
           fetchProducts(); // Refresh stock
         }}
         total={total} 

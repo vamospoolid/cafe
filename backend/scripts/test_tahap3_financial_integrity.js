@@ -533,7 +533,7 @@ async function runTests() {
     const openShiftA = await apiRequest(baseUrl, 'POST', '/api/shifts/open', ownerTokenA, { saldoAwal: 100000 });
     assert(openShiftA.status === 201, 'Owner buka shift modal Rp 100.000 berhasil');
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
     // Reservation 1: DP 50.000 Tunai
     const resv1 = await apiRequest(baseUrl, 'POST', '/api/reservations', ownerTokenA, {
       customerName: 'Tamu DP Recon',

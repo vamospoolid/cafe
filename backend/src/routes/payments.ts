@@ -1,10 +1,12 @@
 import prisma from '../db';
 import { Router, Request, Response } from 'express';
-import { authenticateToken, requireAdmin } from '../middlewares/authMiddleware';
+import { authenticateToken, requireAdmin, requirePermission } from '../middlewares/authMiddleware';
 import { paymentService } from '../services/PaymentService';
 import { TenantContext } from '../utils/tenantContext';
 import { resolveTenantFromRequest } from '../middlewares/tenantResolver';
 import { verifyTableQrToken, verifyReceiptToken } from '../utils/publicTokens';
+import { convertStaticToDynamicQris, buildFallbackStaticQris, isValidStaticQris } from '../utils/qrisDynamicGenerator';
+import { AuditLogger } from '../services/AuditLogger';
 
 const router = Router();
 
@@ -86,6 +88,223 @@ router.post('/tenant-config', authenticateToken, requireAdmin, async (req: Reque
   } catch (err: any) {
     console.error('[Payment API /tenant-config update Error]', err);
     return res.status(500).json({ error: err.message || 'Gagal menyimpan konfigurasi Midtrans' });
+  }
+});
+
+/**
+ * GET /api/payments/qris-config
+ * Mengambil konfigurasi QRIS Statis EMVCo & status Midtrans tenant (Dual QRIS Kafe/POS)
+ */
+router.get('/qris-config', authenticateToken, async (req: Request, res: Response) => {
+  try {
+    const user = (req as any).user;
+    const tenantId = TenantContext.getTenantId() || user?.tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia.' });
+    }
+    const [config, settings, tenant] = await Promise.all([
+      prisma.tenantPaymentConfig.findUnique({ where: { tenantId } }),
+      prisma.settings.findFirst({ where: { tenantId }, select: { storeName: true } }),
+      prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true } })
+    ]);
+    const rawStatic = config?.qrisStaticPayload || '';
+    return res.json({
+      qrisStaticPayload: rawStatic,
+      hasCustomQris: isValidStaticQris(rawStatic),
+      isMidtransEnabled: Boolean(config?.isMidtransEnabled && config?.serverKey),
+      midtransMode: config?.midtransMode || 'SANDBOX',
+      storeName: settings?.storeName || tenant?.name || 'Kafe & Resto'
+    });
+  } catch (err: any) {
+    console.error('[Payment API /qris-config GET Error]', err);
+    return res.status(500).json({ error: 'Gagal memuat konfigurasi QRIS tenant.' });
+  }
+});
+
+/**
+ * POST /api/payments/qris-config
+ * Menyimpan / menghapus string QRIS Statis EMVCo tenant (konversi otomatis ke QRIS Dinamis 0% fee)
+ */
+router.post('/qris-config', authenticateToken, requirePermission('settings.manage'), async (req: Request, res: Response) => {
+  try {
+    const user = (req as any).user;
+    const tenantId = TenantContext.getTenantId() || user?.tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia.' });
+    }
+    const rawPayload = String(req.body?.qrisStaticPayload || '').trim();
+    if (rawPayload && !isValidStaticQris(rawPayload)) {
+      return res.status(400).json({
+        error: 'Format string QRIS Statis tidak valid. Pastikan diawali "000201" (standar EMVCo QRIS Indonesia).',
+        code: 'INVALID_QRIS_PAYLOAD'
+      });
+    }
+
+    const updated = await prisma.tenantPaymentConfig.upsert({
+      where: { tenantId },
+      create: {
+        tenantId,
+        qrisStaticPayload: rawPayload || null
+      },
+      update: {
+        qrisStaticPayload: rawPayload || null
+      }
+    });
+
+    await AuditLogger.log({
+      tenantId,
+      action: 'QRIS_CONFIG_UPDATED',
+      resource: 'PAYMENT_CONFIG',
+      resourceId: tenantId,
+      description: rawPayload
+        ? 'Memperbarui payload QRIS Statis EMVCo tenant untuk QRIS Dinamis POS & Delivery.'
+        : 'Menghapus payload QRIS Statis EMVCo tenant.',
+      severity: 'WARNING'
+    }, req);
+
+    return res.json({
+      success: true,
+      message: rawPayload ? 'QRIS Statis berhasil disimpan & siap digunakan sebagai QRIS Dinamis.' : 'QRIS Statis berhasil dihapus.',
+      qrisStaticPayload: updated.qrisStaticPayload || '',
+      hasCustomQris: isValidStaticQris(updated.qrisStaticPayload || '')
+    });
+  } catch (err: any) {
+    console.error('[Payment API /qris-config POST Error]', err);
+    return res.status(500).json({ error: err.message || 'Gagal menyimpan konfigurasi QRIS.' });
+  }
+});
+
+/**
+ * POST /api/payments/pos/generate-qris
+ * Menghasilkan Dual QRIS (EMVCo Dynamic QRIS 0% fee + info ketersediaan Midtrans) untuk POS Kasir & Delivery
+ */
+router.post('/pos/generate-qris', authenticateToken, async (req: Request, res: Response) => {
+  try {
+    const user = (req as any).user;
+    const tenantId = TenantContext.getTenantId() || user?.tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia.' });
+    }
+
+    const orderId = req.body?.orderId ? Number(req.body.orderId) : null;
+    let exactAmount = Math.round(Number(req.body?.amount) || 0);
+    let orderNumber: string | null = null;
+    let trackingCode: string | null = null;
+    let deliveryFee = 0;
+
+    if (orderId) {
+      const order = await prisma.order.findFirst({
+        where: { id: orderId, tenantId },
+        select: { id: true, orderNumber: true, trackingCode: true, total: true, dpApplied: true, deliveryFee: true, status: true }
+      });
+      if (!order) {
+        return res.status(404).json({ error: 'Pesanan tidak ditemukan pada tenant ini.' });
+      }
+      if (order.status === 'Paid') {
+        return res.json({ alreadyPaid: true, orderNumber: order.orderNumber, message: 'Pesanan ini sudah lunas.' });
+      }
+      if (order.status === 'Void') {
+        return res.status(400).json({ error: 'Pesanan sudah dibatalkan (Void).' });
+      }
+      exactAmount = Math.max(0, Math.round(Number(order.total || 0) - Number(order.dpApplied || 0)));
+      orderNumber = order.orderNumber;
+      trackingCode = order.trackingCode || null;
+      deliveryFee = Math.max(0, Number(order.deliveryFee || 0));
+    }
+
+    if (exactAmount <= 0) {
+      return res.status(400).json({ error: 'Nominal tagihan QRIS harus lebih dari Rp 0.' });
+    }
+
+    const [paymentConfig, settings, tenant] = await Promise.all([
+      prisma.tenantPaymentConfig.findUnique({ where: { tenantId } }),
+      prisma.settings.findFirst({ where: { tenantId }, select: { storeName: true } }),
+      prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true } })
+    ]);
+
+    const merchantName = settings?.storeName || tenant?.name || 'KAFE POS';
+    const rawStatic = paymentConfig?.qrisStaticPayload || '';
+    const hasCustomQris = isValidStaticQris(rawStatic);
+    const staticSource = hasCustomQris ? rawStatic : buildFallbackStaticQris(merchantName, 'INDONESIA');
+    const qrisDynamicString = convertStaticToDynamicQris(staticSource, exactAmount);
+
+    return res.json({
+      alreadyPaid: false,
+      amount: exactAmount,
+      deliveryFee,
+      orderNumber,
+      trackingCode,
+      merchantName,
+      hasCustomQris,
+      isMidtransEnabled: Boolean(paymentConfig?.isMidtransEnabled && paymentConfig?.serverKey),
+      midtransMode: paymentConfig?.midtransMode || 'SANDBOX',
+      qrisDynamicString
+    });
+  } catch (err: any) {
+    console.error('[Payment API /pos/generate-qris Error]', err);
+    return res.status(500).json({ error: err.message || 'Gagal membuat QRIS Dinamis POS.' });
+  }
+});
+
+/**
+ * POST /api/payments/public/generate-qris/:trackingCode
+ * Endpoint publik (Zero-IDOR via trackingCode) menghasilkan EMVCo Dynamic QRIS nominal tepat
+ * termasuk ongkir terbaru untuk pesanan Delivery Kafe (COD -> QRIS di pintu rumah / Bayar via WA).
+ */
+router.post('/public/generate-qris/:trackingCode', async (req: Request, res: Response) => {
+  try {
+    const cleanCode = String(req.params.trackingCode || '').trim().toUpperCase();
+    if (!cleanCode || cleanCode.length < 5) {
+      return res.status(400).json({ error: 'Kode pelacakan tidak valid.' });
+    }
+
+    const order = await prisma.order.findFirst({
+      where: { trackingCode: cleanCode },
+      include: { tenant: { select: { id: true, name: true } } }
+    });
+    if (!order || !order.tenantId) {
+      return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+    }
+    if (order.status === 'Paid') {
+      return res.json({ alreadyPaid: true, orderNumber: order.orderNumber, message: 'Pesanan ini sudah lunas.' });
+    }
+    if (order.status === 'Void') {
+      return res.status(400).json({ error: 'Pesanan ini telah dibatalkan.' });
+    }
+
+    const payableAmount = Math.max(0, Math.round(Number(order.total || 0) - Number(order.dpApplied || 0)));
+    if (payableAmount <= 0) {
+      return res.json({ alreadyPaid: true, orderNumber: order.orderNumber, message: 'Tagihan pesanan Rp 0.' });
+    }
+
+    const [paymentConfig, settings] = await Promise.all([
+      prisma.tenantPaymentConfig.findUnique({ where: { tenantId: order.tenantId } }),
+      prisma.settings.findFirst({ where: { tenantId: order.tenantId }, select: { storeName: true } })
+    ]);
+
+    const merchantName = settings?.storeName || order.tenant?.name || 'KAFE POS';
+    const rawStatic = paymentConfig?.qrisStaticPayload || '';
+    const hasCustomQris = isValidStaticQris(rawStatic);
+    const staticSource = hasCustomQris ? rawStatic : buildFallbackStaticQris(merchantName, 'INDONESIA');
+    const qrisDynamicString = convertStaticToDynamicQris(staticSource, payableAmount);
+
+    return res.json({
+      alreadyPaid: false,
+      orderNumber: order.orderNumber,
+      trackingCode: order.trackingCode,
+      baseAmount: Math.max(0, payableAmount - Number(order.deliveryFee || 0)),
+      pickupFee: 0,
+      deliveryFee: Math.max(0, Number(order.deliveryFee || 0)),
+      uniqueCode: 0,
+      qrisUniqueAmount: payableAmount,
+      qrisDynamicString,
+      hasCustomQris,
+      isMidtransEnabled: Boolean(paymentConfig?.isMidtransEnabled && paymentConfig?.serverKey),
+      merchantName
+    });
+  } catch (err: any) {
+    console.error('[Payment API /public/generate-qris Error]', err);
+    return res.status(500).json({ error: err.message || 'Gagal menghasilkan QRIS Dinamis pesanan.' });
   }
 });
 

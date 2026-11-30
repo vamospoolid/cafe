@@ -1499,6 +1499,10 @@ video {
   height: 1.25rem;
 }
 
+.h-52{
+  height: 13rem;
+}
+
 .h-56{
   height: 14rem;
 }
@@ -1553,6 +1557,10 @@ video {
 
 .h-\[260px\]{
   height: 260px;
+}
+
+.h-\[28mm\]{
+  height: 28mm;
 }
 
 .h-\[28rem\]{
@@ -1613,6 +1621,10 @@ video {
 
 .max-h-16{
   max-height: 4rem;
+}
+
+.max-h-20{
+  max-height: 5rem;
 }
 
 .max-h-24{
@@ -1993,6 +2005,10 @@ video {
 
 .w-96{
   width: 24rem;
+}
+
+.w-\[28mm\]{
+  width: 28mm;
 }
 
 .w-\[28rem\]{
@@ -6157,12 +6173,6 @@ video {
   --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to);
 }
 
-.from-indigo-950\/80{
-  --tw-gradient-from: rgb(30 27 75 / 0.8) var(--tw-gradient-from-position);
-  --tw-gradient-to: rgb(30 27 75 / 0) var(--tw-gradient-to-position);
-  --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to);
-}
-
 .from-indigo-950\/90{
   --tw-gradient-from: rgb(30 27 75 / 0.9) var(--tw-gradient-from-position);
   --tw-gradient-to: rgb(30 27 75 / 0) var(--tw-gradient-to-position);
@@ -6494,6 +6504,11 @@ video {
 .via-orange-50\/40{
   --tw-gradient-to: rgb(255 247 237 / 0)  var(--tw-gradient-to-position);
   --tw-gradient-stops: var(--tw-gradient-from), rgb(255 247 237 / 0.4) var(--tw-gradient-via-position), var(--tw-gradient-to);
+}
+
+.via-orange-50\/70{
+  --tw-gradient-to: rgb(255 247 237 / 0)  var(--tw-gradient-to-position);
+  --tw-gradient-stops: var(--tw-gradient-from), rgb(255 247 237 / 0.7) var(--tw-gradient-via-position), var(--tw-gradient-to);
 }
 
 .via-orange-500\/5{
@@ -9421,6 +9436,11 @@ video {
   --tw-ring-color: rgb(255 214 0 / 0.8);
 }
 
+.ring-amber-100{
+  --tw-ring-opacity: 1;
+  --tw-ring-color: rgb(254 243 199 / var(--tw-ring-opacity, 1));
+}
+
 .ring-amber-200{
   --tw-ring-opacity: 1;
   --tw-ring-color: rgb(253 230 138 / var(--tw-ring-opacity, 1));
@@ -9437,6 +9457,10 @@ video {
 
 .ring-amber-400\/40{
   --tw-ring-color: rgb(251 191 36 / 0.4);
+}
+
+.ring-amber-50\/50{
+  --tw-ring-color: rgb(255 251 235 / 0.5);
 }
 
 .ring-amber-500\/10{
@@ -12655,10 +12679,6 @@ input:checked + .toggle-slider:before {
   background-color: rgb(238 242 255 / var(--tw-bg-opacity, 1));
 }
 
-.hover\:bg-indigo-50\/10:hover{
-  background-color: rgb(238 242 255 / 0.1);
-}
-
 .hover\:bg-indigo-50\/20:hover{
   background-color: rgb(238 242 255 / 0.2);
 }
@@ -13324,8 +13344,8 @@ input:checked + .toggle-slider:before {
   --tw-gradient-to: #0f766e var(--tw-gradient-to-position);
 }
 
-.hover\:to-violet-500:hover{
-  --tw-gradient-to: #8b5cf6 var(--tw-gradient-to-position);
+.hover\:to-violet-50:hover{
+  --tw-gradient-to: #f5f3ff var(--tw-gradient-to-position);
 }
 
 .hover\:to-violet-700:hover{

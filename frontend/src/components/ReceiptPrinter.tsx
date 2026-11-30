@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { getSavedBluetoothPrinter, printBluetoothReceipt } from '../utils/printerBluetooth';
+import LocalQRCode from './LocalQRCode';
 
 export type PrintModeType = 'receipt' | 'kitchen' | 'bar' | 'all';
 
@@ -186,6 +187,7 @@ const ReceiptPrinter: React.FC<ReceiptPrinterProps> = ({
   );
 
   const getTableDisplay = () => {
+    if (order.orderType === 'Delivery' || order.orderType === 'DELIVERY') return 'DELIVERY';
     if (order.table?.tableNo) return `MEJA ${order.table.tableNo}`;
     if (order.table?.name) return order.table.name.toUpperCase();
     if (order.tableName) return order.tableName.toUpperCase();
@@ -193,6 +195,10 @@ const ReceiptPrinter: React.FC<ReceiptPrinterProps> = ({
     if (order.orderType === 'Dine In' || order.orderType === 'DINE IN') return 'DINE IN';
     return '';
   };
+
+  const isDeliveryOrder = order.orderType === 'Delivery' || order.orderType === 'DELIVERY';
+  const isUnpaidOrder = order.status === 'Pending' || order.paymentMethod === 'COD' || order.paymentMethod === 'QRIS_PENDING';
+  const deliveryFeeAmount = Math.max(0, Number(order.deliveryFee || 0));
 
   // ── Sub-component: Kitchen Ticket ──
   const renderKitchenTicket = () => (
@@ -353,6 +359,20 @@ const ReceiptPrinter: React.FC<ReceiptPrinterProps> = ({
 
       {divider}
 
+      {/* ═══ DELIVERY BADGE & STATUS ═══ */}
+      {isDeliveryOrder && (
+        <div style={{ textAlign: 'center', margin: '1.5mm 0', padding: '1mm', border: '1.5px solid #000' }}>
+          <div style={{ fontSize: '11pt', fontWeight: 900, letterSpacing: '0.5px' }}>
+            [ DELIVERY ORDER ]
+          </div>
+          <div style={{ fontSize: '9.5pt', fontWeight: 900 }}>
+            {isUnpaidOrder
+              ? (order.paymentMethod === 'QRIS_PENDING' ? '*** MENUNGGU BAYAR QRIS ***' : '*** BELUM LUNAS / TAGIH COD ***')
+              : '*** LUNAS ***'}
+          </div>
+        </div>
+      )}
+
       {/* ═══ INFO ═══ */}
       <table style={{ ...tbl, fontSize: '9pt', margin: '1mm 0' }}>
         <tbody>
@@ -360,7 +380,22 @@ const ReceiptPrinter: React.FC<ReceiptPrinterProps> = ({
           <tr><td style={{ ...tdL, width: '14mm' }}>No</td><td style={tdL}>: {order.orderNumber}</td></tr>
           <tr><td style={{ ...tdL, width: '14mm' }}>Kasir</td><td style={tdL}>: {order.user?.name || '-'}</td></tr>
           <tr><td style={{ ...tdL, width: '14mm' }}>Plgn</td><td style={tdL}>: {order.customerName || 'Umum'}</td></tr>
-          {getTableDisplay() !== '' && (
+          {isDeliveryOrder && order.customerPhone && (
+            <tr><td style={{ ...tdL, width: '14mm' }}>HP</td><td style={tdL}>: {order.customerPhone}</td></tr>
+          )}
+          {isDeliveryOrder && order.deliveryAddress && (
+            <tr><td style={{ ...tdL, width: '14mm' }}>Alamat</td><td style={{ ...tdL, fontWeight: 900 }}>: {order.deliveryAddress}</td></tr>
+          )}
+          {isDeliveryOrder && order.deliveryNotes && (
+            <tr><td style={{ ...tdL, width: '14mm' }}>Patokan</td><td style={tdL}>: {order.deliveryNotes}</td></tr>
+          )}
+          {isDeliveryOrder && order.courierName && (
+            <tr>
+              <td style={{ ...tdL, width: '14mm' }}>Kurir</td>
+              <td style={tdL}>: {order.courierName} ({order.courierType === 'EXTERNAL' ? 'Eksternal' : 'Internal'})</td>
+            </tr>
+          )}
+          {!isDeliveryOrder && getTableDisplay() !== '' && (
             <tr><td style={{ ...tdL, width: '14mm', fontWeight: 900 }}>Meja</td><td style={{ ...tdL, fontWeight: 900 }}>: {getTableDisplay()}</td></tr>
           )}
         </tbody>
@@ -405,6 +440,7 @@ const ReceiptPrinter: React.FC<ReceiptPrinterProps> = ({
           ) : null}
           {order.tax > 0 && row('Pajak', fmt(order.tax))}
           {order.serviceCharge > 0 && row('Service', fmt(order.serviceCharge))}
+          {(isDeliveryOrder || deliveryFeeAmount > 0) && row('Ongkir', deliveryFeeAmount > 0 ? fmt(deliveryFeeAmount) : 'Gratis')}
         </tbody>
       </table>
 
@@ -413,10 +449,37 @@ const ReceiptPrinter: React.FC<ReceiptPrinterProps> = ({
       {/* ═══ GRAND TOTAL ═══ */}
       <table style={{ ...tbl, margin: '1mm 0' }}>
         <tbody>
-          {row('TOTAL', fmt(order.total), true)}
-          {row('Bayar', order.paymentMethod || 'Tunai')}
+          {row(isUnpaidOrder ? 'TAGIHAN' : 'TOTAL', fmt(order.total), true)}
+          {row(
+            'Bayar',
+            isUnpaidOrder
+              ? (order.paymentMethod === 'QRIS_PENDING' ? 'QRIS (Belum Bayar)' : 'COD (Bayar Terima)')
+              : (order.paymentMethod || 'Tunai')
+          )}
         </tbody>
       </table>
+
+      {/* ═══ QR TRACKING & BAYAR QRIS DI PINTU RUMAH ═══ */}
+      {isDeliveryOrder && order.trackingCode && (
+        <>
+          {divider}
+          <div style={{ textAlign: 'center', margin: '2mm 0' }}>
+            <div style={{ fontSize: '8.5pt', fontWeight: 900, marginBottom: '1mm' }}>
+              {isUnpaidOrder ? 'SCAN QR: BAYAR QRIS / LACAK' : 'SCAN QR: LACAK PESANAN'}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'center' }}>
+              <LocalQRCode
+                value={`${typeof window !== 'undefined' ? window.location.origin : ''}/track/${order.trackingCode}`}
+                size={130}
+                className="w-[28mm] h-[28mm]"
+              />
+            </div>
+            <div style={{ fontSize: '8pt', fontWeight: 'bold', marginTop: '1mm' }}>
+              {order.trackingCode}
+            </div>
+          </div>
+        </>
+      )}
 
       {/* ═══ MEMBER ═══ */}
       {order.customer?.name && (
