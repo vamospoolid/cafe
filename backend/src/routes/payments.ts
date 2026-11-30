@@ -3,6 +3,8 @@ import { Router, Request, Response } from 'express';
 import { authenticateToken, requireAdmin } from '../middlewares/authMiddleware';
 import { paymentService } from '../services/PaymentService';
 import { TenantContext } from '../utils/tenantContext';
+import { resolveTenantFromRequest } from '../middlewares/tenantResolver';
+import { verifyTableQrToken, verifyReceiptToken } from '../utils/publicTokens';
 
 const router = Router();
 
@@ -112,27 +114,69 @@ router.post('/pos/charge-order', authenticateToken, async (req: Request, res: Re
 /**
  * POST /api/payments/public/charge-dinein
  * Menghasilkan Snap Token untuk pesanan meja pelanggan QR Dine-In (Tanpa Token Kasir)
+ * Wajib verifikasi tenant context / signed QR token dan menolak order yang sudah Paid/Void.
  */
 router.post('/public/charge-dinein', async (req: Request, res: Response) => {
   try {
-    const { orderId } = req.body;
+    const { orderId, tenantId: rawTenantId, tenantSlug: rawTenantSlug, tableToken, receiptToken } = req.body || {};
     if (!orderId) {
       return res.status(400).json({ error: 'orderId wajib diisi' });
     }
 
-    const order = await prisma.order.findUnique({
-      where: { id: Number(orderId) }
+    const verifiedTable = tableToken ? verifyTableQrToken(String(tableToken)) : null;
+    if (tableToken && !verifiedTable) {
+      return res.status(401).json({ error: 'Token QR meja tidak valid.', code: 'INVALID_TABLE_TOKEN' });
+    }
+    const verifiedReceipt = receiptToken ? verifyReceiptToken(String(receiptToken)) : null;
+    if (receiptToken && !verifiedReceipt) {
+      return res.status(401).json({ error: 'Token pesanan tidak valid.', code: 'INVALID_RECEIPT_TOKEN' });
+    }
+
+    let resolvedTenantId: string | null =
+      verifiedTable?.tenantId ||
+      verifiedReceipt?.tenantId ||
+      (rawTenantId ? String(rawTenantId).trim() : null) ||
+      (req.headers['x-tenant-id'] as string) ||
+      null;
+
+    if (!resolvedTenantId && rawTenantSlug) {
+      const tenant = await prisma.tenant.findUnique({ where: { slug: String(rawTenantSlug).trim().toLowerCase() }, select: { id: true } });
+      if (tenant) resolvedTenantId = tenant.id;
+    }
+
+    if (!resolvedTenantId) {
+      const resolved = await resolveTenantFromRequest(req);
+      if (resolved?.id) resolvedTenantId = resolved.id;
+    }
+
+    if (!resolvedTenantId) {
+      return res.status(400).json({ error: 'Tenant context atau token QR meja wajib disertakan untuk pembayaran mandiri.', code: 'MISSING_TENANT_CONTEXT' });
+    }
+
+    const order = await prisma.order.findFirst({
+      where: {
+        id: Number(orderId),
+        tenantId: resolvedTenantId
+      }
     });
 
     if (!order) {
-      return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
+      return res.status(404).json({ error: 'Pesanan tidak ditemukan pada restoran ini.' });
     }
 
-    const tenantId = order.tenantId || TenantContext.getTenantId();
-    if (!tenantId) {
-      return res.status(400).json({ error: 'Tenant context tidak valid untuk pesanan ini', code: 'MISSING_TENANT_CONTEXT' });
+    if (verifiedTable && order.tableId && order.tableId !== verifiedTable.tableId) {
+      return res.status(403).json({ error: 'Token QR meja tidak cocok dengan pesanan ini.', code: 'TABLE_TOKEN_MISMATCH' });
     }
-    const result = await paymentService.createPOSTransaction(tenantId, Number(orderId));
+
+    const orderStatusUpper = String(order.status || '').toUpperCase();
+    if (orderStatusUpper === 'PAID' || orderStatusUpper === 'VOID' || orderStatusUpper === 'CANCELLED') {
+      return res.status(400).json({
+        error: `Pesanan ini tidak dapat dibayar lagi karena sudah berstatus ${order.status}.`,
+        code: 'ORDER_NOT_PAYABLE'
+      });
+    }
+
+    const result = await paymentService.createPOSTransaction(resolvedTenantId, order.id);
     return res.json(result);
   } catch (err: any) {
     console.error('[Payment API /public/charge-dinein Error]', err);

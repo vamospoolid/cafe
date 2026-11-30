@@ -1,9 +1,33 @@
 import { Router, Request, Response } from 'express';
 import prisma from '../db';
-import { authenticateToken } from '../middlewares/authMiddleware';
+import { authenticateToken, requirePermission, requireRole } from '../middlewares/authMiddleware';
 import { io, emitToTenant } from '../index';
+import { AuditLogger } from '../services/AuditLogger';
+import { featureService } from '../services/FeatureService';
 
 const router = Router();
+
+const DEMO_USERNAMES = new Set([
+  'kopinusa',
+  'jakartamotor',
+  'sabarjaya',
+  'laundry1',
+  'sewabajubodo',
+  'owner_rental',
+  'admin'
+]);
+const DEMO_TENANT_SLUGS = new Set([
+  'kopinusa',
+  'jakartamotor',
+  'sabarjaya',
+  'laundry1',
+  'sewabajubodo'
+]);
+
+// Helper untuk menghitung jumlah bersih yang dibayarkan saat pelunasan Order (dikurangi DP reservasi yang sudah masuk ke CashFlow saat booking)
+const getNetOrderAmount = (o: any): number => {
+  return Math.max(0, Number(o?.total || 0) - Number(o?.dpApplied || 0));
+};
 
 // Shared helpers untuk menghitung porsi kas per metode pembayaran
 const getCashPortion = (paymentMethod: string | null, total: number): number => {
@@ -107,7 +131,7 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
             { paidAt: null, createdAt: { gte: earliestOpen, lte: latestClose } }
           ]
         },
-        select: { status: true, paymentMethod: true, total: true, paidAt: true, createdAt: true }
+        select: { status: true, paymentMethod: true, total: true, dpApplied: true, paidAt: true, createdAt: true }
       }),
       prisma.cashFlow.findMany({
         where: { tenantId, date: { gte: earliestOpen, lte: latestClose } },
@@ -138,11 +162,11 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
       const paidOrders = shiftOrders.filter(o => o.status === 'Paid');
       const voidOrders = shiftOrders.filter(o => o.status === 'Void');
 
-      const cashSales = paidOrders.reduce((s, o) => s + getCashPortion(o.paymentMethod, o.total), 0);
-      const nonCashSales = paidOrders.reduce((s, o) => s + getNonCashPortion(o.paymentMethod, o.total), 0);
+      const cashSales = paidOrders.reduce((s, o) => s + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
+      const nonCashSales = paidOrders.reduce((s, o) => s + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
       const voidCount = voidOrders.length;
-      const voidCashTotal = voidOrders.reduce((s, o) => s + getCashPortion(o.paymentMethod, o.total), 0);
-      const voidNonCashTotal = voidOrders.reduce((s, o) => s + getNonCashPortion(o.paymentMethod, o.total), 0);
+      const voidCashTotal = voidOrders.reduce((s, o) => s + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
+      const voidNonCashTotal = voidOrders.reduce((s, o) => s + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
 
       // CashFlow dalam shift ini - Hanya uang laci (pocket = DRAWER atau LACI_KASIR) yang mempengaruhi rekonsiliasi laci kasir
       const shiftCashFlows = allCashFlows.filter(cf => inRange(cf.date));
@@ -213,7 +237,7 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
 });
 
 // Open a new shift
-router.post('/open', authenticateToken, async (req: Request, res: Response) => {
+router.post('/open', authenticateToken, requirePermission('shifts.manage'), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const userId = user.id;
@@ -224,22 +248,40 @@ router.post('/open', authenticateToken, async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     }
 
-    // Fail-closed: hanya shift tenant ini
-    const existingActive = await prisma.shift.findFirst({
-      where: {
-        status: { in: ['Open', 'OPEN'] },
-        tenantId
-      },
-      include: {
-        user: { select: { id: true, name: true, username: true } }
-      }
-    });
+    const parsedSaldoAwal = saldoAwal !== undefined && saldoAwal !== null && saldoAwal !== '' ? Number(saldoAwal) : 0;
+    if (!Number.isFinite(parsedSaldoAwal) || parsedSaldoAwal < 0) {
+      return res.status(400).json({ error: 'Modal awal kasir (saldoAwal) harus berupa angka >= 0.', code: 'INVALID_SALDO_AWAL' });
+    }
 
-    if (existingActive) {
-      return res.status(400).json({
-        error: `Masih ada shift yang aktif (dibuka oleh ${existingActive.user?.name || existingActive.user?.username || 'Kasir'}). Harap tutup shift sebelumnya.`,
-        activeShift: existingActive
+    // FASE 2: Validasi Dua Arah (Buka Shift Kasir Butuh Clock-In Aktif — dikecualikan HANYA untuk akun/tenant Demo terverifikasi di server, bukan flag client!)
+    const [settings, tenant] = await Promise.all([
+      prisma.settings.findFirst({ where: { tenantId } }),
+      prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true } })
+    ]);
+    const isDemoAccount =
+      DEMO_USERNAMES.has(String(user.username || '').toLowerCase()) ||
+      DEMO_TENANT_SLUGS.has(String(tenant?.slug || '').toLowerCase()) ||
+      Boolean(user.isPlatformAdmin) ||
+      String(user.role || '').toUpperCase() === 'SUPERADMIN';
+
+    const hasAttendanceFeature = await featureService.isEnabled(tenantId, 'hr.attendance');
+    if (settings?.enableAttendance !== false && hasAttendanceFeature && !isDemoAccount) {
+      const activeAttendance = await prisma.attendance.findFirst({
+        where: {
+          tenantId,
+          userId,
+          clockOut: null
+        },
+        orderBy: { id: 'desc' }
       });
+
+      if (!activeAttendance) {
+        return res.status(400).json({
+          error: 'Anda belum melakukan presensi masuk (Clock-In) hari ini. Silakan Clock-In terlebih dahulu sebelum membuka shift kasir.',
+          code: 'CLOCK_IN_REQUIRED_FOR_SHIFT',
+          clockInRequired: true
+        });
+      }
     }
 
     // Resolve default outlet if available
@@ -252,27 +294,73 @@ router.post('/open', authenticateToken, async (req: Request, res: Response) => {
       outletId = firstOutlet?.id || null;
     }
 
-    const shift = await prisma.shift.create({
-      data: {
-        tenantId: tenantId || null,
-        outletId: outletId || null,
-        userId,
-        saldoAwal: Number(saldoAwal) || 0,
-        status: 'Open'
-      },
-      include: {
-        user: { select: { name: true, username: true } }
+    // Anti-TOCTOU double-open shift: serialize per-tenant dengan advisory transaction lock + cek di dalam transaksi
+    const shift = await prisma.$transaction(async (tx) => {
+      try {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`shift_open:${tenantId}`}))`;
+      } catch (_) {
+        // Fallback aman jika berjalan di SQLite standalone
       }
+
+      const existingActive = await tx.shift.findFirst({
+        where: {
+          status: { in: ['Open', 'OPEN'] },
+          tenantId
+        },
+        include: {
+          user: { select: { id: true, name: true, username: true } }
+        }
+      });
+
+      if (existingActive) {
+        const err: any = new Error(`Masih ada shift yang aktif (dibuka oleh ${existingActive.user?.name || existingActive.user?.username || 'Kasir'}). Harap tutup shift sebelumnya.`);
+        err.statusCode = 400;
+        err.activeShift = existingActive;
+        throw err;
+      }
+
+      return tx.shift.create({
+        data: {
+          tenantId: tenantId || null,
+          outletId: outletId || null,
+          userId,
+          saldoAwal: parsedSaldoAwal,
+          status: 'Open'
+        },
+        include: {
+          user: { select: { name: true, username: true } }
+        }
+      });
     });
 
-    // Emit real-time event â€” HANYA ke tenant terkait (tidak global)
+    // Emit real-time event — HANYA ke tenant terkait (tidak global)
     if (tenantId) {
       emitToTenant(tenantId, 'shift:status_change', { status: 'Open', shift });
       emitToTenant(tenantId, 'shift:opened', { shift });
     }
 
+    await AuditLogger.log({
+      tenantId,
+      outletId,
+      userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'SHIFT_OPEN',
+      resource: 'SHIFT',
+      resourceId: String(shift.id),
+      description: `Membuka shift kasir #${shift.id} dengan modal awal Rp ${shift.saldoAwal.toLocaleString('id-ID')}.`,
+      newValue: { saldoAwal: shift.saldoAwal, status: 'Open' },
+      severity: 'INFO'
+    }, req);
+
     res.status(201).json(shift);
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({
+        error: error.message,
+        ...(error.activeShift ? { activeShift: error.activeShift } : {})
+      });
+    }
     console.error(error);
     res.status(500).json({ error: 'Gagal membuka shift' });
   }
@@ -311,8 +399,8 @@ router.get('/current-summary', authenticateToken, async (req: Request, res: Resp
       }
     });
 
-    const cashSalesIncome = activeOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, o.total), 0);
-    const nonCashSalesIncome = activeOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, o.total), 0);
+    const cashSalesIncome = activeOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
+    const nonCashSalesIncome = activeOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
 
     // Hitung transaksi Void selama shift
     const voidOrders = await prisma.order.findMany({
@@ -325,8 +413,8 @@ router.get('/current-summary', authenticateToken, async (req: Request, res: Resp
         ]
       }
     });
-    const voidCashTotal = voidOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, o.total), 0);
-    const voidNonCashTotal = voidOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, o.total), 0);
+    const voidCashTotal = voidOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
+    const voidNonCashTotal = voidOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
 
     const cashFlows = await prisma.cashFlow.findMany({
       where: { tenantId, date: { gte: activeShift.waktuBuka } }
@@ -391,7 +479,7 @@ router.get('/current-summary', authenticateToken, async (req: Request, res: Resp
     });
     const enableBlindClose = (settings as any)?.enableBlindClose ?? false;
     const userRole = ((req as any).user?.role || '').toLowerCase();
-    const isBlindMode = enableBlindClose && userRole === 'kasir';
+    const isBlindMode = enableBlindClose && (userRole === 'kasir' || userRole === 'cashier');
 
     // Jika Kasir dan Blind Mode aktif: Lindungi data keuangan agar kasir wajib hitung fisik secara objektif
     if (isBlindMode) {
@@ -431,7 +519,7 @@ router.get('/current-summary', authenticateToken, async (req: Request, res: Resp
   }
 });
 
-router.post('/close', authenticateToken, async (req: Request, res: Response) => {
+router.post('/close', authenticateToken, requirePermission('shifts.manage'), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const tenantId = user?.tenantId;
@@ -439,6 +527,23 @@ router.post('/close', authenticateToken, async (req: Request, res: Response) => 
       return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     }
     const { saldoFisikLaci, cashDenominations, denominations, catatan, varianceReason, forceClose } = req.body;
+
+    const roleUpper = String(user?.role || '').toUpperCase();
+    const isSupervisor = Boolean(
+      user?.isPlatformAdmin || ['SUPERADMIN', 'OWNER', 'ADMIN', 'MANAGER', 'MANAJER'].includes(roleUpper)
+    );
+
+    if (forceClose && !isSupervisor) {
+      return res.status(403).json({
+        error: 'Akses Ditolak: Hanya Owner, Admin, atau Manager yang berwenang melakukan forceClose saat masih ada pesanan tertunda.',
+        code: 'FORCE_CLOSE_FORBIDDEN'
+      });
+    }
+
+    const parsedFisik = saldoFisikLaci !== undefined && saldoFisikLaci !== null && saldoFisikLaci !== '' ? Number(saldoFisikLaci) : 0;
+    if (!Number.isFinite(parsedFisik) || parsedFisik < 0) {
+      return res.status(400).json({ error: 'Saldo fisik laci (saldoFisikLaci) harus berupa angka >= 0.', code: 'INVALID_SALDO_FISIK' });
+    }
 
     // Fail-closed: ambil shift aktif hanya milik tenant ini
     const activeShift = await prisma.shift.findFirst({
@@ -450,6 +555,14 @@ router.post('/close', authenticateToken, async (req: Request, res: Response) => 
 
     if (!activeShift) {
       return res.status(400).json({ error: 'Tidak ada shift yang aktif untuk ditutup.' });
+    }
+
+    // Verifikasi kepemilikan shift: kasir hanya boleh menutup shift miliknya sendiri (Supervisor boleh menutup shift siapa pun)
+    if (activeShift.userId !== user.id && !isSupervisor) {
+      return res.status(403).json({
+        error: 'Akses Ditolak: Anda tidak dapat menutup shift milik kasir lain. Hubungi Manager/Owner jika diperlukan.',
+        code: 'SHIFT_CLOSE_FORBIDDEN'
+      });
     }
 
     // 1. Proteksi Pesanan Belum Lunas â€” hanya order tenant ini
@@ -490,8 +603,8 @@ router.post('/close', authenticateToken, async (req: Request, res: Response) => 
       }
     });
 
-    const cashSalesIncome = activeOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, o.total), 0);
-    const nonCashSalesIncome = activeOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, o.total), 0);
+    const cashSalesIncome = activeOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
+    const nonCashSalesIncome = activeOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
 
     // Hitung transaksi Void tenant ini selama shift
     const voidOrders = await prisma.order.findMany({
@@ -504,8 +617,8 @@ router.post('/close', authenticateToken, async (req: Request, res: Response) => 
         ]
       }
     });
-    const voidCashTotal = voidOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, o.total), 0);
-    const voidNonCashTotal = voidOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, o.total), 0);
+    const voidCashTotal = voidOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
+    const voidNonCashTotal = voidOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
 
     // Hitung pengeluaran/pemasukan manual kas tenant ini
     const cashFlows = await prisma.cashFlow.findMany({
@@ -573,103 +686,125 @@ router.post('/close', authenticateToken, async (req: Request, res: Response) => 
     });
     const enableBlindClose = (settings as any)?.enableBlindClose ?? false;
     const userRole = ((req as any).user?.role || '').toLowerCase();
-    const isBlindMode = enableBlindClose && userRole === 'kasir';
+    const isBlindMode = enableBlindClose && (userRole === 'kasir' || userRole === 'cashier');
 
     // Saldo sistem kas dihitung dari kas masuk bersih yang sah (Void otomatis sudah tidak masuk di cashSalesIncome)
     const saldoSistem = activeShift.saldoAwal + totalCashSales + cashDebtIncome + manualCashIn - manualCashOut;
     const saldoElektronik = totalNonCashSales + nonCashDebtIncome + manualNonCashIn;
-    const fisikLaci = Number(saldoFisikLaci) || 0;
+    const fisikLaci = parsedFisik;
     const selisih = Math.round((fisikLaci - saldoSistem) * 100) / 100;
 
     const rawDenom = denominations || cashDenominations;
     const rawReason = varianceReason || catatan;
 
-    const closedShift = await prisma.shift.update({
-      where: { id: activeShift.id },
-      data: {
-        waktuTutup: new Date(),
-        saldoSistem,
-        saldoElektronik,
-        saldoFisikLaci: fisikLaci,
-        selisih,
-        denominations: rawDenom ? (typeof rawDenom === 'string' ? rawDenom : JSON.stringify(rawDenom)) : null,
-        varianceReason: rawReason ? String(rawReason).trim() : null,
-        status: 'Closed'
-      },
-      include: {
-        user: { select: { name: true, username: true } }
-      }
-    });
-
-    // â”€â”€ AUTO-CATAT ke Arus Kas / Petty Cash â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    // Agar halaman Arus Kas menampilkan pemasukan lengkap (bukan selalu minus)
     const userId = (req as any).user.id;
     const shiftTenantId = activeShift.tenantId || tenantId || null;
     const shiftOutletId = activeShift.outletId || null;
+    const closeTime = new Date();
 
-    const cashFlowEntries: any[] = [];
-
-    // 1. Saldo awal shift (modal kasir buka)
-    if (activeShift.saldoAwal > 0) {
-      cashFlowEntries.push({
-        tenantId: shiftTenantId,
-        outletId: shiftOutletId,
-        type: 'Pemasukan',
-        category: 'Saldo Awal Shift',
-        amount: activeShift.saldoAwal,
-        description: `Modal awal kasir saat buka shift â€” tutup shift #${closedShift.id}`,
-        userId,
-        date: activeShift.waktuBuka
+    // Atomic shift close + CashFlow recap (anti-TOCTOU double-close & double CashFlow entries!)
+    const closedShift = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.shift.updateMany({
+        where: {
+          id: activeShift.id,
+          tenantId,
+          status: { in: ['Open', 'OPEN'] }
+        },
+        data: {
+          waktuTutup: closeTime,
+          saldoSistem,
+          saldoElektronik,
+          saldoFisikLaci: fisikLaci,
+          selisih,
+          denominations: rawDenom ? (typeof rawDenom === 'string' ? rawDenom : JSON.stringify(rawDenom)) : null,
+          varianceReason: rawReason ? String(rawReason).trim() : null,
+          status: 'Closed'
+        }
       });
-    }
 
-    // 2. Omset tunai dari POS
-    if (cashSalesIncome > 0) {
-      cashFlowEntries.push({
-        tenantId: shiftTenantId,
-        outletId: shiftOutletId,
-        type: 'Pemasukan',
-        category: 'Omset POS - Tunai',
-        amount: cashSalesIncome,
-        description: `Omset penjualan tunai (${activeOrders.filter(o => getCashPortion(o.paymentMethod, o.total) > 0).length} transaksi) â€” shift #${closedShift.id}`,
-        userId,
-        date: closedShift.waktuTutup || new Date()
+      if (claimed.count === 0) {
+        const err: any = new Error('Shift ini sudah ditutup sebelumnya oleh permintaan lain.');
+        err.statusCode = 409;
+        err.code = 'SHIFT_ALREADY_CLOSED';
+        throw err;
+      }
+
+      const updatedShift = await tx.shift.findFirst({
+        where: { id: activeShift.id, tenantId },
+        include: {
+          user: { select: { name: true, username: true } }
+        }
       });
-    }
 
-    // 3. Omset non-tunai (QRIS / Transfer / Debit) â€” dicatat informatif
-    if (nonCashSalesIncome > 0) {
-      cashFlowEntries.push({
-        tenantId: shiftTenantId,
-        outletId: shiftOutletId,
-        type: 'Pemasukan',
-        category: 'Omset POS - Non Tunai (QRIS/Transfer)',
-        amount: nonCashSalesIncome,
-        description: `Omset penjualan non-tunai/QRIS/transfer â€” shift #${closedShift.id} (tidak mempengaruhi kas laci)`,
-        userId,
-        date: closedShift.waktuTutup || new Date()
-      });
-    }
+      // Pisahkan cashPocket: gunakan 'SHIFT_RECAP' / 'BANK_ACCOUNT' agar TIDAK mencemari saldo KAS_OPERASIONAL (Petty Cash)
+      const cashFlowEntries: any[] = [];
 
-    // 4. Pelunasan piutang tunai (jika ada)
-    if (cashDebtIncome > 0) {
-      cashFlowEntries.push({
-        tenantId: shiftTenantId,
-        outletId: shiftOutletId,
-        type: 'Pemasukan',
-        category: 'Pelunasan Piutang - Tunai',
-        amount: cashDebtIncome,
-        description: `Pembayaran piutang tunai yang diterima â€” shift #${closedShift.id}`,
-        userId,
-        date: closedShift.waktuTutup || new Date()
-      });
-    }
+      if (activeShift.saldoAwal > 0) {
+        cashFlowEntries.push({
+          tenantId: shiftTenantId,
+          outletId: shiftOutletId,
+          type: 'Pemasukan',
+          category: 'Saldo Awal Shift',
+          cashPocket: 'SHIFT_RECAP',
+          status: 'APPROVED',
+          amount: activeShift.saldoAwal,
+          description: `Modal awal kasir saat buka shift — tutup shift #${activeShift.id}`,
+          userId,
+          date: activeShift.waktuBuka
+        });
+      }
 
-    // Bulk create semua entri CashFlow sekaligus
-    if (cashFlowEntries.length > 0) {
-      await prisma.cashFlow.createMany({ data: cashFlowEntries });
-    }
-    // â”€â”€ END AUTO-CATAT â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+      if (cashSalesIncome > 0) {
+        cashFlowEntries.push({
+          tenantId: shiftTenantId,
+          outletId: shiftOutletId,
+          type: 'Pemasukan',
+          category: 'Omset POS - Tunai',
+          cashPocket: 'SHIFT_RECAP',
+          status: 'APPROVED',
+          amount: cashSalesIncome,
+          description: `Omset penjualan tunai (${activeOrders.filter(o => getCashPortion(o.paymentMethod, getNetOrderAmount(o)) > 0).length} transaksi) — shift #${activeShift.id}`,
+          userId,
+          date: closeTime
+        });
+      }
+
+      if (nonCashSalesIncome > 0) {
+        cashFlowEntries.push({
+          tenantId: shiftTenantId,
+          outletId: shiftOutletId,
+          type: 'Pemasukan',
+          category: 'Omset POS - Non Tunai (QRIS/Transfer)',
+          cashPocket: 'BANK_ACCOUNT',
+          status: 'APPROVED',
+          amount: nonCashSalesIncome,
+          description: `Omset penjualan non-tunai/QRIS/transfer — shift #${activeShift.id} (tidak mempengaruhi kas laci)`,
+          userId,
+          date: closeTime
+        });
+      }
+
+      if (cashDebtIncome > 0) {
+        cashFlowEntries.push({
+          tenantId: shiftTenantId,
+          outletId: shiftOutletId,
+          type: 'Pemasukan',
+          category: 'Pelunasan Piutang - Tunai',
+          cashPocket: 'SHIFT_RECAP',
+          status: 'APPROVED',
+          amount: cashDebtIncome,
+          description: `Pembayaran piutang tunai yang diterima — shift #${activeShift.id}`,
+          userId,
+          date: closeTime
+        });
+      }
+
+      if (cashFlowEntries.length > 0) {
+        await tx.cashFlow.createMany({ data: cashFlowEntries });
+      }
+
+      return updatedShift!;
+    });
 
     // Emit hanya ke tenant terkait â€” tidak global
     if (tenantId) {
@@ -677,7 +812,7 @@ router.post('/close', authenticateToken, async (req: Request, res: Response) => 
       emitToTenant(tenantId, 'shift:closed', { shift: closedShift });
     }
 
-    // Jika terjadi selisih kas, broadcast alert ke Owner / Admin â€” hanya tenant ini
+    // Jika terjadi selisih kas, broadcast alert ke Owner / Admin — hanya tenant ini
     if (Math.abs(selisih) > 0) {
       const alertData = {
         shiftId: closedShift.id,
@@ -692,6 +827,23 @@ router.post('/close', authenticateToken, async (req: Request, res: Response) => 
         emitToTenant(tenantId, 'shift:discrepancy_alert', alertData);
       }
     }
+
+    await AuditLogger.log({
+      tenantId: shiftTenantId,
+      outletId: shiftOutletId,
+      action: 'SHIFT_CLOSE',
+      resource: 'SHIFT',
+      resourceId: String(closedShift.id),
+      description: `Tutup shift kasir #${closedShift.id}: Sistem Rp ${saldoSistem.toLocaleString('id-ID')}, Fisik Laci Rp ${fisikLaci.toLocaleString('id-ID')}, Selisih Rp ${selisih.toLocaleString('id-ID')}.`,
+      newValue: {
+        saldoSistem,
+        saldoFisikLaci: fisikLaci,
+        selisih,
+        saldoElektronik,
+        voidCount: voidOrders.length
+      },
+      severity: Math.abs(selisih) > 0 ? 'WARNING' : 'INFO'
+    }, req);
 
     // Jika Kasir menutup shift dalam Blind Mode: Jangan bocorkan angka sistem dan selisih
     if (isBlindMode) {
@@ -721,26 +873,36 @@ router.post('/close', authenticateToken, async (req: Request, res: Response) => 
       cashDebtIncome,
       nonCashDebtIncome
     });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+    }
     console.error(error);
     res.status(500).json({ error: 'Gagal menutup shift' });
   }
 });
 
-// â”€â”€â”€ Force Close & Auto-Cutoff EOD Shift â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Force Close & Auto-Cutoff EOD Shift ──────────────────────────────────────
 
-export async function runShiftAutoCutoff(): Promise<{ count: number }> {
+export async function runShiftAutoCutoff(targetTenantId?: string): Promise<{ count: number }> {
   try {
     const sixteenHoursAgo = new Date(Date.now() - (16 * 60 * 60 * 1000));
+    const whereClause: any = {
+      status: { in: ['Open', 'OPEN'] },
+      waktuBuka: { lt: sixteenHoursAgo }
+    };
+    if (targetTenantId) {
+      whereClause.tenantId = targetTenantId;
+    }
+
     const openShifts = await prisma.shift.findMany({
-      where: {
-        status: 'Open',
-        waktuBuka: { lt: sixteenHoursAgo }
-      },
+      where: whereClause,
       include: { user: true }
     });
 
     if (openShifts.length === 0) return { count: 0 };
+
+    let closedCount = 0;
 
     for (const shift of openShifts) {
       const now = new Date();
@@ -759,8 +921,8 @@ export async function runShiftAutoCutoff(): Promise<{ count: number }> {
         }
       });
 
-      const cashSales = activeOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, o.total), 0);
-      const nonCashSales = activeOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, o.total), 0);
+      const cashSales = activeOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
+      const nonCashSales = activeOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
 
       const cashFlows = await prisma.cashFlow.findMany({
         where: {
@@ -788,27 +950,36 @@ export async function runShiftAutoCutoff(): Promise<{ count: number }> {
       const expectedCash = shift.saldoAwal + cashSales + cashDebtIncome + manualCashIn - manualCashOut;
       const expectedNonCash = nonCashSales;
 
-      const closed = await prisma.shift.update({
-        where: { id: shift.id },
+      // Tandai AUTO_CLOSED_UNVERIFIED tanpa menulis saldoFisikLaci/selisih = 0 palsu!
+      const claimed = await prisma.shift.updateMany({
+        where: {
+          id: shift.id,
+          tenantId: shiftTenantId,
+          status: { in: ['Open', 'OPEN'] }
+        },
         data: {
           waktuTutup: now,
-          status: 'Closed',
+          status: 'AUTO_CLOSED_UNVERIFIED',
           saldoSistem: expectedCash,
           saldoElektronik: expectedNonCash,
-          saldoFisikLaci: expectedCash,
-          selisih: 0
+          saldoFisikLaci: null,
+          selisih: null,
+          varianceReason: 'Auto-cutoff EOD sistem (belum diverifikasi fisik laci oleh supervisor)'
         }
       });
 
-      // Emit hanya ke tenant shift yang bersangkutan
-      if (shiftTenantId) {
-        emitToTenant(shiftTenantId, 'shift:status_change', { status: 'Closed', shift: closed });
-        emitToTenant(shiftTenantId, 'shift:closed', { shift: closed });
+      if (claimed.count > 0) {
+        closedCount++;
+        const closed = await prisma.shift.findFirst({ where: { id: shift.id, tenantId: shiftTenantId } });
+        if (closed) {
+          emitToTenant(shiftTenantId, 'shift:status_change', { status: 'AUTO_CLOSED_UNVERIFIED', shift: closed });
+          emitToTenant(shiftTenantId, 'shift:closed', { shift: closed });
+        }
       }
     }
 
-    console.log(`[Auto-EOD Cutoff] Berhasil menutup ${openShifts.length} shift kasir gantung secara otomatis.`);
-    return { count: openShifts.length };
+    console.log(`[Auto-EOD Cutoff] Berhasil menutup ${closedCount} shift kasir gantung secara otomatis${targetTenantId ? ` (tenant: ${targetTenantId})` : ''}.`);
+    return { count: closedCount };
   } catch (error) {
     console.error('Error running shift auto cutoff:', error);
     return { count: 0 };
@@ -832,11 +1003,10 @@ router.post('/:id/force-close', authenticateToken, async (req: Request, res: Res
       return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     }
 
+    const shiftWhere: any = { id: shiftId };
+    if (tenantId) shiftWhere.tenantId = tenantId;
     const shift = await prisma.shift.findFirst({
-      where: {
-        id: shiftId,
-        ...(!user?.isPlatformAdmin ? { tenantId } : (tenantId ? { tenantId } : {}))
-      },
+      where: shiftWhere,
       include: { user: true }
     });
 
@@ -870,8 +1040,8 @@ router.post('/:id/force-close', authenticateToken, async (req: Request, res: Res
       }
     });
 
-    const cashSalesIncome = activeOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, o.total), 0);
-    const nonCashSalesIncome = activeOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, o.total), 0);
+    const cashSalesIncome = activeOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
+    const nonCashSalesIncome = activeOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
 
     const cashFlows = await prisma.cashFlow.findMany({
       where: {
@@ -938,6 +1108,16 @@ router.post('/:id/force-close', authenticateToken, async (req: Request, res: Res
       emitToTenant(shiftForceTenantId, 'shift:closed', { shift: closedShift });
     }
 
+    await AuditLogger.log({
+      tenantId: shiftForceTenantId,
+      action: 'SHIFT_FORCE_CLOSE',
+      resource: 'SHIFT',
+      resourceId: String(shiftId),
+      description: `Force close shift #${shiftId} oleh Admin/Manager (Fisik: Rp ${actualCash.toLocaleString('id-ID')}, Selisih: Rp ${selisih.toLocaleString('id-ID')}).`,
+      newValue: { expectedCash, saldoFisikLaci: actualCash, selisih },
+      severity: 'CRITICAL'
+    }, req);
+
     res.json({
       message: `Shift #${shiftId} berhasil ditutup paksa oleh Admin`,
       shift: closedShift,
@@ -951,11 +1131,19 @@ router.post('/:id/force-close', authenticateToken, async (req: Request, res: Res
   }
 });
 
-// POST Manual Trigger Auto Cutoff Shift
-router.post('/auto-cutoff', authenticateToken, async (req: Request, res: Response) => {
+// POST Manual Trigger Auto Cutoff Shift — Terisolasi ketat per tenant & khusus Owner/Admin/Manager
+router.post('/auto-cutoff', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'ADMIN', 'Admin', 'MANAGER', 'MANAJER'), async (req: Request, res: Response) => {
   try {
-    const result = await runShiftAutoCutoff();
-    res.json({ message: `Auto Cut-off selesai. ${result.count} shift gantung tertutup otomatis.`, result });
+    const user = (req as any).user;
+    const isPlatformAdmin = Boolean(user?.isPlatformAdmin || String(user?.role || '').toUpperCase() === 'SUPERADMIN');
+    const targetTenantId = isPlatformAdmin ? (req.body?.tenantId || user?.tenantId || undefined) : user?.tenantId;
+
+    if (!isPlatformAdmin && !targetTenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    }
+
+    const result = await runShiftAutoCutoff(targetTenantId);
+    res.json({ message: `Auto Cut-off selesai. ${result.count} shift gantung tertutup otomatis (menunggu verifikasi fisik).`, result });
   } catch (error) {
     res.status(500).json({ error: 'Gagal menjalankan auto-cutoff shift' });
   }

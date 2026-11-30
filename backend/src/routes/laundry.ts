@@ -268,7 +268,7 @@ router.post('/orders', authenticateToken, async (req: AuthRequest, res: Response
       const activeShift = await prisma.shift.findFirst({
         where: {
           status: { in: ['Open', 'OPEN'] },
-          ...(tenantId ? { tenantId } : {})
+          tenantId
         }
       });
       if (!activeShift) {
@@ -832,7 +832,7 @@ router.post('/orders/:id/pickup', authenticateToken, async (req: AuthRequest, re
       const activeShift = await prisma.shift.findFirst({
         where: {
           status: { in: ['Open', 'OPEN'] },
-          ...(tenantId ? { tenantId } : {})
+          tenantId
         }
       });
       if (!activeShift) {

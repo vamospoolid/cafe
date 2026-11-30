@@ -1,6 +1,7 @@
 import prisma from '../db';
 import { Router, Request, Response } from 'express';
-import { authenticateToken } from '../middlewares/authMiddleware';
+import { authenticateToken, requirePermission } from '../middlewares/authMiddleware';
+import { requireFeature } from '../middlewares/featureMiddleware';
 import { TenantContext } from '../utils/tenantContext';
 
 const router = Router();
@@ -11,8 +12,9 @@ function getTenantId(req: Request): string | undefined {
   return user?.tenantId || TenantContext.getTenantId() || (req.headers['x-tenant-id'] as string);
 }
 
-// Router-level fail-closed guard: semua endpoint recipes membutuhkan tenant context
+// Router-level fail-closed guard: semua endpoint recipes membutuhkan tenant context & fitur inventory.advanced
 router.use(authenticateToken);
+router.use(requireFeature('inventory.advanced'));
 router.use((req: Request, res: Response, next) => {
   const tenantId = getTenantId(req);
   if (!tenantId) {
@@ -26,10 +28,15 @@ router.use((req: Request, res: Response, next) => {
 
 // GET resep untuk satu produk (beserta kalkulasi HPP)
 // SECURITY: Validasi kepemilikan product ke tenantId — mencegah pencurian resep lintas tenant
-router.get('/product/:productId', authenticateToken, async (req: Request, res: Response) => {
+router.get('/product/:productId', authenticateToken, requirePermission(['products.view', 'products.manage', 'inventory.view']), async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req)!;
     const { productId } = req.params;
+    const authUser = (req as any).user || {};
+    const roleUpper = String(authUser.role || '').toUpperCase();
+    const canViewCost = Boolean(
+      authUser.isPlatformAdmin || ['SUPERADMIN', 'OWNER', 'ADMIN', 'MANAGER', 'MANAJER'].includes(roleUpper)
+    );
 
     // Validasi kepemilikan product sebelum membaca resep
     const product = await prisma.product.findFirst({
@@ -48,12 +55,19 @@ router.get('/product/:productId', authenticateToken, async (req: Request, res: R
       }
     });
 
-    // Kalkulasi HPP otomatis dari resep
-    const hppOtomatis = recipes.reduce((sum, r) => {
-      return sum + (r.ingredient.buyPrice * r.qtyPerServing);
-    }, 0);
+    // Kalkulasi HPP otomatis dari resep (hanya untuk Owner/Admin/Manager)
+    const hppOtomatis = canViewCost
+      ? recipes.reduce((sum, r) => sum + (r.ingredient.buyPrice * r.qtyPerServing), 0)
+      : undefined;
 
-    res.json({ recipes, hppOtomatis });
+    const safeRecipes = canViewCost
+      ? recipes
+      : recipes.map(r => {
+        const { buyPrice, ...safeIngredient } = r.ingredient;
+        return { ...r, ingredient: safeIngredient };
+      });
+
+    res.json({ recipes: safeRecipes, ...(canViewCost ? { hppOtomatis } : {}) });
   } catch (error) {
     res.status(500).json({ error: 'Gagal mengambil resep produk' });
   }
@@ -62,7 +76,7 @@ router.get('/product/:productId', authenticateToken, async (req: Request, res: R
 // PUT simpan/update semua resep untuk satu produk (replace all)
 // SECURITY: Validasi kepemilikan product DAN setiap ingredient ke tenantId
 // Mencegah: (1) overwrite resep tenant lain, (2) injeksi ingredient lintas tenant ke dalam resep
-router.put('/product/:productId', authenticateToken, async (req: Request, res: Response) => {
+router.put('/product/:productId', authenticateToken, requirePermission('products.manage'), async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req)!;
     const { productId } = req.params;
@@ -71,6 +85,17 @@ router.put('/product/:productId', authenticateToken, async (req: Request, res: R
 
     if (!Array.isArray(items)) {
       return res.status(400).json({ error: 'Format items tidak valid' });
+    }
+
+    for (const item of items) {
+      const ingId = Number(item?.ingredientId);
+      const qtyPerServing = Number(item?.qtyPerServing);
+      if (!Number.isInteger(ingId) || ingId <= 0) {
+        return res.status(400).json({ error: 'ingredientId resep harus berupa ID angka positif yang valid.', code: 'INVALID_INGREDIENT_ID' });
+      }
+      if (!Number.isFinite(qtyPerServing) || qtyPerServing <= 0) {
+        return res.status(400).json({ error: 'Takaran qtyPerServing harus berupa angka positif lebih dari 0.', code: 'INVALID_RECIPE_QTY' });
+      }
     }
 
     // Validasi kepemilikan product sebelum modifikasi resep
@@ -145,7 +170,7 @@ router.put('/product/:productId', authenticateToken, async (req: Request, res: R
 
 // DELETE satu baris resep
 // SECURITY: Validasi bahwa recipeItem milik tenant yang meminta — mencegah IDOR delete
-router.delete('/:id', authenticateToken, async (req: Request, res: Response) => {
+router.delete('/:id', authenticateToken, requirePermission('products.manage'), async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req)!;
     const { id } = req.params;
@@ -174,7 +199,7 @@ router.delete('/:id', authenticateToken, async (req: Request, res: Response) => 
  * Menghasilkan rekomendasi komposisi bahan baku (BOM) berdasarkan nama produk
  * Menggunakan Gemini 1.5 Flash dengan Fallback Rule-Based Engine
  */
-router.post('/ai-suggest', authenticateToken, async (req: Request, res: Response) => {
+router.post('/ai-suggest', authenticateToken, requirePermission('products.manage'), async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req)!;
     const { productName, category = 'DRINK' } = req.body;
@@ -256,7 +281,7 @@ Instructions:
 
       // Helper pencari bahan di inventory tenant
       const findIng = (keywords: string[]) => {
-        return availableIngredients.find(i => 
+        return availableIngredients.find(i =>
           keywords.some(k => i.name.toLowerCase().includes(k))
         );
       };
@@ -378,8 +403,8 @@ Instructions:
 
     // Kaitkan harga beli & kalkulasi estimasi HPP
     const itemsWithCost = suggestedItems.map(item => {
-      const match = availableIngredients.find(i => 
-        (item.ingredientId && i.id === item.ingredientId) || 
+      const match = availableIngredients.find(i =>
+        (item.ingredientId && i.id === item.ingredientId) ||
         i.name.trim().toLowerCase() === item.ingredientName.trim().toLowerCase()
       );
 

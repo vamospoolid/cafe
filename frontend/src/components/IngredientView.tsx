@@ -5,10 +5,11 @@ import {
   CheckCircle2, XCircle, AlertCircle, Sparkles, Filter, DollarSign, ArrowRight, ArrowLeft, 
   ShieldAlert, FileText, Coffee, ShoppingBag, Truck, BarChart3, PieChart, 
   ArrowUpRight, ArrowDownRight, Layers, HelpCircle, Send, ShoppingCart,
-  Download, Printer, MessageCircle, Copy, Boxes, ChefHat, UserCheck, Flame, Award, Activity, Users, Target, X, Wrench
+  Download, Printer, MessageCircle, Copy, Boxes, ChefHat, UserCheck, Flame, Award, Activity, Users, Target, X, Wrench, Upload
 } from 'lucide-react';
 import { POSContext } from '../context/POSContext';
 import { toast, confirmAlert } from '../utils/alert';
+import { CsvImportModal, downloadAuthenticatedCsv } from './CsvImportModal';
 import { 
   exportIngredientValuationPDF, 
   exportStockLossAuditPDF, 
@@ -206,6 +207,7 @@ export const IngredientView: React.FC = () => {
   const [movementIngredientFilter, setMovementIngredientFilter] = useState<string>('ALL');
   const [movementSearch, setMovementSearch] = useState<string>('');
   const [showAdjustPickerModal, setShowAdjustPickerModal] = useState<boolean>(false);
+  const [isCsvImportOpen, setIsCsvImportOpen] = useState<boolean>(false);
   const [pickerSearch, setPickerSearch] = useState<string>('');
 
   // Production Forecast Data
@@ -1803,8 +1805,28 @@ export const IngredientView: React.FC = () => {
                 </p>
               </div>
 
-              {/* ACTION BUTTONS: + TAMBAH BAHAN & REFRESH */}
-              <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+              {/* ACTION BUTTONS: + TAMBAH BAHAN, CSV, & REFRESH */}
+              <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto shrink-0">
+                {isAdminRole && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setIsCsvImportOpen(true)}
+                      className="px-3 py-1.5 sm:py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Upload size={14} />
+                      <span>Impor CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadAuthenticatedCsv('/api/ingredients/export-csv', 'master_bahan_baku.csv')}
+                      className="px-3 py-1.5 sm:py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Download size={14} />
+                      <span>Ekspor CSV</span>
+                    </button>
+                  </>
+                )}
                 {isAdminRole && (
                   <button
                     onClick={handleOpenAdd}
@@ -6434,6 +6456,15 @@ export const IngredientView: React.FC = () => {
           </div>
         );
       })()}
+      <CsvImportModal
+        isOpen={isCsvImportOpen}
+        onClose={() => setIsCsvImportOpen(false)}
+        title="Impor Master Bahan Baku (CSV)"
+        endpoint="/api/ingredients/import-csv"
+        sampleHeader="name,category,unit,stock,minStock,buyPrice,purchaseUnit,conversionRatio"
+        sampleExample="Biji Kopi Arabika,DRINK,gram,5000,1000,250,kg,1000"
+        onSuccess={() => fetchData()}
+      />
     </div>
   );
 };

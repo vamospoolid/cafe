@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 import {
   BarChart3,
   TrendingUp,
@@ -1367,7 +1368,7 @@ export const RentalReports: React.FC = () => {
                                 const ph = clean.startsWith('0') ? '62' + clean.slice(1) : clean;
                                 const store = settings?.storeName || 'Sanggar Kami';
                                 const msg = `Halo Kak *${c.name}*! 👘\nTerima kasih sudah menjadi pelanggan setia *${store}*.\nAda acara adat/spesial berikutnya? Kami siap melayani koleksi terbaik Anda! 🌸`;
-                                window.open(`https://wa.me/${ph}?text=${encodeURIComponent(msg)}`, '_blank');
+                                safeOpenExternalUrl(`https://wa.me/${ph}?text=${encodeURIComponent(msg)}`);
                               }}
                               className="p-2 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-all cursor-pointer border border-emerald-200 shrink-0"
                               title="Kirim WA ke pelanggan"

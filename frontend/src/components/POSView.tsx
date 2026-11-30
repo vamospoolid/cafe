@@ -20,6 +20,7 @@ import { initHardwareBarcodeListener, playScannerBeep } from '../utils/hardwareB
 import useSocket from '../hooks/useSocket';
 import { formatTableTitle, formatTableBadge } from '../utils/tableUtils';
 import { PrinterStatusBadge } from './pos/PrinterStatusBadge';
+import { calculateOrderTotals } from '../utils/orderPricing';
 
 export interface CartItem {
   product: any;
@@ -472,15 +473,25 @@ export const POSView = () => {
 
   const taxRate = posContext?.settings?.taxRate || 0;
   const serviceChargeRate = posContext?.settings?.serviceCharge || 0;
-
-  const subtotal = cart.reduce((sum, item) => {
-    const p = item.price ?? Number(item?.product?.sellPrice ?? item?.product?.price ?? 0);
-    return sum + (p * item.qty);
-  }, 0);
+  const includeTax = Boolean(posContext?.settings?.includeTax);
   const discount = customer?.discountAmount || 0;
-  const tax = (subtotal - discount) * (taxRate / 100);
-  const serviceCharge = (subtotal - discount) * (serviceChargeRate / 100);
-  const total = subtotal - discount + tax + serviceCharge;
+
+  const orderTotals = calculateOrderTotals(
+    cart.map(item => ({
+      price: item.price ?? Number(item?.product?.sellPrice ?? item?.product?.price ?? 0),
+      qty: item.qty
+    })),
+    {
+      discount,
+      taxRate,
+      serviceChargeRate,
+      includeTax
+    }
+  );
+  const subtotal = orderTotals.subtotal;
+  const tax = orderTotals.tax;
+  const serviceCharge = orderTotals.serviceCharge;
+  const total = orderTotals.total;
 
   const handleSaveBill = async () => {
     if (isHardLocked) {

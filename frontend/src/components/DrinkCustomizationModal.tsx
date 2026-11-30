@@ -1,25 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { X, Droplets, Thermometer, Layers, MessageSquare, Coffee, Check, Sparkles, Plus } from 'lucide-react';
+import { X, Droplets, Thermometer, Layers, MessageSquare, Coffee, Check, Sparkles } from 'lucide-react';
+import { getAuthToken } from '../utils/authToken';
 
 export type ModifierAddon = {
-  id: string;
+  id: string | number;
+  modifierId?: number;
   name: string;
-  category: 'SHOT' | 'MILK' | 'TOPPING' | 'SYRUP';
+  category: string;
   price: number;
   emoji: string;
+  ingredientId?: number | null;
   ingredientName?: string;
   qtyUsed?: number;
   unit?: string;
 };
-
-export const DEFAULT_CAFE_ADDONS: ModifierAddon[] = [
-  { id: 'extra_shot', name: 'Extra Shot Espresso', category: 'SHOT', price: 5000, emoji: '☕', ingredientName: 'Biji Kopi House Blend (Arabica-Robusta)', qtyUsed: 15, unit: 'gram' },
-  { id: 'oat_milk', name: 'Upgrade Susu Oat', category: 'MILK', price: 8000, emoji: '🌾', ingredientName: 'Susu Fresh Milk UHT 1L', qtyUsed: 150, unit: 'ml' },
-  { id: 'syrup_vanilla', name: 'Sirup Vanilla', category: 'SYRUP', price: 4000, emoji: '🍯', ingredientName: 'Sirup Vanilla Monin', qtyUsed: 20, unit: 'ml' },
-  { id: 'syrup_caramel', name: 'Sirup Salted Caramel', category: 'SYRUP', price: 4000, emoji: '🍮', ingredientName: 'Sirup Salted Caramel Monin', qtyUsed: 20, unit: 'ml' },
-  { id: 'topping_boba', name: 'Topping Boba Brown Sugar', category: 'TOPPING', price: 4000, emoji: '🧋', ingredientName: 'Topping Boba', qtyUsed: 30, unit: 'gram' },
-  { id: 'topping_cheese', name: 'Cream Cheese Foam', category: 'TOPPING', price: 5000, emoji: '🧀', ingredientName: 'Cream Cheese', qtyUsed: 40, unit: 'gram' },
-];
 
 export type DrinkCustomization = {
   sugar: string;
@@ -36,6 +30,9 @@ interface DrinkCustomizationModalProps {
   isOpen: boolean;
   onClose: () => void;
   onConfirm: (customization: DrinkCustomization) => void;
+  availableAddons?: ModifierAddon[];
+  publicTenantId?: string | null;
+  publicTableId?: string | number | null;
 }
 
 const TEMP_OPTIONS = [
@@ -64,14 +61,19 @@ const DrinkCustomizationModal: React.FC<DrinkCustomizationModalProps> = ({
   isOpen,
   onClose,
   onConfirm,
+  availableAddons,
+  publicTenantId,
+  publicTableId,
 }) => {
   const [temperature, setTemperature] = useState('Iced');
   const [sugar, setSugar] = useState('Normal');
   const [ice, setIce] = useState('Normal Ice');
   const [notes, setNotes] = useState('');
   const [selectedAddons, setSelectedAddons] = useState<ModifierAddon[]>([]);
+  const [tenantAddons, setTenantAddons] = useState<ModifierAddon[]>(availableAddons || []);
+  const [loadingAddons, setLoadingAddons] = useState(false);
 
-  // Reset state when opening modal
+  // Reset state & fetch tenant modifiers from database when opening modal
   useEffect(() => {
     if (isOpen) {
       setTemperature('Iced');
@@ -79,8 +81,57 @@ const DrinkCustomizationModal: React.FC<DrinkCustomizationModalProps> = ({
       setIce('Normal Ice');
       setNotes('');
       setSelectedAddons([]);
+
+      if (availableAddons) {
+        setTenantAddons(availableAddons);
+        return;
+      }
+
+      const fetchTenantModifiers = async () => {
+        setLoadingAddons(true);
+        try {
+          const token = getAuthToken();
+          let url = '/api/settings/modifiers?activeOnly=true';
+          let headers: Record<string, string> = {};
+
+          if (token && !publicTableId) {
+            headers = { Authorization: `Bearer ${token}` };
+          } else {
+            const params = new URLSearchParams();
+            if (publicTenantId) params.set('tenantId', String(publicTenantId));
+            if (publicTableId) params.set('tableId', String(publicTableId));
+            url = `/api/settings/modifiers/public?${params.toString()}`;
+          }
+
+          const res = await fetch(url, { headers });
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data)) {
+              setTenantAddons(
+                data.map((m: any) => ({
+                  id: m.id,
+                  modifierId: Number(m.id),
+                  name: m.name,
+                  category: m.category || 'TOPPING',
+                  price: Number(m.price) || 0,
+                  emoji: m.emoji || '☕',
+                  ingredientId: m.ingredientId ?? null,
+                  qtyUsed: Number(m.qtyUsed) || 0,
+                  unit: m.unit || 'gram',
+                }))
+              );
+            }
+          }
+        } catch (err) {
+          console.error('Failed to fetch drink modifiers:', err);
+        } finally {
+          setLoadingAddons(false);
+        }
+      };
+
+      fetchTenantModifiers();
     }
-  }, [isOpen]);
+  }, [isOpen, availableAddons, publicTenantId, publicTableId]);
 
   if (!isOpen) return null;
 
@@ -257,7 +308,7 @@ const DrinkCustomizationModal: React.FC<DrinkCustomizationModalProps> = ({
             </div>
           </div>
 
-          {/* 4. Topping & Tambahan Berbayar (Paid Modifiers) */}
+          {/* 4. Topping & Tambahan Berbayar (Paid Modifiers per Tenant) */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="flex items-center gap-1.5 font-bold text-xs text-slate-700 uppercase tracking-wider">
@@ -270,45 +321,55 @@ const DrinkCustomizationModal: React.FC<DrinkCustomizationModalProps> = ({
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {DEFAULT_CAFE_ADDONS.map(addon => {
-                const isSelected = selectedAddons.some(a => a.id === addon.id);
-                return (
-                  <button
-                    key={addon.id}
-                    type="button"
-                    onClick={() => toggleAddon(addon)}
-                    className={`p-2.5 rounded-2xl border-2 flex items-center justify-between gap-2 transition-all active:scale-95 text-left ${
-                      isSelected
-                        ? 'border-purple-600 bg-purple-50/70 shadow-sm ring-2 ring-purple-200'
-                        : 'border-slate-200 bg-slate-50/40 hover:bg-slate-100/70'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="text-xl p-1 bg-white rounded-xl shadow-xs shrink-0">{addon.emoji}</span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-black text-slate-800 leading-tight truncate">
-                          {addon.name}
-                        </p>
-                        <p className="text-[10px] text-slate-500 font-medium">
-                          {addon.qtyUsed && addon.unit ? `${addon.qtyUsed} ${addon.unit}` : addon.category}
-                        </p>
+            {loadingAddons ? (
+              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                Memuat daftar topping &amp; modifier...
+              </div>
+            ) : tenantAddons.length === 0 ? (
+              <div className="p-3 rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-500">
+                Belum ada topping/modifier berbayar yang diatur pada kafe ini.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {tenantAddons.map(addon => {
+                  const isSelected = selectedAddons.some(a => a.id === addon.id);
+                  return (
+                    <button
+                      key={addon.id}
+                      type="button"
+                      onClick={() => toggleAddon(addon)}
+                      className={`p-2.5 rounded-2xl border-2 flex items-center justify-between gap-2 transition-all active:scale-95 text-left ${
+                        isSelected
+                          ? 'border-purple-600 bg-purple-50/70 shadow-sm ring-2 ring-purple-200'
+                          : 'border-slate-200 bg-slate-50/40 hover:bg-slate-100/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-xl p-1 bg-white rounded-xl shadow-xs shrink-0">{addon.emoji}</span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-slate-800 leading-tight truncate">
+                            {addon.name}
+                          </p>
+                          <p className="text-[10px] text-slate-500 font-medium">
+                            {addon.qtyUsed && addon.unit ? `${addon.qtyUsed} ${addon.unit}` : addon.category}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span className="text-xs font-extrabold text-purple-700 block">
-                        +Rp {addon.price.toLocaleString('id-ID')}
-                      </span>
-                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md inline-block mt-0.5 ${
-                        isSelected ? 'bg-purple-600 text-white' : 'bg-slate-200 text-slate-600'
-                      }`}>
-                        {isSelected ? '✓ Terpilih' : '+ Tambah'}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                      <div className="text-right shrink-0">
+                        <span className="text-xs font-extrabold text-purple-700 block">
+                          +Rp {addon.price.toLocaleString('id-ID')}
+                        </span>
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md inline-block mt-0.5 ${
+                          isSelected ? 'bg-purple-600 text-white' : 'bg-slate-200 text-slate-600'
+                        }`}>
+                          {isSelected ? '✓ Terpilih' : '+ Tambah'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* 5. Catatan Tambahan */}

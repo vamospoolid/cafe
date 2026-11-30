@@ -28,11 +28,15 @@ export const SettingsDatabaseBackup: React.FC<DatabaseSettingsPanelProps> = ({ t
   const fetchHealthAndBackups = async () => {
     setLoadingHealth(true);
     try {
-      // 1. Fetch deep health
-      const healthRes = await fetch('/api/health/deep');
-      if (healthRes.ok) {
-        const hData = await healthRes.json();
-        setHealthData(hData);
+      // 1. Fetch deep health (khusus Platform Admin; untuk tenant biasa dilewati secara aman)
+      if (token) {
+        const healthRes = await fetch('/api/health/deep', {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (healthRes.ok) {
+          const hData = await healthRes.json();
+          setHealthData(hData);
+        }
       }
 
       // 2. Fetch backups

@@ -2,6 +2,7 @@
  * Printer Slip Thermal Pembayaran / Cicilan Piutang Bon (58mm & 80mm)
  * Membuka jendela print browser siap cetak ke printer kasir thermal.
  */
+import { escapeHtml } from './htmlSanitizer';
 
 export interface DebtPaymentReceiptData {
   receiptNumber: string;
@@ -45,22 +46,32 @@ export function printDebtPaymentThermalSlip(
 
   const invoiceRowsHtml = (receiptData.settledInvoices || []).map(inv => `
     <tr>
-      <td style="padding: 2px 0; font-size: 11px;">${inv.orderNumber}</td>
-      <td style="padding: 2px 0; text-align: right; font-size: 11px; font-weight: bold;">${formatRupiah(inv.allocatedAmount)}</td>
+      <td style="padding: 2px 0; font-size: 11px;">${escapeHtml(inv.orderNumber)}</td>
+      <td style="padding: 2px 0; text-align: right; font-size: 11px; font-weight: bold;">${escapeHtml(formatRupiah(inv.allocatedAmount))}</td>
     </tr>
     <tr>
       <td colspan="2" style="font-size: 9px; color: #555; padding-bottom: 3px;">
-        Sisa Faktur: ${formatRupiah(inv.newRemaining)} ${inv.isFullySettled ? '<b>[LUNAS]</b>' : ''}
+        Sisa Faktur: ${escapeHtml(formatRupiah(inv.newRemaining))} ${inv.isFullySettled ? '<b>[LUNAS]</b>' : ''}
       </td>
     </tr>
   `).join('');
+
+  const safeStoreName = escapeHtml(storeName);
+  const safeStoreAddress = escapeHtml(storeAddress);
+  const safeStorePhone = escapeHtml(storePhone);
+  const safeReceiptNumber = escapeHtml(receiptData.receiptNumber);
+  const safeDateStr = escapeHtml(dateStr);
+  const safeCashierName = escapeHtml(cashierName);
+  const safeCustomerName = escapeHtml(receiptData.customer?.name || 'Pelanggan');
+  const safeCustomerPhone = escapeHtml(receiptData.customer?.phone || '');
+  const safePaymentMethod = escapeHtml(receiptData.paymentMethod);
 
   const html = `
     <!DOCTYPE html>
     <html>
       <head>
         <meta charset="utf-8" />
-        <title>Slip Pembayaran Piutang - ${receiptData.receiptNumber}</title>
+        <title>Slip Pembayaran Piutang - ${safeReceiptNumber}</title>
         <style>
           @page {
             size: auto;
@@ -94,9 +105,9 @@ export function printDebtPaymentThermalSlip(
       </head>
       <body>
         <div class="text-center">
-          <div class="bold" style="font-size: 14px; text-transform: uppercase;">${storeName}</div>
-          ${storeAddress ? `<div style="font-size: 10px;">${storeAddress}</div>` : ''}
-          ${storePhone ? `<div style="font-size: 10px;">Telp: ${storePhone}</div>` : ''}
+          <div class="bold" style="font-size: 14px; text-transform: uppercase;">${safeStoreName}</div>
+          ${safeStoreAddress ? `<div style="font-size: 10px;">${safeStoreAddress}</div>` : ''}
+          ${safeStorePhone ? `<div style="font-size: 10px;">Telp: ${safeStorePhone}</div>` : ''}
         </div>
 
         <div class="divider"></div>
@@ -105,7 +116,7 @@ export function printDebtPaymentThermalSlip(
           TANDA TERIMA PEMBAYARAN BON
         </div>
         <div class="text-center" style="font-size: 10px; margin-top: 2px;">
-          No: ${receiptData.receiptNumber}
+          No: ${safeReceiptNumber}
         </div>
 
         <div class="divider"></div>
@@ -113,25 +124,25 @@ export function printDebtPaymentThermalSlip(
         <table style="font-size: 11px;">
           <tr>
             <td>Waktu</td>
-            <td class="text-right">${dateStr}</td>
+            <td class="text-right">${safeDateStr}</td>
           </tr>
           <tr>
             <td>Kasir</td>
-            <td class="text-right">${cashierName}</td>
+            <td class="text-right">${safeCashierName}</td>
           </tr>
           <tr>
             <td>Mitra/Mandor</td>
-            <td class="text-right bold">${receiptData.customer?.name || 'Pelanggan'}</td>
+            <td class="text-right bold">${safeCustomerName}</td>
           </tr>
-          ${receiptData.customer?.phone ? `
+          ${safeCustomerPhone ? `
           <tr>
             <td>No. Kontak</td>
-            <td class="text-right">${receiptData.customer.phone}</td>
+            <td class="text-right">${safeCustomerPhone}</td>
           </tr>
           ` : ''}
           <tr>
             <td>Metode Bayar</td>
-            <td class="text-right bold">${receiptData.paymentMethod}</td>
+            <td class="text-right bold">${safePaymentMethod}</td>
           </tr>
         </table>
 
@@ -146,15 +157,15 @@ export function printDebtPaymentThermalSlip(
         <table style="font-size: 11px;">
           <tr>
             <td class="bold">TOTAL SETORAN:</td>
-            <td class="text-right bold" style="font-size: 13px;">${formatRupiah(receiptData.paymentAmount)}</td>
+            <td class="text-right bold" style="font-size: 13px;">${escapeHtml(formatRupiah(receiptData.paymentAmount))}</td>
           </tr>
           <tr>
             <td>Piutang Awal:</td>
-            <td class="text-right">${formatRupiah(receiptData.previousTotalDebt)}</td>
+            <td class="text-right">${escapeHtml(formatRupiah(receiptData.previousTotalDebt))}</td>
           </tr>
           <tr>
             <td class="bold" style="color: #c00;">SISA PIUTANG:</td>
-            <td class="text-right bold" style="font-size: 12px;">${formatRupiah(receiptData.remainingTotalDebt)}</td>
+            <td class="text-right bold" style="font-size: 12px;">${escapeHtml(formatRupiah(receiptData.remainingTotalDebt))}</td>
           </tr>
         </table>
 
@@ -168,11 +179,11 @@ export function printDebtPaymentThermalSlip(
         <div style="margin-top: 15px; display: flex; justify-content: space-between; font-size: 9px; text-align: center;">
           <div style="width: 45%;">
             Penyetor,<br/><br/><br/>
-            ( ${receiptData.customer?.name || 'Pelanggan'} )
+            ( ${safeCustomerName} )
           </div>
           <div style="width: 45%;">
             Kasir Toko,<br/><br/><br/>
-            ( ${cashierName} )
+            ( ${safeCashierName} )
           </div>
         </div>
 

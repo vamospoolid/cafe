@@ -18,7 +18,7 @@ export function requireFeature(featureKey: string) {
     const user = (req as any).user;
 
     // 2. Platform Admin / Superadmin bypass gating
-    if (user?.role === 'SUPERADMIN' || user?.isPlatformAdmin || user?.username === 'developer') {
+    if (user?.role === 'SUPERADMIN' || user?.isPlatformAdmin) {
       return next();
     }
 
@@ -40,7 +40,11 @@ export function requireFeature(featureKey: string) {
       return next();
     } catch (err) {
       console.error(`[requireFeature] Error checking feature ${featureKey}:`, err);
-      return next(); // Fail-safe agar tidak menghalangi operasional jika cache transient error
+      return res.status(503).json({
+        error: 'Layanan verifikasi fitur paket sementara tidak tersedia. Silakan coba lagi.',
+        code: 'FEATURE_CHECK_UNAVAILABLE',
+        featureKey
+      });
     }
   };
 }

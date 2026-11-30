@@ -3,11 +3,12 @@ import {
   Package, Plus, Search, Edit, Trash2,
   AlertTriangle, CheckCircle, XCircle, Wallet,
   Grid, List, LayoutList, Barcode, Camera,
-  Sparkles, ChevronRight, Layers, RotateCcw
+  Sparkles, ChevronRight, Layers, RotateCcw, Upload, Download
 } from "lucide-react";
 import ProductModal from "./ProductModal";
 import { CategoryModal } from "./CategoryModal";
 import { BarcodeLabelPrintModal } from "./BarcodeLabelPrintModal";
+import { CsvImportModal, downloadAuthenticatedCsv } from "./CsvImportModal";
 import { POSContext } from "../context/POSContext";
 import { useVertical } from "../context/VerticalContext";
 import { toast, confirmAlert } from "../utils/alert";
@@ -18,6 +19,7 @@ const ProductView = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
   const [isBarcodeModalOpen, setIsBarcodeModalOpen] = useState(false);
+  const [isCsvImportOpen, setIsCsvImportOpen] = useState(false);
   const [barcodeSelectedProducts, setBarcodeSelectedProducts] = useState<any[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<any>(null);
   const [products, setProducts] = useState<any[]>([]);
@@ -173,6 +175,18 @@ const ProductView = () => {
             className="flex items-center gap-1.5 shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-slate-600 shadow-sm active:scale-95 transition-all"
           >
             <RotateCcw size={12} /> Reset Filter
+          </button>
+          <button
+            onClick={() => setIsCsvImportOpen(true)}
+            className="flex items-center gap-1.5 shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-indigo-700 hover:bg-indigo-50 shadow-sm active:scale-95 transition-all cursor-pointer"
+          >
+            <Upload size={12} /> Impor CSV
+          </button>
+          <button
+            onClick={() => downloadAuthenticatedCsv('/api/products/export-csv', 'katalog_menu_produk.csv')}
+            className="flex items-center gap-1.5 shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-emerald-700 hover:bg-emerald-50 shadow-sm active:scale-95 transition-all cursor-pointer"
+          >
+            <Download size={12} /> Ekspor CSV
           </button>
         </div>
       </div>
@@ -587,6 +601,15 @@ const ProductView = () => {
         allProducts={products}
         initialSelectedProducts={barcodeSelectedProducts}
         onProductsUpdated={fetchProducts}
+      />
+      <CsvImportModal
+        isOpen={isCsvImportOpen}
+        onClose={() => setIsCsvImportOpen(false)}
+        title="Impor Katalog Menu / Produk (CSV)"
+        endpoint="/api/products/import-csv"
+        sampleHeader="name,category,stationTarget,barcode,buyPrice,sellPrice,stock,minStock,status"
+        sampleExample="Kopi Susu Gula Aren,Minuman Kopi,BAR,,8000,22000,50,10,Aktif"
+        onSuccess={() => { fetchCategories(); fetchProducts(); }}
       />
     </div>
   );

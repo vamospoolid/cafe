@@ -1,14 +1,16 @@
 import prisma from '../db';
 import { Router, Request, Response } from 'express';
 import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { requireFeature } from '../middlewares/featureMiddleware';
 import { io, emitToTenant } from '../index';
 import { syncMenuSoldOutStatus } from './ingredients';
 import { TenantContext } from '../utils/tenantContext';
 
 const router = Router();
 
-// Router-level fail-closed guard: all warehouse operations require authentication & tenant context
+// Router-level fail-closed guard: all warehouse operations require authentication, tenant context & warehouse.management
 router.use(authenticateToken);
+router.use(requireFeature('warehouse.management'));
 router.use((req: Request, res: Response, next) => {
   const tenantId = getTenantId(req);
   if (!tenantId) {
@@ -857,7 +859,7 @@ router.post('/quick-distribute', authenticateToken, async (req: Request, res: Re
             UPDATE "Ingredient"
             SET "warehouseStock" = "warehouseStock" - ${it.baseQty},
                 "stock" = "stock" + ${it.baseQty}
-            WHERE "id" = ${it.ingredientId} AND "warehouseStock" >= ${it.baseQty}
+            WHERE "id" = ${it.ingredientId} AND "tenantId" = ${tenantId} AND "warehouseStock" >= ${it.baseQty}
           `;
 
           if (affected === 0) {
@@ -1097,7 +1099,7 @@ router.put('/transfers/:id/receive', authenticateToken, async (req: Request, res
             UPDATE "Ingredient"
             SET "warehouseStock" = "warehouseStock" - ${it.baseQty},
                 "stock" = "stock" + ${it.baseQty}
-            WHERE "id" = ${ingId} AND "warehouseStock" >= ${it.baseQty}
+            WHERE "id" = ${ingId} AND "tenantId" = ${tenantId} AND "warehouseStock" >= ${it.baseQty}
           `;
 
           if (affected === 0) {
@@ -1450,7 +1452,7 @@ router.post('/sales', authenticateToken, async (req: Request, res: Response) => 
         const affected = await tx.$executeRaw`
           UPDATE "Ingredient"
           SET "warehouseStock" = "warehouseStock" - ${it.baseQty}
-          WHERE "id" = ${it.ingredientId} AND "warehouseStock" >= ${it.baseQty}
+          WHERE "id" = ${it.ingredientId} AND "tenantId" = ${tenantId} AND "warehouseStock" >= ${it.baseQty}
         `;
 
         if (affected === 0) {
@@ -1460,6 +1462,7 @@ router.post('/sales', authenticateToken, async (req: Request, res: Response) => 
 
         await tx.ingredientLog.create({
           data: {
+            tenantId,
             ingredientId: it.ingredientId,
             change: -it.baseQty,
             cost: it.subtotalCost,

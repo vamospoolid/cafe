@@ -3,10 +3,23 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { TenantContext, TenantContextData } from '../utils/tenantContext';
 import { AuthRequest } from './authMiddleware';
-
-
+import { getJwtSecret } from '../utils/jwtSecret';
 import { cacheService } from '../services/CacheService';
 import { StandaloneConfig } from '../utils/standaloneConfig';
+
+const VALID_SLUG_OR_ID_RE = /^[a-zA-Z0-9_-]{2,64}$/;
+const VALID_DOMAIN_RE = /^[a-z0-9.-]{3,120}$/;
+
+function isLocalOrDevHost(hostClean: string): boolean {
+  if (process.env.NODE_ENV !== 'production') return true;
+  return (
+    !hostClean ||
+    hostClean === 'localhost' ||
+    hostClean === '127.0.0.1' ||
+    hostClean === '::1' ||
+    hostClean.endsWith('.local')
+  );
+}
 
 /**
  * Invalidate all cache entries that reference a specific tenantId.
@@ -35,55 +48,67 @@ export async function resolveTenantFromRequest(req: Request): Promise<{ id: stri
 
   const host = req.headers['x-forwarded-host'] || req.headers.host || '';
   const hostString = Array.isArray(host) ? host[0] : host;
+  const hostClean = String(hostString || '').split(':')[0].trim().toLowerCase();
 
-  // 1. Coba dari custom header 'x-tenant-slug' atau 'x-tenant-id'
-  const headerSlug = req.headers['x-tenant-slug'] as string;
-  const headerTenantId = req.headers['x-tenant-id'] as string;
-
-  if (headerSlug) {
-    const data = await cacheService.remember(`cache:tenant:slug:${headerSlug}`, 600, async () => {
-      const tenant = await prisma.tenant.findUnique({ where: { slug: headerSlug } });
-      return tenant ? { id: tenant.id, slug: tenant.slug, status: tenant.status } : null;
-    });
-    if (data) return data;
-  }
-
-  if (headerTenantId) {
-    const data = await cacheService.remember(`cache:tenant:id:${headerTenantId}`, 600, async () => {
-      const tenant = await prisma.tenant.findUnique({ where: { id: headerTenantId } });
-      return tenant ? { id: tenant.id, slug: tenant.slug, status: tenant.status } : null;
-    });
-    if (data) return data;
-  }
-
-  // 2. Coba lookup langsung dari Custom Domain (e.g. pos.vamospool.id atau kasir.mukiramen.com)
-  const hostClean = hostString.split(':')[0].toLowerCase();
-  if (hostClean && hostClean !== 'localhost' && hostClean !== '127.0.0.1') {
+  // 1. PRIORITAS #1: Lookup langsung dari Custom Domain (e.g. pos.vamospool.id atau kasir.mukiramen.com)
+  if (
+    hostClean &&
+    hostClean !== 'localhost' &&
+    hostClean !== '127.0.0.1' &&
+    VALID_DOMAIN_RE.test(hostClean)
+  ) {
     const data = await cacheService.remember(`cache:tenant:domain:${hostClean}`, 600, async () => {
       const tenantByDomain = await prisma.tenant.findFirst({ where: { customDomain: hostClean } });
       return tenantByDomain ? { id: tenantByDomain.id, slug: tenantByDomain.slug, status: tenantByDomain.status } : null;
     });
     if (data) return data;
+
+    // 2. PRIORITAS #2: Ekstrak subdomain dari hostname (e.g. kopinusa.codenusa.id)
+    const hostParts = hostClean.split('.');
+    if (hostParts.length >= 3) {
+      const subdomain = hostParts[0].toLowerCase();
+      if (subdomain === 'cafe') {
+        // LEGACY MAPPING: cafe.codenusa.id → tenant 'vamospool' (reserved slug)
+        const subData = await cacheService.remember(`cache:tenant:slug:cafe_default`, 600, async () => {
+          const tenant = await prisma.tenant.findFirst({
+            where: { OR: [{ id: 'tenant-vamos-pool' }, { slug: 'vamospool' }, { slug: 'cafe' }] }
+          });
+          return tenant ? { id: tenant.id, slug: tenant.slug, status: tenant.status } : null;
+        });
+        if (subData) return subData;
+      } else if (
+        subdomain !== 'app' &&
+        subdomain !== 'api' &&
+        subdomain !== 'admin' &&
+        subdomain !== 'www' &&
+        VALID_SLUG_OR_ID_RE.test(subdomain)
+      ) {
+        const subData = await cacheService.remember(`cache:tenant:slug:${subdomain}`, 600, async () => {
+          const tenant = await prisma.tenant.findUnique({ where: { slug: subdomain } });
+          return tenant ? { id: tenant.id, slug: tenant.slug, status: tenant.status } : null;
+        });
+        if (subData) return subData;
+      }
+    }
   }
 
-  // 3. Coba ekstrak subdomain dari hostname (e.g. mukiramen.codenusa.id atau cafe.codenusa.id)
-  const hostParts = hostClean.split('.');
-  if (hostParts.length >= 3) {
-    const subdomain = hostParts[0].toLowerCase();
-    if (subdomain === 'cafe') {
-      // LEGACY MAPPING: cafe.codenusa.id → tenant 'vamospool' (Vamos Pool Cafe, tenant pertama).
-      // Aman karena 'cafe' sudah masuk dalam reservedSlugs sehingga tidak bisa didaftarkan tenant baru.
-      // JANGAN HAPUS BARIS INI tanpa memigrasikan DNS custom domain tenant Vamos Pool terlebih dahulu.
-      const data = await cacheService.remember(`cache:tenant:slug:cafe_default`, 600, async () => {
-        const tenant = await prisma.tenant.findFirst({
-          where: { OR: [{ id: 'tenant-vamos-pool' }, { slug: 'vamospool' }, { slug: 'cafe' }] }
-        });
+  // 3. PRIORITAS #3 (Fallback terkontrol): Header kustom x-tenant-slug / x-tenant-id
+  //    Hanya diizinkan di mode development / host lokal (tidak pernah meng-override domain produksi)
+  if (isLocalOrDevHost(hostClean)) {
+    const rawHeaderSlug = typeof req.headers['x-tenant-slug'] === 'string' ? req.headers['x-tenant-slug'].trim().toLowerCase() : '';
+    const rawHeaderTenantId = typeof req.headers['x-tenant-id'] === 'string' ? req.headers['x-tenant-id'].trim() : '';
+
+    if (rawHeaderSlug && VALID_SLUG_OR_ID_RE.test(rawHeaderSlug)) {
+      const data = await cacheService.remember(`cache:tenant:slug:${rawHeaderSlug}`, 600, async () => {
+        const tenant = await prisma.tenant.findUnique({ where: { slug: rawHeaderSlug } });
         return tenant ? { id: tenant.id, slug: tenant.slug, status: tenant.status } : null;
       });
       if (data) return data;
-    } else if (subdomain !== 'app' && subdomain !== 'api' && subdomain !== 'admin' && subdomain !== 'www') {
-      const data = await cacheService.remember(`cache:tenant:slug:${subdomain}`, 600, async () => {
-        const tenant = await prisma.tenant.findUnique({ where: { slug: subdomain } });
+    }
+
+    if (rawHeaderTenantId && VALID_SLUG_OR_ID_RE.test(rawHeaderTenantId)) {
+      const data = await cacheService.remember(`cache:tenant:id:${rawHeaderTenantId}`, 600, async () => {
+        const tenant = await prisma.tenant.findUnique({ where: { id: rawHeaderTenantId } });
         return tenant ? { id: tenant.id, slug: tenant.slug, status: tenant.status } : null;
       });
       if (data) return data;
@@ -95,29 +120,38 @@ export async function resolveTenantFromRequest(req: Request): Promise<{ id: stri
 
 export const tenantResolverMiddleware = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    // 1. Ekstrak Bearer Token lebih dahulu untuk menjamin JWT memiliki otoritas tertinggi
+    // Jika TenantContext sudah terautentikasi oleh authenticateToken, JANGAN timpa konteksnya
+    const existingCtx = TenantContext.get();
+    if (existingCtx?.isAuthenticated) {
+      return next();
+    }
+
+    // 1. Verifikasi kriptografis Bearer Token (TIDAK pernah menggunakan jwt.decode tanpa verifikasi!)
     let resolvedTenantId: string | undefined = req.user?.tenantId;
     let resolvedOutletId: string | undefined = req.user?.outletId;
-    let tenantSlug = ''; // Tidak ada hardcode fallback — resolusi harus dari token/host
+    let tenantSlug = '';
 
     const authHeader = req.headers['authorization'];
-    if (authHeader && authHeader.startsWith('Bearer ')) {
+    if (!resolvedTenantId && authHeader && authHeader.startsWith('Bearer ')) {
       try {
-        const tokenStr = authHeader.split(' ')[1];
-        const decoded = jwt.decode(tokenStr) as any;
-        if (decoded && decoded.tenantId) {
-          resolvedTenantId = decoded.tenantId;
-          if (decoded.outletId) resolvedOutletId = decoded.outletId;
+        const tokenStr = authHeader.slice(7).trim();
+        const verified = jwt.verify(tokenStr, getJwtSecret()) as any;
+        if (verified && verified.tokenType !== 'REFRESH' && verified.tenantId) {
+          resolvedTenantId = String(verified.tenantId);
+          if (verified.outletId) resolvedOutletId = String(verified.outletId);
         }
       } catch {
-        // Abaikan jika token rusak/invalid, akan ditangani oleh authenticateToken
+        // Token tidak valid / kedaluwarsa — abaikan; akan ditolak oleh authenticateToken jika rute privat
       }
     }
 
-    // 2. Jika tidak ada di JWT, gunakan header kustom
+    // 2. Jika tidak ada di JWT terverifikasi, selesaikan melalui domain/subdomain (dan dev fallback)
     if (!resolvedTenantId) {
-      resolvedTenantId = (req.headers['x-tenant-id'] as string) || undefined;
-      tenantSlug = (req.headers['x-tenant-slug'] as string) || '';
+      const resolved = await resolveTenantFromRequest(req);
+      if (resolved) {
+        resolvedTenantId = resolved.id;
+        tenantSlug = resolved.slug;
+      }
     }
 
     if (resolvedTenantId) {
@@ -134,7 +168,8 @@ export const tenantResolverMiddleware = async (req: AuthRequest, res: Response, 
       userId: req.user?.id,
       role: req.user?.role,
       permissions: Array.isArray(req.user?.permissions) ? req.user?.permissions : [],
-      isPlatformAdmin: req.user?.isPlatformAdmin || false
+      isPlatformAdmin: req.user?.isPlatformAdmin || false,
+      isAuthenticated: false
     };
 
     // Jalankan seluruh lifecycle request berikutnya di dalam TenantContext AsyncLocalStorage

@@ -4,7 +4,7 @@ import os from 'os';
 import fs from 'fs';
 import path from 'path';
 import { BackupService } from '../services/BackupService';
-import { authenticateToken, requireRole, AuthRequest } from '../middlewares/authMiddleware';
+import { authenticateToken, requireRole, requirePlatformAdmin, AuthRequest } from '../middlewares/authMiddleware';
 import { AuditLogger } from '../services/AuditLogger';
 import { isRedisReady } from '../lib/redis';
 import { queueManager } from '../queues/queueManager';
@@ -39,7 +39,7 @@ router.get('/ping', (_req: Request, res: Response) => {
  * Deep Readiness & Observability Probe
  * Checks Database latency, memory usage, disk storage, RLS status, and multi-tenant telemetry
  */
-router.get('/deep', async (_req: Request, res: Response) => {
+router.get('/deep', authenticateToken, requirePlatformAdmin, async (_req: Request, res: Response) => {
   const startTime = Date.now();
   let dbHealthy = false;
   let dbLatencyMs = 0;
@@ -221,7 +221,7 @@ router.get('/backups', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'AD
     const tenantId = req.user?.tenantId;
     let backups = await BackupService.listBackups();
     if (!isPlatformAdmin && tenantId) {
-      backups = backups.filter(b => b.filename.includes(tenantId) || b.tenantId === tenantId || b.filename.includes('platform'));
+      backups = backups.filter(b => b.tenantId === tenantId || b.filename.includes(tenantId));
     }
     res.json({
       success: true,
@@ -270,7 +270,7 @@ router.post('/backups/create', authenticateToken, requireRole('SUPERADMIN', 'OWN
 /**
  * POST /api/health/backups/purge - Retention Purge (Admin only)
  */
-router.post('/backups/purge', authenticateToken, requireRole('SUPERADMIN', 'OWNER'), async (req: AuthRequest, res: Response) => {
+router.post('/backups/purge', authenticateToken, requirePlatformAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const { retentionDays } = req.body;
     const days = parseInt(retentionDays, 10) || 30;
@@ -311,7 +311,7 @@ router.get('/backups/download/:fileName', authenticateToken, requireRole('SUPERA
       return res.status(404).json({ error: 'Berkas backup tidak ditemukan di server' });
     }
 
-    if (!isPlatformAdmin && (!tenantId || (!safeFilename.includes(tenantId) && !safeFilename.includes('platform')))) {
+    if (!isPlatformAdmin && (!tenantId || !safeFilename.includes(tenantId))) {
       return res.status(403).json({ error: 'Akses ditolak: Anda tidak memiliki izin mengunduh berkas backup ini' });
     }
 
@@ -338,7 +338,7 @@ router.post('/backups/restore', authenticateToken, requireRole('SUPERADMIN', 'OW
       if (!effectiveTenantId) {
         return res.status(403).json({ error: 'Akses ditolak: Tenant ID tidak ditemukan pada sesi Anda.' });
       }
-      if (!fileName.includes(effectiveTenantId) && !fileName.includes('platform')) {
+      if (!fileName.includes(effectiveTenantId)) {
         return res.status(403).json({ error: 'Akses ditolak: Berkas backup ini bukan milik toko Anda.' });
       }
     }

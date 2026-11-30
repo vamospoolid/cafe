@@ -8,6 +8,7 @@ export interface TenantContextData {
   role?: string;
   permissions?: string[];
   isPlatformAdmin?: boolean;
+  isAuthenticated?: boolean;
 }
 
 import { StandaloneConfig } from './standaloneConfig';
@@ -20,6 +21,16 @@ export const TenantContext = {
    */
   run<R>(context: TenantContextData, callback: () => R): R {
     return asyncLocalStorage.run(context, callback);
+  },
+
+  /**
+   * Mutate/enrich the active Tenant Context in place after JWT & membership verification
+   */
+  set(updates: Partial<TenantContextData>): void {
+    const store = asyncLocalStorage.getStore();
+    if (store) {
+      Object.assign(store, updates);
+    }
   },
 
   /**

@@ -318,7 +318,7 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
       }
 
       if (res.ok && data.token && posContext?.login) {
-        posContext.login(data.user, data.token);
+        posContext.login(data.user, data.token, data.refreshToken);
         toast(`🎉 Berhasil masuk ke akun Demo ${displayName || username}! Menyiapkan kasir...`, 'success');
         setIsDemoModalOpen(false);
         if (data.user?.role === 'SUPERADMIN') {

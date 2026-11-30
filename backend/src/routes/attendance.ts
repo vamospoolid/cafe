@@ -1,10 +1,23 @@
 import prisma from '../db';
 import { Router, Request, Response } from 'express';
-import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import jwt from 'jsonwebtoken';
+import { authenticateToken, AuthRequest, requirePermission, requireRole } from '../middlewares/authMiddleware';
+import { requireFeature } from '../middlewares/featureMiddleware';
+import { featureService } from '../services/FeatureService';
 import { TenantContext } from '../utils/tenantContext';
 import { StandaloneConfig } from '../utils/standaloneConfig';
+import { getNowInTimezone, getTodayDateStr, getLocalMinutesSinceMidnight } from '../utils/dateHelper';
+import { getJwtSecret, isTokenRevoked } from '../utils/jwtSecret';
 
 const router = Router();
+
+const isAttendanceSupervisor = (user: any): boolean => {
+  if (!user) return false;
+  const roleUpper = String(user.role || '').toUpperCase();
+  return Boolean(
+    user.isPlatformAdmin || ['SUPERADMIN', 'OWNER', 'ADMIN', 'MANAGER', 'MANAJER'].includes(roleUpper)
+  );
+};
 
 // Helper untuk multi-tenant scoping
 function getTenantId(req: Request): string | undefined {
@@ -33,31 +46,16 @@ function calculateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2:
   return Math.round(R * c);
 }
 
-// ─── Timezone Utility (WIB = UTC+7) ──────────────────────────────────────────
-// Server bisa berjalan di UTC. Semua kalkulasi absensi HARUS menggunakan
-// waktu WIB agar "hari ini" dan "keterlambatan" akurat untuk Indonesia.
+// ─── Dynamic Timezone Utility per Tenant (WIB / WITA / WIT / IANA) ──────────
+// FASE 2: Menghapus WIB_OFFSET_MS hardcoded. Semua waktu disimpan dalam UTC
+// dan dikonversi secara dinamis sesuai Settings.timezone masing-masing tenant.
 
-const WIB_OFFSET_MS = 7 * 60 * 60 * 1000; // UTC+7 dalam milidetik
-
-/** Mengembalikan Date yang sudah digeser ke zona WIB. Gunakan getUTC* untuk baca jam WIB. */
-function getNowWIB(): Date {
-  return new Date(Date.now() + WIB_OFFSET_MS);
+function getTodayTenantStr(tz: string = 'Asia/Jakarta'): string {
+  return getTodayDateStr(tz);
 }
 
-/** Mengembalikan string 'YYYY-MM-DD' dalam zona WIB. */
-function getTodayWIBStr(): string {
-  return getNowWIB().toISOString().slice(0, 10);
-}
-
-/** Mengembalikan Date awal hari (00:00:00 WIB) sebagai UTC timestamp. */
-function getTodayStartWIB(): Date {
-  return new Date(getTodayWIBStr() + 'T00:00:00+07:00');
-}
-
-/** Mengembalikan menit WIB sejak tengah malam (0–1439). */
-function getWIBMinutes(): number {
-  const wib = getNowWIB();
-  return wib.getUTCHours() * 60 + wib.getUTCMinutes();
+function getTenantMinutes(tz: string = 'Asia/Jakarta', refDate?: Date): number {
+  return getLocalMinutesSinceMidnight(tz, refDate);
 }
 
 /** Menghitung jumlah hari kerja (default Senin–Sabtu) dalam range tanggal. */
@@ -85,11 +83,12 @@ router.get('/shifts', async (req: Request, res: Response) => {
     let tenantId = getTenantId(req);
     if (!tenantId && req.headers.authorization?.startsWith('Bearer ')) {
       try {
-        const jwt = require('jsonwebtoken');
         const token = req.headers.authorization.split(' ')[1];
-        const decoded: any = jwt.decode(token);
-        if (decoded?.tenantId) {
-          tenantId = decoded.tenantId;
+        if (!(await isTokenRevoked(token))) {
+          const decoded: any = jwt.verify(token, getJwtSecret());
+          if (decoded?.tokenType !== 'REFRESH' && decoded?.tenantId) {
+            tenantId = decoded.tenantId;
+          }
         }
       } catch (e) {}
     }
@@ -134,65 +133,50 @@ router.post('/clock', async (req: Request, res: Response) => {
     } = req.body;
     
     const inputPin = String(pin || code || barcode || '').trim();
-    if (!inputPin) return res.status(400).json({ error: 'PIN atau Barcode absensi dibutuhkan' });
-    if (!['IN', 'OUT'].includes(type)) return res.status(400).json({ error: 'Tipe absensi tidak valid' });
+    if (!inputPin && !req.headers.authorization?.startsWith('Bearer ')) {
+      return res.status(400).json({ error: 'PIN atau Barcode absensi dibutuhkan' });
+    }
+    if (!['IN', 'OUT', 'BREAK_IN', 'BREAK_OUT'].includes(type)) {
+      return res.status(400).json({ error: 'Tipe absensi tidak valid (pilihan: IN, OUT, BREAK_IN, BREAK_OUT)' });
+    }
 
     let requestedTenantId = bodyTenantId || (req.headers['x-tenant-id'] as string) || (req.query.tenantId as string);
     if (!requestedTenantId && StandaloneConfig.isStandalone()) {
       requestedTenantId = StandaloneConfig.getTenantId();
     }
 
-    // Ekstraksi tenantId & authenticatedUserId dari JWT Authorization header jika ada
+    // Ekstraksi tenantId, userId, & role terverifikasi dari JWT Authorization header jika ada
     let authenticatedUserId: number | undefined;
+    let authenticatedUserRole: string | undefined;
+    let authenticatedIsPlatformAdmin = false;
     let tokenTenantId: string | undefined;
     if (req.headers.authorization?.startsWith('Bearer ')) {
       try {
-        const jwt = require('jsonwebtoken');
         const token = req.headers.authorization.split(' ')[1];
-        const secret = process.env.JWT_SECRET || 'codepos-secret-key-change-in-production';
-        let decoded: any;
-        try {
-          decoded = jwt.verify(token, secret);
-        } catch {
-          decoded = jwt.decode(token);
-        }
-        if (decoded?.tenantId) {
-          tokenTenantId = decoded.tenantId;
-        }
-        if (decoded?.id) {
-          authenticatedUserId = Number(decoded.id);
+        if (!(await isTokenRevoked(token))) {
+          const decoded: any = jwt.verify(token, getJwtSecret());
+          if (decoded && decoded.tokenType !== 'REFRESH') {
+            if (decoded.tenantId) tokenTenantId = decoded.tenantId;
+            if (decoded.id) authenticatedUserId = Number(decoded.id);
+            if (decoded.role) authenticatedUserRole = String(decoded.role);
+            authenticatedIsPlatformAdmin = Boolean(decoded.isPlatformAdmin || String(decoded.role || '').toUpperCase() === 'SUPERADMIN');
+          }
         }
       } catch (e) {}
+    }
+
+    if (tokenTenantId && requestedTenantId && tokenTenantId !== requestedTenantId && !authenticatedIsPlatformAdmin) {
+      return res.status(403).json({
+        error: 'Akses Ditolak: Tenant absensi tidak sesuai dengan sesi akun Anda.',
+        code: 'CROSS_TENANT_ACCESS_DENIED'
+      });
     }
 
     if (!requestedTenantId && tokenTenantId) {
       requestedTenantId = tokenTenantId;
     }
 
-    // Fallback: Jika tenantId belum ditentukan (misal Terminal Absensi Bersama tanpa login POS),
-    // periksa apakah PIN unik milik 1 user yang terdaftar di 1 tenant aktif
-    if (!requestedTenantId && pin) {
-      const candidates = await prisma.user.findMany({
-        where: {
-          status: 'Aktif',
-          OR: [
-            { pin, memberships: { some: { status: 'ACTIVE' } } },
-            { memberships: { some: { pin, status: 'ACTIVE' } } }
-          ]
-        },
-        include: {
-          memberships: {
-            where: { status: 'ACTIVE' },
-            take: 2
-          }
-        }
-      });
-      if (candidates.length === 1 && candidates[0].memberships.length === 1) {
-        requestedTenantId = candidates[0].memberships[0].tenantId;
-      }
-    }
-
-    // ATT-001: Fail-closed — tenantId wajib ada dari Staff App / PWA
+    // ATT-001: Fail-closed — tenantId wajib ada (tidak boleh ada oracle PIN global lintas tenant!)
     if (!requestedTenantId) {
       return res.status(400).json({
         error: 'Tenant context dibutuhkan untuk absensi. Pastikan PWA outlet sudah terkonfigurasi.',
@@ -200,9 +184,23 @@ router.post('/clock', async (req: Request, res: Response) => {
       });
     }
 
-    // ATT-001: Strict membership — Identifikasi user yang absensi secara tepat dan anti-ambigu
-    // Prioritas 1: Sesi login staf individual (Staff App PWA) via targetUserId
-    const targetUserId = (req.body.userId ? Number(req.body.userId) : undefined) || authenticatedUserId;
+    // SaaS Feature Gating: pastikan fitur hr.attendance aktif pada paket tenant
+    if (!authenticatedIsPlatformAdmin && !(await featureService.isEnabled(requestedTenantId, 'hr.attendance'))) {
+      return res.status(403).json({
+        error: "Fitur 'hr.attendance' tidak aktif atau tidak termasuk dalam paket langganan Anda. Silakan upgrade paket.",
+        code: 'FEATURE_LOCKED',
+        featureKey: 'hr.attendance'
+      });
+    }
+
+    // ATT-001: Strict membership & anti-PIN bypass
+    const requestedBodyUserId = req.body.userId !== undefined && req.body.userId !== null && req.body.userId !== ''
+      ? Number(req.body.userId)
+      : undefined;
+    const isSelfAuthenticatedSession = Boolean(
+      authenticatedUserId && (!requestedBodyUserId || requestedBodyUserId === authenticatedUserId)
+    );
+    const targetUserId = requestedBodyUserId || authenticatedUserId;
     let user = null;
 
     if (targetUserId) {
@@ -227,25 +225,32 @@ router.post('/clock', async (req: Request, res: Response) => {
         return res.status(401).json({ error: 'Karyawan tidak terdaftar atau tidak aktif di outlet ini' });
       }
 
-      // Validasi PIN jika disediakan dan request bukan dari sesi token valid staf tersebut
-      if (pin && (!authenticatedUserId || authenticatedUserId !== user.id)) {
+      // Wajib validasi PIN jika bukan sesi JWT sah milik user target sendiri (tutup celah body.userId + pin kosong!)
+      if (!isSelfAuthenticatedSession) {
         const userPin = user.pin || user.memberships[0]?.pin;
-        if (userPin && userPin !== pin) {
+        if (!inputPin || !userPin || userPin !== inputPin) {
+          return res.status(401).json({
+            error: 'PIN wajib diisi dan harus sesuai dengan akun karyawan.',
+            code: 'PIN_VERIFICATION_REQUIRED'
+          });
+        }
+      } else if (inputPin) {
+        const userPin = user.pin || user.memberships[0]?.pin;
+        if (userPin && userPin !== inputPin) {
           return res.status(401).json({ error: 'PIN tidak sesuai dengan akun karyawan' });
         }
       }
     } else {
-      // Prioritas 2: Terminal Absensi Bersama (ClockInModal PIN Pad & Barcode Tap)
+      // Prioritas 2: Terminal Absensi Bersama (ClockInModal PIN Pad — HANYA cocokkan PIN, BUKAN username!)
+      if (!inputPin) {
+        return res.status(400).json({ error: 'PIN absensi wajib diisi.' });
+      }
       const matchingUsers = await prisma.user.findMany({
         where: {
           status: 'Aktif',
           OR: [
             {
               pin: inputPin,
-              tenantId: requestedTenantId
-            },
-            {
-              username: inputPin,
               tenantId: requestedTenantId
             },
             {
@@ -270,12 +275,12 @@ router.post('/clock', async (req: Request, res: Response) => {
       });
 
       if (matchingUsers.length === 0) {
-        return res.status(401).json({ error: 'PIN atau Barcode salah / akun tidak terdaftar di outlet ini' });
+        return res.status(401).json({ error: 'PIN salah / akun tidak terdaftar di outlet ini' });
       }
 
       if (matchingUsers.length > 1) {
         return res.status(400).json({
-          error: 'PIN / Barcode ini digunakan oleh lebih dari 1 karyawan. Harap perbarui PIN staf Anda menjadi unik di menu Karyawan / Profil.',
+          error: 'PIN ini digunakan oleh lebih dari 1 karyawan. Harap perbarui PIN staf Anda menjadi unik di menu Karyawan / Profil.',
           code: 'AMBIGUOUS_PIN'
         });
       }
@@ -344,25 +349,41 @@ router.post('/clock', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Wajib menyertakan foto selfie bukti kehadiran' });
     }
 
-    // Validasi GPS
+    // Validasi GPS (Fail-closed: jika enableGps aktif, koordinat latitude & longitude WAJIB valid)
     let distanceIn: number | null = null;
     let isWithinRadius = true;
-    if (latitude !== undefined && longitude !== undefined && latitude !== null && longitude !== null) {
-      distanceIn = calculateDistanceMeters(Number(latitude), Number(longitude), storeLat, storeLon);
+    const hasCoords = latitude !== undefined && longitude !== undefined && latitude !== null && longitude !== null && latitude !== '' && longitude !== '';
+    if (enableGps && !hasCoords) {
+      return res.status(400).json({
+        error: 'Koordinat lokasi GPS (latitude & longitude) wajib dikirimkan karena validasi geofencing outlet sedang aktif.',
+        code: 'GPS_COORDINATES_REQUIRED'
+      });
+    }
+    if (hasCoords) {
+      const latNum = Number(latitude);
+      const lonNum = Number(longitude);
+      if (!Number.isFinite(latNum) || !Number.isFinite(lonNum) || latNum < -90 || latNum > 90 || lonNum < -180 || lonNum > 180) {
+        return res.status(400).json({
+          error: 'Format koordinat GPS tidak valid.',
+          code: 'INVALID_GPS_COORDINATES'
+        });
+      }
+      distanceIn = calculateDistanceMeters(latNum, lonNum, storeLat, storeLon);
       isWithinRadius = distanceIn <= maxRadius;
 
       if (enableGps && !isWithinRadius) {
         return res.status(400).json({ 
           error: `Anda berada di luar radius toko (${distanceIn} meter dari lokasi toko, batas toleransi: ${maxRadius} meter).`,
+          code: 'OUTSIDE_GPS_RADIUS',
           distance: distanceIn,
           maxRadius
         });
       }
     }
 
-    // ATT-TZ-FIX BUG-1: Gunakan awal hari WIB, bukan jam server (UTC)
-    // Field 'date' (YYYY-MM-DD) lebih akurat dan memanfaatkan index @@index([tenantId, userId, date])
-    const todayDateStr = getTodayWIBStr();
+    // FASE 2: Gunakan zona waktu dinamis per tenant dari Settings.timezone (default Asia/Jakarta)
+    const tenantTimezone = settings?.timezone || 'Asia/Jakarta';
+    const todayDateStr = getTodayTenantStr(tenantTimezone);
 
     const existingLog = await prisma.attendance.findFirst({
       where: {
@@ -377,7 +398,7 @@ router.post('/clock', async (req: Request, res: Response) => {
       if (existingLog && !existingLog.clockOut) {
         return res.status(400).json({
           error: `Anda sudah Clock In hari ini (${user.name}) pada ${new Date(existingLog.clockIn).toLocaleTimeString('id-ID')}`,
-          code: 'ALREADY_CLOCKED_IN' // ATT-FIX-BUG7: Digunakan frontend untuk auto-switch ke OUT
+          code: 'ALREADY_CLOCKED_IN'
         });
       }
 
@@ -399,13 +420,11 @@ router.post('/clock', async (req: Request, res: Response) => {
       if (selectedShift?.start) {
         const [shiftStartHour, shiftStartMin] = selectedShift.start.split(':').map(Number);
         const shiftStartTotalMinutes = shiftStartHour * 60 + (shiftStartMin || 0);
-        const nowMinutes = getWIBMinutes();
+        const nowMinutes = getTenantMinutes(tenantTimezone);
         const tolerance = selectedShift.lateTolerance || 15;
         const toleranceBoundary = shiftStartTotalMinutes + tolerance;
 
         if (nowMinutes > toleranceBoundary) {
-          // B-05 FIX: lateMinutes dihitung dari BATAS TOLERANSI, bukan dari jam mulai shift
-          // Contoh: Shift 08:00, toleransi 15 mnt, masuk 08:25 -> late = 25-15 = 10 mnt (adil)
           lateMinutes = nowMinutes - toleranceBoundary;
           status = 'Terlambat';
         }
@@ -420,7 +439,7 @@ router.post('/clock', async (req: Request, res: Response) => {
           tenantId: resolvedTenantId,
           outletId: bodyOutletId || null,
           userId: user.id,
-          date: getTodayWIBStr(), // ATT-TZ-FIX: WIB date, bukan UTC
+          date: todayDateStr,
           clockIn: new Date(),
           shiftName: actualShiftName,
           photoIn: photo || null,
@@ -437,12 +456,51 @@ router.post('/clock', async (req: Request, res: Response) => {
       return res.json({ 
         message: `Clock In Berhasil: ${user.name} (${status})`, 
         attendance,
+        timezone: tenantTimezone,
         user: {
           id: user.id,
           name: user.name,
           username: user.username,
           role: user.role
         }
+      });
+    } else if (type === 'BREAK_IN') {
+      if (!existingLog || existingLog.clockOut) {
+        return res.status(400).json({ error: 'Anda harus dalam status Clock-In aktif untuk memulai istirahat (Break-In).' });
+      }
+      if (existingLog.breakStart && !existingLog.breakEnd) {
+        return res.status(400).json({ error: 'Anda sedang dalam status istirahat. Silakan lakukan Break-Out terlebih dahulu.' });
+      }
+      const attendance = await prisma.attendance.update({
+        where: { id: existingLog.id },
+        data: {
+          breakStart: new Date(),
+          breakEnd: null
+        }
+      });
+      return res.json({
+        message: `Istirahat dimulai (Break-In): ${user.name}`,
+        attendance
+      });
+    } else if (type === 'BREAK_OUT') {
+      if (!existingLog || existingLog.clockOut) {
+        return res.status(400).json({ error: 'Tidak ada presensi aktif untuk mengakhiri istirahat (Break-Out).' });
+      }
+      if (!existingLog.breakStart || existingLog.breakEnd) {
+        return res.status(400).json({ error: 'Anda belum memulai istirahat (Break-In).' });
+      }
+      const breakEndNow = new Date();
+      const elapsedMinutes = Math.max(1, Math.round((breakEndNow.getTime() - new Date(existingLog.breakStart).getTime()) / 60000));
+      const attendance = await prisma.attendance.update({
+        where: { id: existingLog.id },
+        data: {
+          breakEnd: breakEndNow,
+          totalBreakMinutes: (existingLog.totalBreakMinutes || 0) + elapsedMinutes
+        }
+      });
+      return res.json({
+        message: `Selesai istirahat (Break-Out): ${user.name} (${elapsedMinutes} menit)`,
+        attendance
       });
     } else {
       // Clock OUT
@@ -451,6 +509,37 @@ router.post('/clock', async (req: Request, res: Response) => {
       }
       if (existingLog.clockOut) {
         return res.status(400).json({ error: `Anda sudah Clock Out hari ini (${user.name}) pada ${new Date(existingLog.clockOut).toLocaleTimeString('id-ID')}` });
+      }
+
+      // FASE 2: Validasi Dua Arah — Tolak Clock-Out jika shift laci kasir staf masih Open
+      // forceClockOut HANYA diizinkan bagi Supervisor (Owner/Admin/Manager) terautentikasi JWT!
+      if (req.body.forceClockOut) {
+        const canForceClockOut = Boolean(
+          authenticatedIsPlatformAdmin ||
+          ['SUPERADMIN', 'OWNER', 'ADMIN', 'MANAGER', 'MANAJER'].includes(String(authenticatedUserRole || '').toUpperCase())
+        );
+        if (!canForceClockOut) {
+          return res.status(403).json({
+            error: 'Akses Ditolak: Hanya Owner, Admin, atau Manager yang berwenang melakukan forceClockOut saat shift masih terbuka.',
+            code: 'FORCE_CLOCK_OUT_FORBIDDEN'
+          });
+        }
+      } else {
+        const activeUserShift = await prisma.shift.findFirst({
+          where: {
+            tenantId: resolvedTenantId,
+            userId: user.id,
+            status: { in: ['Open', 'OPEN'] }
+          }
+        });
+        if (activeUserShift) {
+          return res.status(400).json({
+            error: 'Shift laci kasir Anda masih berstatus Terbuka (Open). Harap lakukan Tutup Shift & rekonsiliasi laci kasir terlebih dahulu sebelum absen pulang (Clock-Out).',
+            code: 'ACTIVE_SHIFT_OPEN_ON_CLOCK_OUT',
+            shiftStillOpen: true,
+            activeShiftId: activeUserShift.id
+          });
+        }
       }
 
       const attendance = await prisma.attendance.update({
@@ -480,8 +569,12 @@ router.post('/clock', async (req: Request, res: Response) => {
   }
 });
 
-// GET Attendances (List View with filter)
-router.get('/', authenticateToken, async (req: Request, res: Response) => {
+// Router-level authentication & SaaS feature gate (hr.attendance) untuk seluruh endpoint absensi terautentikasi di bawah
+router.use(authenticateToken);
+router.use(requireFeature('hr.attendance'));
+
+// GET Attendances (List View with filter) — Memerlukan izin attendance.view
+router.get('/', authenticateToken, requirePermission('attendance.view'), async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     const { date, userId, status } = req.query;
@@ -527,8 +620,8 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
   }
 });
 
-// GET Individual Summary / Rekapitulasi per Karyawan
-router.get('/summary-individual', authenticateToken, async (req: Request, res: Response) => {
+// GET Individual Summary / Rekapitulasi per Karyawan — Memerlukan izin attendance.view
+router.get('/summary-individual', authenticateToken, requirePermission('attendance.view'), async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     const { month } = req.query; // YYYY-MM (e.g. 2026-09) or empty for all
@@ -739,9 +832,9 @@ router.get('/summary-individual', authenticateToken, async (req: Request, res: R
           }
         });
 
-        // Rekap Order & Omzet Kasir
-        const completedOrders = userOrders.filter((o: any) => o.status === 'COMPLETED');
-        const voidOrders = userOrders.filter((o: any) => o.status === 'CANCELLED' || o.status === 'VOID');
+        // Rekap Order & Omzet Kasir (support status kanonik 'Paid'/'Void' maupun legacy 'COMPLETED'/'CANCELLED')
+        const completedOrders = userOrders.filter((o: any) => ['paid', 'completed'].includes(String(o.status || '').toLowerCase()));
+        const voidOrders = userOrders.filter((o: any) => ['void', 'cancelled'].includes(String(o.status || '').toLowerCase()));
         const totalSalesHandled = completedOrders.reduce((sum: number, o: any) => sum + (o.total || 0), 0);
         const totalOrdersHandled = completedOrders.length;
         const voidCount = voidOrders.length;
@@ -936,12 +1029,12 @@ router.get('/my-summary', authenticateToken, async (req: Request, res: Response)
       }
     });
 
-    // Cek status hari ini — ATT-TZ-FIX: pakai date field WIB
+    // Cek status hari ini — FASE 2: pakai zona waktu dinamis tenant
+    const tenantTimezone = settings?.timezone || 'Asia/Jakarta';
     const todayLog = await prisma.attendance.findFirst({
       where: {
         userId: user.id,
-        date: getTodayWIBStr(), // ATT-TZ-FIX + ATT-006: WIB date & tenant-scoped
-        // ATT-HARDENED: Fail-closed
+        date: getTodayTenantStr(tenantTimezone),
         tenantId: tenantId || 'BLOCKED_NULL_TENANT'
       },
       orderBy: { clockIn: 'desc' }
@@ -1071,15 +1164,20 @@ router.post('/leaves', authenticateToken, async (req: Request, res: Response) =>
   }
 });
 
-// GET Leave Requests (Filtered by user or all for admin)
+// GET Leave Requests (Admin/Manager melihat semua, staf hanya melihat pengajuan milik sendiri)
 router.get('/leaves', authenticateToken, async (req: Request, res: Response) => {
   try {
+    const authUser = (req as AuthRequest).user;
     const tenantId = getTenantId(req);
     const { userId, status } = req.query;
     const whereClause: any = {
       ...tenantWhere(tenantId)
     };
-    if (userId) whereClause.userId = Number(userId);
+    if (isAttendanceSupervisor(authUser)) {
+      if (userId) whereClause.userId = Number(userId);
+    } else {
+      whereClause.userId = authUser?.id;
+    }
     if (status) whereClause.status = String(status);
 
     const leaves = await prisma.leaveRequest.findMany({
@@ -1384,9 +1482,10 @@ router.put('/:id/adjust', authenticateToken, async (req: Request, res: Response)
       if (existing.shiftName) {
         const shiftMatch = existing.shiftName.match(/\((\d{2}):(\d{2})/);
         if (shiftMatch) {
+          const settings = await prisma.settings.findFirst({ where: tenantWhere(tenantId) });
+          const tz = settings?.timezone || 'Asia/Jakarta';
           const shiftStartMinutes = parseInt(shiftMatch[1]) * 60 + parseInt(shiftMatch[2]);
-          const newClockInWIB = new Date(new Date(clockIn).getTime() + WIB_OFFSET_MS);
-          const clockInMinutes = newClockInWIB.getUTCHours() * 60 + newClockInWIB.getUTCMinutes();
+          const clockInMinutes = getTenantMinutes(tz, new Date(clockIn));
           const lateTolerance = 15;
           const recalcLateMinutes = Math.max(0, clockInMinutes - shiftStartMinutes - lateTolerance);
           if (!updateData.lateMinutes) updateData.lateMinutes = recalcLateMinutes;
@@ -1416,9 +1515,8 @@ router.put('/:id/adjust', authenticateToken, async (req: Request, res: Response)
   }
 });
 
-// POST Manual Trigger Auto Cutoff Presensi
-// ATT-004: Scoped ke tenant yang meminta — tidak menyentuh absensi tenant lain
-router.post('/auto-cutoff', authenticateToken, async (req: Request, res: Response) => {
+// POST Manual Trigger Auto Cutoff Presensi — Khusus Owner/Admin/Manager & scoped ke tenant aktif
+router.post('/auto-cutoff', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'ADMIN', 'Admin', 'MANAGER', 'MANAJER'), async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) {
@@ -1434,21 +1532,114 @@ router.post('/auto-cutoff', authenticateToken, async (req: Request, res: Respons
 // ─── POST /api/attendance/sync-offline: Batch Sync Offline Attendances ───
 router.post('/sync-offline', authenticateToken, async (req: Request, res: Response) => {
   try {
-    const tenantId = (req as any).user?.tenantId;
+    const authUser = (req as AuthRequest).user;
+    const tenantId = authUser?.tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia.', code: 'MISSING_TENANT_CONTEXT' });
+    }
     const { attendances } = req.body;
 
     if (!Array.isArray(attendances) || attendances.length === 0) {
       return res.status(400).json({ error: 'Payload attendances harus berupa array' });
     }
+    if (attendances.length > 100) {
+      return res.status(400).json({ error: 'Maksimal 100 catatan presensi per batch sinkronisasi offline.' });
+    }
+
+    const callerIsSupervisor = isAttendanceSupervisor(authUser);
+    const settings = await prisma.settings.findFirst({ where: tenantWhere(tenantId) });
+    const tenantTimezone = settings?.timezone || 'Asia/Jakarta';
+    const isStandalone = StandaloneConfig.isStandalone();
+    const enableGps = isStandalone ? false : (settings?.enableGpsValidation ?? true);
+    const storeLat = settings?.storeLatitude ?? -6.200000;
+    const storeLon = settings?.storeLongitude ?? 106.816666;
+    const maxRadius = settings?.gpsRadiusMeters ?? 100;
+
+    let workShifts = DEFAULT_SHIFTS;
+    if (settings?.workShifts) {
+      try {
+        const parsed = JSON.parse(settings.workShifts);
+        if (Array.isArray(parsed) && parsed.length > 0) workShifts = parsed;
+      } catch {}
+    }
 
     let syncedCount = 0;
     const errors: string[] = [];
+    const nowMs = Date.now();
+    const MAX_BACKDATE_MS = 7 * 24 * 60 * 60 * 1000; // Maks 7 hari ke belakang
+    const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000; // Toleransi 5 menit ke depan
 
     for (const att of attendances) {
       try {
-        const uId = Number(att.userId);
+        const requestedUId = att.userId !== undefined && att.userId !== null ? Number(att.userId) : authUser!.id;
+        // Kunci kepemilikan: staf non-supervisor HANYA boleh menyinkronkan absensi miliknya sendiri!
+        if (!callerIsSupervisor && requestedUId !== authUser!.id) {
+          errors.push(`${att.offlineId || requestedUId}: Ditolak — tidak dapat menyinkronkan absensi karyawan lain.`);
+          continue;
+        }
+        const uId = callerIsSupervisor ? requestedUId : authUser!.id;
+
+        // Pastikan karyawan benar-benar anggota aktif tenant ini
+        const memberCheck = await prisma.user.findFirst({
+          where: {
+            id: uId,
+            status: 'Aktif',
+            OR: [
+              { tenantId },
+              { memberships: { some: { tenantId, status: 'ACTIVE' } } }
+            ]
+          },
+          select: { id: true }
+        });
+        if (!memberCheck) {
+          errors.push(`${att.offlineId || uId}: Karyawan tidak terdaftar atau tidak aktif di outlet ini.`);
+          continue;
+        }
+
         const clientDate = att.clientTimestamp ? new Date(att.clientTimestamp) : new Date();
-        const dateStr = clientDate.toISOString().slice(0, 10);
+        if (isNaN(clientDate.getTime())) {
+          errors.push(`${att.offlineId || uId}: Format clientTimestamp tidak valid.`);
+          continue;
+        }
+        // Anti-backdating & anti-future-dating
+        if (clientDate.getTime() > nowMs + MAX_FUTURE_SKEW_MS) {
+          errors.push(`${att.offlineId || uId}: Timestamp presensi tidak boleh di masa depan.`);
+          continue;
+        }
+        if (nowMs - clientDate.getTime() > MAX_BACKDATE_MS) {
+          errors.push(`${att.offlineId || uId}: Timestamp presensi offline melebihi batas maksimal 7 hari.`);
+          continue;
+        }
+
+        const dateStr = getTodayDateStr(tenantTimezone, clientDate);
+
+        // Validasi GPS jika geofencing aktif
+        let distanceIn: number | null = null;
+        let isWithinRadius = true;
+        const hasCoords = att.latitude !== undefined && att.longitude !== undefined && att.latitude !== null && att.longitude !== null;
+        if (enableGps && !hasCoords) {
+          errors.push(`${att.offlineId || uId}: Koordinat GPS wajib tersedia saat validasi lokasi aktif.`);
+          continue;
+        }
+        if (hasCoords) {
+          distanceIn = calculateDistanceMeters(Number(att.latitude), Number(att.longitude), storeLat, storeLon);
+          isWithinRadius = distanceIn <= maxRadius;
+          if (enableGps && !isWithinRadius) {
+            errors.push(`${att.offlineId || uId}: Lokasi di luar radius outlet (${distanceIn}m > ${maxRadius}m).`);
+            continue;
+          }
+        }
+
+        // Check idempotency via offlineId first (fastest path)
+        if (att.offlineId) {
+          const byOfflineId = await prisma.attendance.findFirst({
+            where: { tenantId, offlineId: String(att.offlineId) },
+          });
+          if (byOfflineId) {
+            syncedCount++;
+            continue; // Already synced, skip
+          }
+        }
 
         // Find existing attendance for user on that date
         const existing = await prisma.attendance.findFirst({
@@ -1459,18 +1650,27 @@ router.post('/sync-offline', authenticateToken, async (req: Request, res: Respon
           },
         });
 
-        // Check idempotency via offlineId first (fastest path)
-        if (att.offlineId) {
-          const byOfflineId = await prisma.attendance.findFirst({
-            where: { tenantId, offlineId: att.offlineId },
-          });
-          if (byOfflineId) {
-            syncedCount++;
-            continue; // Already synced, skip
-          }
-        }
-
         if (att.type === 'IN') {
+          // Hitung keterlambatan (lateMinutes) & status secara otoritatif di server berdasarkan shift tenant!
+          const selectedShift = workShifts.find(s => s.id === att.shiftId || s.name === att.shiftName) || workShifts[0];
+          const actualShiftName = att.shiftName || selectedShift?.name || 'Shift Pagi (08:00 - 16:00)';
+          let computedStatus = 'Hadir';
+          let computedLateMinutes = 0;
+
+          if (selectedShift?.start) {
+            const [sHour, sMin] = selectedShift.start.split(':').map(Number);
+            const shiftStartTotal = sHour * 60 + (sMin || 0);
+            const clockMinutes = getTenantMinutes(tenantTimezone, clientDate);
+            const tolerance = selectedShift.lateTolerance || 15;
+            if (clockMinutes > shiftStartTotal + tolerance) {
+              computedLateMinutes = clockMinutes - (shiftStartTotal + tolerance);
+              computedStatus = 'Terlambat';
+            }
+          }
+          if (distanceIn !== null && !isWithinRadius) {
+            computedStatus = 'Di Luar Radius';
+          }
+
           if (!existing) {
             await prisma.attendance.create({
               data: {
@@ -1478,23 +1678,28 @@ router.post('/sync-offline', authenticateToken, async (req: Request, res: Respon
                 userId: uId,
                 date: dateStr,
                 clockIn: clientDate,
+                shiftName: actualShiftName,
                 photoIn: att.photoBase64 || null,
-                latitudeIn: att.latitude ? Number(att.latitude) : null,
-                longitudeIn: att.longitude ? Number(att.longitude) : null,
-                status: 'Hadir',
+                latitudeIn: hasCoords ? Number(att.latitude) : null,
+                longitudeIn: hasCoords ? Number(att.longitude) : null,
+                distanceIn,
+                isWithinRadius,
+                status: computedStatus,
+                lateMinutes: computedLateMinutes,
                 notes: att.notes || 'Sync Offline',
-                offlineId: att.offlineId || null,
+                offlineId: att.offlineId ? String(att.offlineId) : null,
               },
             });
           } else {
-            // Already exists, just ensure clockIn is set
             if (!existing.clockIn) {
               await prisma.attendance.update({
                 where: { id: existing.id },
                 data: {
                   clockIn: clientDate,
+                  status: computedStatus,
+                  lateMinutes: computedLateMinutes,
                   photoIn: att.photoBase64 || existing.photoIn,
-                  offlineId: att.offlineId || existing.offlineId,
+                  offlineId: att.offlineId ? String(att.offlineId) : existing.offlineId,
                 },
               });
             }
@@ -1506,13 +1711,11 @@ router.post('/sync-offline', authenticateToken, async (req: Request, res: Respon
               data: {
                 clockOut: clientDate,
                 photoOut: att.photoBase64 || existing.photoOut,
-                latitudeOut: att.latitude ? Number(att.latitude) : null,
-                longitudeOut: att.longitude ? Number(att.longitude) : null,
+                latitudeOut: hasCoords ? Number(att.latitude) : null,
+                longitudeOut: hasCoords ? Number(att.longitude) : null,
               },
             });
           } else {
-            // ATT-FIX-BUG5: Clock OUT offline tanpa Clock IN — buat rekord tapi tandai 'Tidak Lengkap'
-            // clockIn diisi clientDate karena kolom NOT NULL, tapi status menandai butuh koreksi manual
             await prisma.attendance.create({
               data: {
                 tenantId,
@@ -1521,14 +1724,17 @@ router.post('/sync-offline', authenticateToken, async (req: Request, res: Respon
                 clockIn: clientDate,
                 clockOut: clientDate,
                 photoOut: att.photoBase64 || null,
-                latitudeOut: att.latitude ? Number(att.latitude) : null,
-                longitudeOut: att.longitude ? Number(att.longitude) : null,
+                latitudeOut: hasCoords ? Number(att.latitude) : null,
+                longitudeOut: hasCoords ? Number(att.longitude) : null,
                 status: 'Tidak Lengkap',
                 notes: '[Sync Offline] Clock Out tanpa rekord Clock In — perlu koreksi manual oleh Admin',
-                offlineId: att.offlineId || null,
+                offlineId: att.offlineId ? String(att.offlineId) : null,
               },
             });
           }
+        } else {
+          errors.push(`${att.offlineId || uId}: Tipe absensi offline tidak valid.`);
+          continue;
         }
 
         syncedCount++;
@@ -1548,6 +1754,80 @@ router.post('/sync-offline', authenticateToken, async (req: Request, res: Respon
   } catch (err: any) {
     console.error('Batch Offline Attendance Sync Error:', err);
     res.status(500).json({ error: err.message || 'Gagal memproses sinkronisasi absensi offline' });
+  }
+});
+
+// ─── FASE 2: POST /api/attendance/break-in & /break-out ──────────────────────
+router.post('/break-in', authenticateToken, async (req: Request, res: Response) => {
+  try {
+    const user = (req as AuthRequest).user;
+    const tenantId = getTenantId(req);
+    if (!tenantId || !user?.id) {
+      return res.status(400).json({ error: 'Tenant context atau sesi user tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    }
+    const settings = await prisma.settings.findFirst({ where: tenantWhere(tenantId) });
+    const todayDateStr = getTodayTenantStr(settings?.timezone || 'Asia/Jakarta');
+
+    const existingLog = await prisma.attendance.findFirst({
+      where: { userId: user.id, date: todayDateStr, tenantId, clockOut: null },
+      orderBy: { clockIn: 'desc' }
+    });
+
+    if (!existingLog) {
+      return res.status(400).json({ error: 'Anda harus dalam status Clock-In aktif untuk memulai istirahat (Break-In).' });
+    }
+    if (existingLog.breakStart && !existingLog.breakEnd) {
+      return res.status(400).json({ error: 'Anda sedang dalam status istirahat. Silakan lakukan Break-Out terlebih dahulu.' });
+    }
+
+    const updated = await prisma.attendance.update({
+      where: { id: existingLog.id },
+      data: { breakStart: new Date(), breakEnd: null }
+    });
+
+    return res.json({ message: 'Istirahat dimulai (Break-In)', attendance: updated });
+  } catch (error: any) {
+    console.error('[Attendance] break-in error:', error);
+    return res.status(500).json({ error: error.message || 'Gagal mencatat mulai istirahat' });
+  }
+});
+
+router.post('/break-out', authenticateToken, async (req: Request, res: Response) => {
+  try {
+    const user = (req as AuthRequest).user;
+    const tenantId = getTenantId(req);
+    if (!tenantId || !user?.id) {
+      return res.status(400).json({ error: 'Tenant context atau sesi user tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    }
+    const settings = await prisma.settings.findFirst({ where: tenantWhere(tenantId) });
+    const todayDateStr = getTodayTenantStr(settings?.timezone || 'Asia/Jakarta');
+
+    const existingLog = await prisma.attendance.findFirst({
+      where: { userId: user.id, date: todayDateStr, tenantId, clockOut: null },
+      orderBy: { clockIn: 'desc' }
+    });
+
+    if (!existingLog) {
+      return res.status(400).json({ error: 'Tidak ada presensi aktif untuk mengakhiri istirahat (Break-Out).' });
+    }
+    if (!existingLog.breakStart || existingLog.breakEnd) {
+      return res.status(400).json({ error: 'Anda belum memulai istirahat (Break-In).' });
+    }
+
+    const breakEndNow = new Date();
+    const elapsedMinutes = Math.max(1, Math.round((breakEndNow.getTime() - new Date(existingLog.breakStart).getTime()) / 60000));
+    const updated = await prisma.attendance.update({
+      where: { id: existingLog.id },
+      data: {
+        breakEnd: breakEndNow,
+        totalBreakMinutes: (existingLog.totalBreakMinutes || 0) + elapsedMinutes
+      }
+    });
+
+    return res.json({ message: `Selesai istirahat (Break-Out: ${elapsedMinutes} menit)`, attendance: updated, elapsedMinutes });
+  } catch (error: any) {
+    console.error('[Attendance] break-out error:', error);
+    return res.status(500).json({ error: error.message || 'Gagal mencatat selesai istirahat' });
   }
 });
 

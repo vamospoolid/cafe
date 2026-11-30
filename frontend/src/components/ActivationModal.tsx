@@ -14,6 +14,7 @@ import {
   PhoneCall
 } from 'lucide-react';
 import { toast } from '../utils/alert';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 
 interface ActivationModalProps {
   isOpen: boolean;
@@ -90,7 +91,7 @@ export const ActivationModal: React.FC<ActivationModalProps> = ({
       `Hardware ID Laptop: ${hardwareId}\n\n` +
       `Mohon dibantu pembuatan serial key aktivasinya. Terima kasih!`
     );
-    window.open(`https://wa.me/6281234567890?text=${text}`, '_blank');
+    safeOpenExternalUrl(`https://wa.me/6281234567890?text=${text}`);
   };
 
   const handleActivate = async () => {

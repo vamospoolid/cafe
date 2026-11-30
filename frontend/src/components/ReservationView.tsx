@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useContext } from 'react';
-import { Calendar, Plus, Edit, Trash2, Clock, Phone, CheckCircle, Users, MapPin, ChevronLeft, ChevronRight, Search, BookOpen, Banknote } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Calendar, Plus, Edit, Trash2, Clock, Phone, CheckCircle, Users, MapPin, ChevronLeft, ChevronRight, Search, BookOpen, Banknote, UserCheck, XCircle } from 'lucide-react';
 import ReservationModal from './ReservationModal';
 import { POSContext } from '../context/POSContext';
 import { toast, confirmAlert } from '../utils/alert';
 import { formatLocalDate, getTodayStr } from '../utils/dateUtils';
 
 const ReservationView = () => {
+  const navigate = useNavigate();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedReservation, setSelectedReservation] = useState<any>(null);
   const [reservations, setReservations] = useState<any[]>([]);
@@ -44,6 +46,69 @@ const ReservationView = () => {
     if (posContext?.token) fetchReservations();
   }, [posContext?.token, dateFilter]);
 
+  const handleCheckIn = async (resv: any) => {
+    const confirmResult = await confirmAlert(
+      'Check-In Tamu Reservasi',
+      `Buka meja ${resv.table?.tableNo || resv.tableId} untuk "${resv.customerName}"${resv.dpAmount > 0 ? ` dan kreditkan DP Rp ${Number(resv.dpAmount).toLocaleString('id-ID')} sebagai pembayaran awal` : ''}?`
+    );
+    if (!confirmResult.isConfirmed) return;
+
+    try {
+      const res = await fetch(`/api/reservations/${resv.id}/check-in`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${posContext?.token}`
+        }
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast(data.message || 'Check-In tamu berhasil!', 'success');
+        fetchReservations();
+        navigate(`/pos?tableId=${resv.tableId}&reservationId=${resv.id}`);
+      } else {
+        toast(data.error || 'Gagal melakukan Check-In', 'error');
+      }
+    } catch (err) {
+      toast('Gagal menghubungi server', 'error');
+    }
+  };
+
+  const handleCancelOrNoShow = async (resv: any, reason: 'CANCELLED' | 'NO_SHOW' = 'CANCELLED') => {
+    const hasDp = Number(resv.dpAmount) > 0 && resv.dpRefundStatus === 'NONE';
+    const label = reason === 'NO_SHOW' ? 'Tandai Tamu Tidak Hadir (No-Show)' : 'Batalkan Reservasi';
+    const confirmResult = await confirmAlert(
+      label,
+      hasDp
+        ? `Reservasi "${resv.customerName}" memiliki DP Rp ${Number(resv.dpAmount).toLocaleString('id-ID')}. Lanjutkan ${reason === 'NO_SHOW' ? 'No-Show (DP Hangus)' : 'pembatalan sesuai kebijakan toko'}?`
+        : `Yakin ingin mengubah status reservasi "${resv.customerName}" menjadi ${reason === 'NO_SHOW' ? 'No-Show' : 'Dibatalkan'}?`
+    );
+    if (!confirmResult.isConfirmed) return;
+
+    try {
+      const res = await fetch(`/api/reservations/${resv.id}/cancel`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${posContext?.token}`
+        },
+        body: JSON.stringify({
+          reason,
+          refundAction: reason === 'NO_SHOW' ? 'FORFEIT' : undefined
+        })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast(data.message || 'Status reservasi diperbarui', 'info');
+        fetchReservations();
+      } else {
+        toast(data.error || 'Gagal membatalkan reservasi', 'error');
+      }
+    } catch (err) {
+      toast('Gagal menghubungi server', 'error');
+    }
+  };
+
   const handleDelete = async (id: number) => {
     const confirmResult = await confirmAlert('Konfirmasi', 'Batalkan reservasi ini?');
     if (!confirmResult.isConfirmed) return;
@@ -78,9 +143,12 @@ const ReservationView = () => {
   );
 
   const statusConfig: Record<string, { bg: string; text: string; border: string; label: string; icon: React.ReactNode }> = {
-    Lunas:      { bg: '#dcfce7', text: '#166534', border: '#bbf7d0', label: 'Selesai', icon: <CheckCircle size={12} /> },
+    Lunas:        { bg: '#dcfce7', text: '#166534', border: '#bbf7d0', label: 'Selesai', icon: <CheckCircle size={12} /> },
+    'Checked-In': { bg: '#e0e7ff', text: '#3730a3', border: '#c7d2fe', label: 'Checked-In (Di Meja)', icon: <UserCheck size={12} /> },
     'DP Dibayar': { bg: '#dbeafe', text: '#1d4ed8', border: '#bfdbfe', label: 'DP Dibayar', icon: <Banknote size={12} /> },
-    Booking:    { bg: '#fef9c3', text: '#854d0e', border: '#fef08a', label: 'Booking', icon: <BookOpen size={12} /> },
+    Booking:      { bg: '#fef9c3', text: '#854d0e', border: '#fef08a', label: 'Booking', icon: <BookOpen size={12} /> },
+    Cancelled:    { bg: '#fee2e2', text: '#991b1b', border: '#fecaca', label: 'Dibatalkan', icon: <XCircle size={12} /> },
+    'No-Show':    { bg: '#f1f5f9', text: '#475569', border: '#cbd5e1', label: 'No-Show', icon: <XCircle size={12} /> },
   };
 
   const isToday = dateFilter === getTodayStr();
@@ -228,15 +296,31 @@ const ReservationView = () => {
                         </span>
                       </div>
 
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {['Booking', 'DP Dibayar'].includes(resv.status) && (
+                          <button
+                            onClick={() => handleCheckIn(resv)}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 shadow-xs"
+                          >
+                            <UserCheck size={13} /> Check-In Tamu
+                          </button>
+                        )}
                         <button 
                           onClick={() => { setSelectedReservation(resv); setIsModalOpen(true); }}
                           className="px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50 text-blue-700 font-bold text-xs flex items-center gap-1"
                         >
                           <Edit size={13} /> Edit
                         </button>
+                        {['Booking', 'DP Dibayar'].includes(resv.status) && (
+                          <button 
+                            onClick={() => handleCancelOrNoShow(resv, 'NO_SHOW')}
+                            className="px-2.5 py-1.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 font-bold text-xs flex items-center gap-1"
+                          >
+                            No-Show
+                          </button>
+                        )}
                         <button 
-                          onClick={() => handleDelete(resv.id)}
+                          onClick={() => ['Booking', 'DP Dibayar'].includes(resv.status) ? handleCancelOrNoShow(resv, 'CANCELLED') : handleDelete(resv.id)}
                           className="px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 font-bold text-xs flex items-center gap-1"
                         >
                           <Trash2 size={13} /> Batal
@@ -306,11 +390,30 @@ const ReservationView = () => {
 
                         <td className="px-4 py-3.5">
                           <div className="flex items-center gap-1.5">
+                            {['Booking', 'DP Dibayar'].includes(resv.status) && (
+                              <>
+                                <button
+                                  title="Check-In Tamu & Buka Order di Meja"
+                                  onClick={() => handleCheckIn(resv)}
+                                  className="px-2.5 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 transition-colors shadow-xs"
+                                >
+                                  <UserCheck size={13} />
+                                  <span>Check-In Tamu</span>
+                                </button>
+                                <button
+                                  title="Tandai No-Show"
+                                  onClick={() => handleCancelOrNoShow(resv, 'NO_SHOW')}
+                                  className="px-2 h-8 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-[11px] transition-colors"
+                                >
+                                  No-Show
+                                </button>
+                              </>
+                            )}
                             <button title="Edit" onClick={() => { setSelectedReservation(resv); setIsModalOpen(true); }}
                               className="w-8 h-8 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 flex items-center justify-center text-blue-600 transition-colors">
                               <Edit size={14} />
                             </button>
-                            <button title="Batalkan" onClick={() => handleDelete(resv.id)}
+                            <button title="Batalkan" onClick={() => ['Booking', 'DP Dibayar'].includes(resv.status) ? handleCancelOrNoShow(resv, 'CANCELLED') : handleDelete(resv.id)}
                               className="w-8 h-8 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 flex items-center justify-center text-rose-600 transition-colors">
                               <Trash2 size={14} />
                             </button>

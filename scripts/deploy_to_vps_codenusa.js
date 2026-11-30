@@ -1,3 +1,4 @@
+const { getVpsSshConfig } = require('./vpsConfig');
 /**
  * Script Deploy Codenusa SaaS ke VPS (codenusa.id)
  * Target: /var/www/codenusa (Branch: saas, PM2: codenusa-backend)
@@ -10,12 +11,7 @@
 
 const { Client } = require('ssh2');
 
-const config = {
-  host: '173.212.243.240',
-  port: 22,
-  username: 'root',
-  password: 'Ahmad_dcc07'
-};
+const config = getVpsSshConfig();
 
 async function main() {
   console.log('================================================================');

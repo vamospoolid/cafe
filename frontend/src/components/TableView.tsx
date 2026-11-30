@@ -14,6 +14,24 @@ import { offlineDb } from '../db/offlineDb';
 
 import { formatTableTitle, formatTableBadge } from '../utils/tableUtils';
 import { useVertical } from '../context/VerticalContext';
+import {
+  CANVAS_WIDTH,
+  CANVAS_HEIGHT,
+  TABLE_CARD_SIZE,
+  SNAP_GRID_PX,
+  type TablePosition,
+  type AlignmentGuide,
+  resolveTableZone,
+  getSortedZoneList,
+  pctToPxX,
+  pctToPxY,
+  pxToPctX,
+  pxToPctY,
+  findOverlappingTableIds,
+  computeSafeDisplayPositions,
+  computeAutoArrangePositions,
+  computeDragWithAlignment
+} from '../utils/floorPlanLayout';
 
 const TableView = () => {
   const navigate = useNavigate();
@@ -71,95 +89,85 @@ const TableView = () => {
   const socket = useSocket();
 
   const [isEditMode, setIsEditMode] = useState(false);
-  const [tempPositions, setTempPositions] = useState<any[]>([]);
+  const [tempPositions, setTempPositions] = useState<TablePosition[]>([]);
+  const [positionHistory, setPositionHistory] = useState<TablePosition[][]>([]);
+  const [selectedEditId, setSelectedEditId] = useState<number | null>(null);
+  const [activeGuides, setActiveGuides] = useState<AlignmentGuide[]>([]);
   const [draggedId, setDraggedId] = useState<number | null>(null);
   const [actionTable, setActionTable] = useState<any>(null);
   const [checkedItems, setCheckedItems] = useState<{ [key: string]: boolean }>({});
   const [isMoveMergeOpen, setIsMoveMergeOpen] = useState(false);
   const [moveMergeSourceTable, setMoveMergeSourceTable] = useState<any>(null);
+  const [mapZoom, setMapZoom] = useState<number>(() => (typeof window !== 'undefined' && window.innerWidth < 768 ? 0.65 : 0.95));
   
   const toggleItemCheck = (key: string) => {
     setCheckedItems(prev => ({ ...prev, [key]: !prev[key] }));
   };
   
   const canvasRef = useRef<HTMLDivElement>(null);
-  const dragStart = useRef({ mouseX: 0, mouseY: 0, posX: 0, posY: 0 });
+  const dragStart = useRef({ mouseX: 0, mouseY: 0, pxX: 0, pxY: 0 });
 
-  // Menghitung posisi awal otomatis yang rapi dan terpisah (Anti-Menumpuk di pojok 10,10)
-  const computeTablePosition = (table: any, index: number, total: number) => {
-    // Jika meja sudah memiliki posisi kustom tersimpan, gunakan itu
-    if (typeof table.posX === 'number' && typeof table.posY === 'number' && (table.posX > 0 || table.posY > 0)) {
-      return { posX: table.posX, posY: table.posY };
-    }
+  const safeDisplayMap = React.useMemo(() => computeSafeDisplayPositions(tables), [tables]);
+  const editOverlapIds = React.useMemo(
+    () => (isEditMode ? findOverlappingTableIds(tempPositions) : new Set<number>()),
+    [isEditMode, tempPositions]
+  );
 
-    // Jika belum disetting (default null/0), hitung posisi grid berjarak proporsional
-    const cols = Math.min(4, Math.max(2, total <= 4 ? total : Math.ceil(Math.sqrt(total * 1.4))));
-    const colIdx = index % cols;
-    const rowIdx = Math.floor(index / cols);
+  const pushPositionHistory = (snapshot: TablePosition[]) => {
+    setPositionHistory((prev) => [...prev.slice(-14), snapshot.map((p) => ({ ...p }))]);
+  };
 
-    const colWidth = cols > 1 ? (78 / (cols - 1)) : 0;
-    const posX = Math.round(8 + (colIdx * colWidth));
-    const posY = Math.round(10 + (rowIdx * 28));
-
-    return { posX: Math.min(84, posX), posY: Math.min(80, posY) };
+  const handleUndoLayout = () => {
+    setPositionHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setTempPositions(last);
+      return prev.slice(0, -1);
+    });
   };
 
   const startEditMode = () => {
     setIsEditMode(true);
-    setTempPositions(tables.map((t, idx) => {
-      const pos = computeTablePosition(t, idx, tables.length);
-      return { id: t.id, posX: pos.posX, posY: pos.posY };
-    }));
+    setSelectedEditId(null);
+    setPositionHistory([]);
+    setActiveGuides([]);
+    const initial: TablePosition[] = tables.map((t) => {
+      const safe = safeDisplayMap.get(t.id);
+      return safe ? { ...safe } : { id: t.id, posX: 4, posY: 4 };
+    });
+    setTempPositions(initial);
   };
 
-  // 1-Klik Rapikan Posisi Otomatis (Grid Rapi atau Bentuk U)
-  const handleAutoArrange = (preset: 'grid' | 'u-shape' = 'grid') => {
-    if (!isEditMode) setIsEditMode(true);
+  // 1-Klik Rapikan Posisi Otomatis (Per Zona, Grid Rapi, atau Bentuk U)
+  const handleAutoArrange = (preset: 'zones' | 'grid' | 'u-shape' = 'zones') => {
+    if (!isEditMode) {
+      startEditMode();
+    } else {
+      pushPositionHistory(tempPositions);
+    }
     const total = tables.length;
     if (total === 0) return;
 
-    let newPositions: { id: number; posX: number; posY: number }[] = [];
-
-    if (preset === 'grid') {
-      const cols = Math.min(4, Math.max(2, total <= 4 ? total : Math.ceil(Math.sqrt(total * 1.4))));
-      newPositions = tables.map((t, idx) => {
-        const colIdx = idx % cols;
-        const rowIdx = Math.floor(idx / cols);
-        const colWidth = cols > 1 ? (78 / (cols - 1)) : 0;
-        const posX = Math.round(8 + (colIdx * colWidth));
-        const posY = Math.round(10 + (rowIdx * 28));
-        return { id: t.id, posX: Math.min(84, posX), posY: Math.min(80, posY) };
-      });
-    } else {
-      // Bentuk U mengitari ruangan
-      newPositions = tables.map((t, idx) => {
-        const step = idx / Math.max(1, total - 1);
-        let posX = 8;
-        let posY = 10;
-        if (step < 0.33) {
-          posX = 8;
-          posY = 10 + Math.round((step / 0.33) * 65);
-        } else if (step < 0.66) {
-          posX = 8 + Math.round(((step - 0.33) / 0.33) * 76);
-          posY = 75;
-        } else {
-          posX = 84;
-          posY = 75 - Math.round(((step - 0.66) / 0.34) * 65);
-        }
-        return { id: t.id, posX: Math.min(84, posX), posY: Math.min(80, posY) };
-      });
-    }
-
+    const newPositions = computeAutoArrangePositions(tables, preset);
     setTempPositions(newPositions);
-    toast(`Posisi meja dirapikan dengan susunan ${preset === 'grid' ? 'Grid' : 'Bentuk U'}! Klik "Simpan Posisi" untuk menyimpan.`, 'success');
+    setActiveGuides([]);
+    const label = preset === 'zones' ? 'Per Zona' : preset === 'grid' ? 'Grid' : 'Bentuk U';
+    toast(`Posisi meja dirapikan (${label}) tanpa tabrakan! Klik "Simpan Posisi" untuk menyimpan.`, 'success');
   };
 
   const handleCancelLayout = () => {
     setIsEditMode(false);
     setTempPositions([]);
+    setPositionHistory([]);
+    setSelectedEditId(null);
+    setActiveGuides([]);
   };
 
   const handleSaveLayout = async () => {
+    if (editOverlapIds.size > 0) {
+      toast('Masih ada meja yang saling bertumpuk (berwarna merah). Geser atau klik "Susun per Zona" sebelum menyimpan.', 'error');
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch('/api/tables/layout', {
@@ -173,6 +181,9 @@ const TableView = () => {
       if (res.ok) {
         toast('Tata letak meja berhasil disimpan!', 'success');
         setIsEditMode(false);
+        setPositionHistory([]);
+        setSelectedEditId(null);
+        setActiveGuides([]);
         fetchData();
       } else {
         const err = await res.json();
@@ -192,12 +203,14 @@ const TableView = () => {
     const tablePos = tempPositions.find(p => p.id === tableId);
     if (!tablePos) return;
 
+    pushPositionHistory(tempPositions);
+    setSelectedEditId(tableId);
     setDraggedId(tableId);
     dragStart.current = {
       mouseX: e.clientX,
       mouseY: e.clientY,
-      posX: tablePos.posX,
-      posY: tablePos.posY
+      pxX: pctToPxX(tablePos.posX),
+      pxY: pctToPxY(tablePos.posY)
     };
   };
 
@@ -207,61 +220,51 @@ const TableView = () => {
     const tablePos = tempPositions.find(p => p.id === tableId);
     if (!tablePos) return;
 
+    pushPositionHistory(tempPositions);
+    setSelectedEditId(tableId);
     setDraggedId(tableId);
     dragStart.current = {
       mouseX: touch.clientX,
       mouseY: touch.clientY,
-      posX: tablePos.posX,
-      posY: tablePos.posY
+      pxX: pctToPxX(tablePos.posX),
+      pxY: pctToPxY(tablePos.posY)
     };
   };
 
+  const applyZoomedDragDelta = (clientX: number, clientY: number) => {
+    if (draggedId === null) return;
+    const zoomScale = mapZoom > 0 ? mapZoom : 1;
+    const deltaCanvasX = (clientX - dragStart.current.mouseX) / zoomScale;
+    const deltaCanvasY = (clientY - dragStart.current.mouseY) / zoomScale;
+
+    const rawPxX = dragStart.current.pxX + deltaCanvasX;
+    const rawPxY = dragStart.current.pxY + deltaCanvasY;
+
+    const others = tempPositions.filter((p) => p.id !== draggedId);
+    const { posX, posY, guides } = computeDragWithAlignment(rawPxX, rawPxY, others);
+    setActiveGuides(guides);
+    setTempPositions((prev) => prev.map((p) => (p.id === draggedId ? { ...p, posX, posY } : p)));
+  };
+
   const handleMouseMove = (e: MouseEvent) => {
-    if (draggedId === null || !canvasRef.current) return;
-    
-    const rect = canvasRef.current.getBoundingClientRect();
-    const deltaX = e.clientX - dragStart.current.mouseX;
-    const deltaY = e.clientY - dragStart.current.mouseY;
-
-    const pctDeltaX = (deltaX / rect.width) * 100;
-    const pctDeltaY = (deltaY / rect.height) * 100;
-
-    let newPosX = Math.max(1, Math.min(88, dragStart.current.posX + pctDeltaX));
-    let newPosY = Math.max(1, Math.min(88, dragStart.current.posY + pctDeltaY));
-
-    // Snap to 2% grid
-    newPosX = Math.round(newPosX / 2) * 2;
-    newPosY = Math.round(newPosY / 2) * 2;
-
-    setTempPositions(prev => prev.map(p => p.id === draggedId ? { ...p, posX: newPosX, posY: newPosY } : p));
+    applyZoomedDragDelta(e.clientX, e.clientY);
   };
 
   const handleTouchMove = (e: TouchEvent) => {
-    if (draggedId === null || !canvasRef.current || e.touches.length === 0) return;
+    if (draggedId === null || e.touches.length === 0) return;
     e.preventDefault();
     const touch = e.touches[0];
-    const rect = canvasRef.current.getBoundingClientRect();
-    const deltaX = touch.clientX - dragStart.current.mouseX;
-    const deltaY = touch.clientY - dragStart.current.mouseY;
-
-    const pctDeltaX = (deltaX / rect.width) * 100;
-    const pctDeltaY = (deltaY / rect.height) * 100;
-
-    let newPosX = Math.max(1, Math.min(88, dragStart.current.posX + pctDeltaX));
-    let newPosY = Math.max(1, Math.min(88, dragStart.current.posY + pctDeltaY));
-
-    newPosX = Math.round(newPosX / 2) * 2;
-    newPosY = Math.round(newPosY / 2) * 2;
-
-    setTempPositions(prev => prev.map(p => p.id === draggedId ? { ...p, posX: newPosX, posY: newPosY } : p));
+    applyZoomedDragDelta(touch.clientX, touch.clientY);
   };
 
   const handleMouseUp = () => {
     setDraggedId(null);
+    setActiveGuides([]);
   };
 
   const handleTouchEnd = () => {
     setDraggedId(null);
+    setActiveGuides([]);
   };
 
   useEffect(() => {
@@ -277,7 +280,31 @@ const TableView = () => {
       window.removeEventListener('touchmove', handleTouchMove);
       window.removeEventListener('touchend', handleTouchEnd);
     };
-  }, [draggedId]);
+  }, [draggedId, mapZoom, tempPositions]);
+
+  // Keyboard arrow nudge untuk presisi posisi meja terpilih saat Edit Mode
+  useEffect(() => {
+    if (!isEditMode || selectedEditId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+      e.preventDefault();
+      const step = e.shiftKey ? SNAP_GRID_PX * 2 : SNAP_GRID_PX;
+      setTempPositions((prev) =>
+        prev.map((p) => {
+          if (p.id !== selectedEditId) return p;
+          let x = pctToPxX(p.posX);
+          let y = pctToPxY(p.posY);
+          if (e.key === 'ArrowLeft') x -= step;
+          if (e.key === 'ArrowRight') x += step;
+          if (e.key === 'ArrowUp') y -= step;
+          if (e.key === 'ArrowDown') y += step;
+          return { ...p, posX: pxToPctX(x), posY: pxToPctY(y) };
+        })
+      );
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isEditMode, selectedEditId]);
 
   const handleTableClick = (table: any) => {
     if (isEditMode) return;
@@ -607,14 +634,13 @@ const TableView = () => {
     );
   }
 
-  // Get unique areas (zones) from tables, defaulting empty/null to 'Area Umum'
-  const uniqueAreas = Array.from(new Set(tables.map(t => (t.name && t.name.trim() !== '') ? t.name.trim() : 'Area Umum')));
-  const areas = ['Semua', ...uniqueAreas];
+  // Pengelompokan tab zona ruangan yang rapi (Indoor, VIP, Outdoor, Bar, dll.)
+  const areas = getSortedZoneList(tables);
 
-  // Filter tables by currently selected area tab
+  // Filter tables by currently selected zone tab
   const filteredTables = tables.filter(table => {
-    const tableArea = (table.name && table.name.trim() !== '') ? table.name.trim() : 'Area Umum';
-    return selectedArea === 'Semua' || tableArea === selectedArea;
+    const tableZone = resolveTableZone(table);
+    return selectedArea === 'Semua' || tableZone === selectedArea;
   });
 
   return (
@@ -683,16 +709,40 @@ const TableView = () => {
       <div className="card flex-initial md:flex-1 flex flex-col p-0 border border-gray-200 shadow-sm rounded-2xl shrink-0 overflow-hidden">
         {isEditMode ? (
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 bg-gradient-to-r from-indigo-50 to-purple-50 border-b border-indigo-200/80 p-3 sm:px-4 sm:py-3 w-full justify-between">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-indigo-600 animate-ping"></span>
               <span className="text-xs font-bold text-indigo-950">
-                Mode Atur Posisi: Geser meja secara bebas atau gunakan tombol susunan otomatis.
+                Mode Edit Presisi: Geser meja, atau klik meja &amp; pakai panah keyboard (↑↓←→).
               </span>
+              {editOverlapIds.size > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-700 border border-rose-300">
+                  {editOverlapIds.size} meja bertumpuk!
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end shrink-0">
+              {positionHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleUndoLayout}
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs shadow-sm transition-all cursor-pointer"
+                  title="Urungkan perubahan posisi terakhir"
+                >
+                  Undo
+                </button>
+              )}
+              <button
+                type="button"
+                className="flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-100 text-indigo-700 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer"
+                onClick={() => handleAutoArrange('zones')}
+                title="1-Klik susun meja terkelompok rapi per Zona (Indoor, VIP, Outdoor, Bar)"
+              >
+                <Sparkles size={13} className="text-indigo-600" />
+                <span>Susun per Zona</span>
+              </button>
               <button 
                 type="button" 
-                className="flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-100 text-indigo-700 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 active:scale-95"
+                className="flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-100 text-indigo-700 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer"
                 onClick={() => handleAutoArrange('grid')}
                 title="1-Klik ratakan semua meja menjadi baris & kolom rapi"
               >
@@ -701,7 +751,7 @@ const TableView = () => {
               </button>
               <button 
                 type="button" 
-                className="flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-100 text-indigo-700 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 active:scale-95"
+                className="flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-100 text-indigo-700 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer"
                 onClick={() => handleAutoArrange('u-shape')}
                 title="1-Klik susun meja mengitari tepi ruangan"
               >
@@ -710,14 +760,15 @@ const TableView = () => {
               </button>
               <button 
                 type="button" 
-                className="px-3.5 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs shadow-sm transition-all" 
+                className="px-3.5 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs shadow-sm transition-all cursor-pointer" 
                 onClick={handleCancelLayout}
               >
                 Batal
               </button>
               <button 
                 type="button" 
-                className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-sm transition-all active:scale-95 flex items-center gap-1.5" 
+                disabled={editOverlapIds.size > 0}
+                className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs shadow-sm transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer" 
                 onClick={handleSaveLayout}
               >
                 <Check size={14} />
@@ -734,8 +785,8 @@ const TableView = () => {
             >
               {areas.map(area => {
                 const count = tables.filter(t => {
-                  const tArea = (t.name && t.name.trim() !== '') ? t.name.trim() : 'Area Umum';
-                  return area === 'Semua' || tArea === area;
+                  const tZone = resolveTableZone(t);
+                  return area === 'Semua' || tZone === area;
                 }).length;
                 const isActive = selectedArea === area;
                 return (
@@ -1344,9 +1395,35 @@ const TableView = () => {
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 mb-3 bg-white p-2.5 sm:px-4 sm:py-2.5 rounded-2xl border border-slate-200/80 shadow-sm">
                     <div className="flex items-center gap-2 text-xs text-slate-600 font-medium">
                       <span className="w-2 h-2 rounded-full bg-indigo-500"></span>
-                      <span><strong>Denah Visual 2D:</strong> Tarik atau atur posisi meja sesuai denah fisik kafe Anda.</span>
+                      <span><strong>Denah Visual 2D:</strong> Geser atau zoom untuk melihat seluruh meja di layar mobile maupun tablet.</span>
                     </div>
-                    <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+                      <div className="flex items-center bg-slate-100 rounded-xl p-0.5 border border-slate-200 text-xs font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setMapZoom(z => Math.max(0.55, Number((z - 0.1).toFixed(2))))}
+                          className="px-2 py-1 rounded-lg hover:bg-white text-slate-700 cursor-pointer"
+                          title="Perkecil Denah"
+                        >
+                          −
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMapZoom(1)}
+                          className="px-2 py-1 text-[11px] text-slate-600 cursor-pointer"
+                          title="Reset Zoom 100%"
+                        >
+                          {Math.round(mapZoom * 100)}%
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMapZoom(z => Math.min(1.4, Number((z + 0.1).toFixed(2))))}
+                          className="px-2 py-1 rounded-lg hover:bg-white text-slate-700 cursor-pointer"
+                          title="Perbesar Denah"
+                        >
+                          +
+                        </button>
+                      </div>
                       <button
                         type="button"
                         className="flex-1 sm:flex-initial px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 active:scale-95"
@@ -1358,9 +1435,9 @@ const TableView = () => {
                       </button>
                       <button
                         type="button"
-                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 text-indigo-700 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1 active:scale-95"
-                        onClick={() => handleAutoArrange('grid')}
-                        title="1-Klik ratakan semua posisi meja agar tidak menumpuk"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 text-indigo-700 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1 active:scale-95 cursor-pointer"
+                        onClick={() => handleAutoArrange('zones')}
+                        title="1-Klik susun meja per zona tanpa bertumpuk"
                       >
                         <Zap size={13} className="text-amber-500 fill-amber-500" />
                         <span>Rapikan Otomatis</span>
@@ -1369,30 +1446,59 @@ const TableView = () => {
                   </div>
                 )}
 
-                <div 
-                  ref={canvasRef}
-                  className="relative w-full h-[580px] bg-slate-150 rounded-2xl overflow-hidden border border-slate-300 shadow-inner select-none"
-                  style={{
-                    backgroundImage: 'radial-gradient(#cbd5e1 1.5px, transparent 1.5px)',
-                    backgroundSize: '24px 24px',
-                    backgroundPosition: '-12px -12px',
-                    backgroundColor: '#f1f5f9',
-                    touchAction: isEditMode ? 'none' : 'auto'
-                  }}
-                >
-                  {filteredTables.map((table, idx) => {
+                <div className="w-full overflow-auto rounded-2xl border border-slate-300 shadow-inner bg-slate-100 touch-pan-x touch-pan-y">
+                  <div
+                    style={{
+                      width: `${Math.round(CANVAS_WIDTH * mapZoom)}px`,
+                      height: `${Math.round(CANVAS_HEIGHT * mapZoom)}px`,
+                      position: 'relative'
+                    }}
+                  >
+                  <div 
+                    ref={canvasRef}
+                    className="relative bg-slate-150 select-none origin-top-left"
+                    style={{
+                      width: `${CANVAS_WIDTH}px`,
+                      height: `${CANVAS_HEIGHT}px`,
+                      backgroundImage: 'radial-gradient(#cbd5e1 1.5px, transparent 1.5px)',
+                      backgroundSize: '24px 24px',
+                      backgroundPosition: '-12px -12px',
+                      backgroundColor: '#f1f5f9',
+                      touchAction: isEditMode ? 'none' : 'pan-x pan-y',
+                      transform: `scale(${mapZoom})`,
+                      transformOrigin: 'top left'
+                    }}
+                  >
+                  {/* Smart Alignment Guides (muncul saat menyeret meja di Edit Mode) */}
+                  {isEditMode && activeGuides.map((g, gIdx) =>
+                    g.axis === 'x' ? (
+                      <div
+                        key={`gx-${gIdx}`}
+                        className="pointer-events-none absolute top-0 bottom-0 border-l-2 border-dashed border-indigo-500/80 z-40"
+                        style={{ left: `${g.px}px` }}
+                      />
+                    ) : (
+                      <div
+                        key={`gy-${gIdx}`}
+                        className="pointer-events-none absolute left-0 right-0 border-t-2 border-dashed border-indigo-500/80 z-40"
+                        style={{ top: `${g.px}px` }}
+                      />
+                    )
+                  )}
+
+                  {filteredTables.map((table) => {
                     const activeOrder = getTableActiveOrder(table.id);
                     const tableStatus = getTableStatus(table.id);
                     const isOccupied = tableStatus !== 'empty';
 
                     const tempPos = tempPositions.find(p => p.id === table.id);
-                    const autoPos = computeTablePosition(table, idx, filteredTables.length);
-                    const posX = isEditMode && tempPos 
-                      ? tempPos.posX 
-                      : (table.posX && table.posX > 0 ? table.posX : autoPos.posX);
-                    const posY = isEditMode && tempPos 
-                      ? tempPos.posY 
-                      : (table.posY && table.posY > 0 ? table.posY : autoPos.posY);
+                    const safePos = safeDisplayMap.get(table.id);
+                    const posX = isEditMode && tempPos ? tempPos.posX : (safePos?.posX ?? 4);
+                    const posY = isEditMode && tempPos ? tempPos.posY : (safePos?.posY ?? 4);
+                    const pxX = pctToPxX(posX);
+                    const pxY = pctToPxY(posY);
+                    const isOverlapping = isEditMode && editOverlapIds.has(table.id);
+                    const isSelectedInEdit = isEditMode && selectedEditId === table.id;
 
                     const cardStyle = {
                       empty:   'bg-white border-slate-200 text-slate-800 hover:border-indigo-400',
@@ -1413,19 +1519,32 @@ const TableView = () => {
                         onDoubleClick={() => !isOccupied && !isEditMode && navigate(`/pos?tableId=${table.id}`)}
                       style={{
                         position: 'absolute',
-                        left: `${posX}%`,
-                        top: `${posY}%`,
-                        width: '120px',
-                        height: '120px',
+                        left: `${pxX}px`,
+                        top: `${pxY}px`,
+                        width: `${TABLE_CARD_SIZE}px`,
+                        height: `${TABLE_CARD_SIZE}px`,
                         cursor: isEditMode ? 'move' : 'pointer',
-                        zIndex: draggedId === table.id ? 50 : 10,
-                        transition: draggedId === table.id ? 'none' : 'left 0.1s ease-out, top 0.1s ease-out',
+                        zIndex: draggedId === table.id ? 50 : isSelectedInEdit ? 35 : 10,
+                        transition: draggedId === table.id ? 'none' : 'left 0.12s ease-out, top 0.12s ease-out',
                         userSelect: 'none'
                       }}
                       className={`flex flex-col items-center justify-between p-2.5 border-2 text-center select-none shadow-sm ${
                         isCircle ? 'rounded-full' : 'rounded-2xl'
-                      } ${cardStyle} ${isEditMode ? 'hover:scale-105 border-indigo-500 ring-4 ring-indigo-200' : 'hover:scale-[1.02] hover:shadow-md'}`}
+                      } ${cardStyle} ${
+                        isOverlapping
+                          ? '!border-rose-500 ring-4 ring-rose-300/80'
+                          : isSelectedInEdit
+                          ? 'border-indigo-600 ring-4 ring-indigo-300 scale-105'
+                          : isEditMode
+                          ? 'hover:scale-105 border-indigo-400 ring-2 ring-indigo-200/70'
+                          : 'hover:scale-[1.02] hover:shadow-md'
+                      }`}
                     >
+                      {isOverlapping && (
+                        <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[8px] font-black shadow-sm whitespace-nowrap">
+                          Menumpuk
+                        </span>
+                      )}
                       {/* Nomor Meja & Keterangan */}
                       <div className="w-full px-1">
                         <div className={`font-black text-sm sm:text-base tracking-tight leading-tight truncate mx-auto ${isOccupied ? 'text-white' : 'text-slate-800'}`} title={formatTableTitle(table.tableNo)}>
@@ -1480,7 +1599,9 @@ const TableView = () => {
                     </div>
                   );
                 })}
-              </div>
+                  </div>
+                  </div>
+                </div>
               </>
             )}
           </div>

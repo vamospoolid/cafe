@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 import { 
   Coffee, 
   ShoppingCart, 
@@ -26,14 +27,18 @@ import {
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import useSocket from '../hooks/useSocket';
+import { calculateOrderTotals } from '../utils/orderPricing';
+import DrinkCustomizationModal, { type DrinkCustomization, type ModifierAddon } from './DrinkCustomizationModal';
 
 interface CartItem {
+  cartKey?: string;
   productId: number;
   name: string;
   price: number;
   imageUrl?: string;
   qty: number;
   notes: string;
+  selectedAddons?: ModifierAddon[];
 }
 
 const DineInView = () => {
@@ -41,8 +46,11 @@ const DineInView = () => {
   const { tableId } = useParams();
   const [searchParams] = useSearchParams();
   const tableRef = searchParams.get('ref') || 'Dine-In';
+  const qrTableToken = searchParams.get('t') || searchParams.get('tableToken') || '';
+  const urlTenantSlug = searchParams.get('tenant') || '';
 
   const [tableInfo, setTableInfo] = useState<any>(null);
+  const [activeQrToken, setActiveQrToken] = useState<string>(qrTableToken);
   const [products, setProducts] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
@@ -57,11 +65,16 @@ const DineInView = () => {
   const [loading, setLoading] = useState(true);
   const [orderSuccess, setOrderSuccess] = useState<any>(null);
   const [activeItemForNotes, setActiveItemForNotes] = useState<any | null>(null);
+  const [customizingProduct, setCustomizingProduct] = useState<any | null>(null);
 
   const [storeBranding, setStoreBranding] = useState<any>({
     storeName: 'Kafe & Resto',
     logoUrl: '/logo.png',
-    address: ''
+    address: '',
+    taxRate: 0,
+    serviceCharge: 0,
+    includeTax: false,
+    enableDrinkCustomization: false
   });
 
   // Fetch initial data with automatic tenant resolution from tableId
@@ -77,7 +90,11 @@ const DineInView = () => {
         let tableData: any = null;
 
         try {
-          const tableRes = await fetch(`/api/tables/public/${tableId}`);
+          const tParams = new URLSearchParams();
+          if (qrTableToken) tParams.set('t', qrTableToken);
+          if (urlTenantSlug) tParams.set('tenant', urlTenantSlug);
+          const tQs = tParams.toString() ? `?${tParams.toString()}` : '';
+          const tableRes = await fetch(`/api/tables/public/${tableId}${tQs}`);
           if (tableRes.ok) {
             tableData = await tableRes.json();
             if (isMounted) {
@@ -100,6 +117,10 @@ const DineInView = () => {
         const qParams = new URLSearchParams();
         if (tableId) qParams.set('tableId', tableId);
         if (resolvedTenantId) qParams.set('tenantId', resolvedTenantId);
+        if (urlTenantSlug) qParams.set('tenant', urlTenantSlug);
+        const effectiveQrToken = qrTableToken || tableData?.qrToken || '';
+        if (isMounted && effectiveQrToken) setActiveQrToken(effectiveQrToken);
+        if (effectiveQrToken) qParams.set('t', effectiveQrToken);
         const qs = qParams.toString() ? `?${qParams.toString()}` : '';
 
         // 3. Parallel fetch of products, categories, and store settings
@@ -122,12 +143,16 @@ const DineInView = () => {
 
           if (brandRes && brandRes.ok) {
             const brandData = await brandRes.json();
-            if (brandData?.storeName) {
+            if (brandData) {
               setStoreBranding((prev: any) => ({
                 ...prev,
                 storeName: brandData.storeName || prev.storeName,
                 logoUrl: brandData.logoUrl || prev.logoUrl,
-                address: brandData.address || prev.address
+                address: brandData.address || prev.address,
+                taxRate: Number(brandData.taxRate ?? prev.taxRate ?? 0),
+                serviceCharge: Number(brandData.serviceCharge ?? prev.serviceCharge ?? 0),
+                includeTax: Boolean(brandData.includeTax ?? prev.includeTax ?? false),
+                enableDrinkCustomization: Boolean(brandData.enableDrinkCustomization ?? prev.enableDrinkCustomization ?? false)
               }));
             }
           }
@@ -141,16 +166,29 @@ const DineInView = () => {
 
     if (tableId) {
       initData();
+    } else {
+      setLoading(false);
     }
 
     return () => {
       isMounted = false;
     };
-  }, [tableId]);
+  }, [tableId, qrTableToken, urlTenantSlug]);
 
-  // Real-time Live Kitchen Stock Sync & Sold-Out Lock
+  // Real-time Live Kitchen Stock Sync, Sold-Out Lock & Payment Confirmation (via signed join:dinein room)
   useEffect(() => {
     if (!socket) return;
+
+    const joinDineInRoom = () => {
+      if (activeQrToken) {
+        socket.emit('join:dinein', { tableToken: activeQrToken });
+      }
+    };
+
+    if (socket.connected) {
+      joinDineInRoom();
+    }
+    socket.on('connect', joinDineInRoom);
 
     const handleStockSync = (data: any) => {
       console.log('[DineIn Socket] menu:stock_sync received:', data);
@@ -174,14 +212,29 @@ const DineInView = () => {
       }
     };
 
+    const handleOrderPaid = (data: any) => {
+      if (data?.orderId) {
+        setOrderSuccess((prev: any) => {
+          if (prev && prev.id === data.orderId) {
+            setIsPaidOnline(true);
+            return { ...prev, status: 'Paid' };
+          }
+          return prev;
+        });
+      }
+    };
+
     socket.on('menu:stock_sync', handleStockSync);
     socket.on('product:sold_out', handleProductSoldOut);
+    socket.on('order:paid', handleOrderPaid);
 
     return () => {
+      socket.off('connect', joinDineInRoom);
       socket.off('menu:stock_sync', handleStockSync);
       socket.off('product:sold_out', handleProductSoldOut);
+      socket.off('order:paid', handleOrderPaid);
     };
-  }, [socket]);
+  }, [socket, activeQrToken]);
 
   // Filtered products list
   const filteredProducts = useMemo(() => {
@@ -192,8 +245,30 @@ const DineInView = () => {
     });
   }, [products, selectedCategoryId, searchQuery]);
 
+  const isDrinkProduct = (product: any) => {
+    const catName = (product?.category?.name || '').toLowerCase();
+    const prodName = (product?.name || '').toLowerCase();
+    return (
+      catName.includes('minum') ||
+      catName.includes('drink') ||
+      catName.includes('kopi') ||
+      catName.includes('coffee') ||
+      catName.includes('tea') ||
+      catName.includes('teh') ||
+      catName.includes('beverage') ||
+      catName.includes('bar') ||
+      prodName.includes('kopi') ||
+      prodName.includes('latte') ||
+      prodName.includes('espresso') ||
+      prodName.includes('americano') ||
+      prodName.includes('matcha') ||
+      prodName.includes('tea') ||
+      prodName.includes('es ')
+    );
+  };
+
   // Cart operations
-  const addToCart = (product: any, e?: React.MouseEvent) => {
+  const addToCart = (product: any, e?: React.MouseEvent, forceDirect = false) => {
     if (e) e.stopPropagation();
     const isSoldOut = Boolean(product.isSoldOut || (product.stock !== undefined && product.stock <= 0 && !product.hasRecipe));
     if (isSoldOut) {
@@ -207,28 +282,75 @@ const DineInView = () => {
       return;
     }
 
+    if (!forceDirect && storeBranding.enableDrinkCustomization && isDrinkProduct(product)) {
+      setCustomizingProduct(product);
+      return;
+    }
+
     setCart(prev => {
-      const existing = prev.find(item => item.productId === product.id);
+      const existing = prev.find(item => item.productId === product.id && (!item.selectedAddons || item.selectedAddons.length === 0) && !item.notes);
       if (existing) {
         return prev.map(item => 
-          item.productId === product.id ? { ...item, qty: item.qty + 1 } : item
+          item === existing ? { ...item, qty: item.qty + 1 } : item
         );
       }
       return [...prev, {
+        cartKey: `${product.id}-base`,
         productId: product.id,
         name: product.name,
-        price: product.sellPrice,
+        price: Number(product.sellPrice ?? product.price ?? 0),
         imageUrl: product.imageUrl,
         qty: 1,
-        notes: ''
+        notes: '',
+        selectedAddons: []
       }];
     });
   };
 
-  const updateQty = (productId: number, delta: number, e?: React.MouseEvent) => {
+  const handleConfirmDrinkCustomization = (custom: DrinkCustomization) => {
+    if (!customizingProduct) return;
+    const product = customizingProduct;
+    const basePrice = Number(product.sellPrice ?? product.price ?? 0);
+    const finalUnitPrice = basePrice + (custom.extraPrice || 0);
+
+    const specParts = [custom.temperature, `Sugar: ${custom.sugar}`];
+    if (custom.temperature === 'Iced' && custom.ice && custom.ice !== '-') {
+      specParts.push(`Ice: ${custom.ice}`);
+    }
+    const addonNames = custom.addons.map(a => `+${a.name}`).join(', ');
+    const formattedNotes = [
+      `[${specParts.join(' | ')}]`,
+      addonNames ? `Addon: ${addonNames}` : '',
+      custom.notes || ''
+    ].filter(Boolean).join(' ');
+
+    const cartKey = `${product.id}-${formattedNotes}`;
+
+    setCart(prev => {
+      const existing = prev.find(item => (item.cartKey || `${item.productId}-${item.notes}`) === cartKey);
+      if (existing) {
+        return prev.map(item => item === existing ? { ...item, qty: item.qty + 1 } : item);
+      }
+      return [...prev, {
+        cartKey,
+        productId: product.id,
+        name: product.name,
+        price: finalUnitPrice,
+        imageUrl: product.imageUrl,
+        qty: 1,
+        notes: formattedNotes,
+        selectedAddons: custom.addons
+      }];
+    });
+
+    setCustomizingProduct(null);
+  };
+
+  const updateQty = (productId: number, delta: number, e?: React.MouseEvent, cartKey?: string) => {
     if (e) e.stopPropagation();
     setCart(prev => prev.map(item => {
-      if (item.productId === productId) {
+      const isMatch = cartKey ? item.cartKey === cartKey : item.productId === productId;
+      if (isMatch) {
         const newQty = item.qty + delta;
         return newQty > 0 ? { ...item, qty: newQty } : null;
       }
@@ -236,17 +358,27 @@ const DineInView = () => {
     }).filter(Boolean) as CartItem[]);
   };
 
-  const updateNotes = (productId: number, notes: string) => {
-    setCart(prev => prev.map(item => 
-      item.productId === productId ? { ...item, notes } : item
-    ));
+  const updateNotes = (productId: number, notes: string, cartKey?: string) => {
+    setCart(prev => prev.map(item => {
+      const isMatch = cartKey ? item.cartKey === cartKey : item.productId === productId;
+      return isMatch ? { ...item, notes } : item;
+    }));
   };
 
-  // Calculations
-  const cartSubtotal = cart.reduce((sum, item) => sum + (item.price * item.qty), 0);
-  const taxAmount = Math.round(cartSubtotal * 0.11); // PPN 11%
-  const serviceAmount = Math.round(cartSubtotal * 0.05); // Service Charge 5%
-  const cartTotal = cartSubtotal + taxAmount + serviceAmount;
+  // Calculations — FASE 1: Gunakan modul terpusat calculateOrderTotals & konfigurasi pajak/service dari Settings tenant
+  const orderTotals = calculateOrderTotals(
+    cart.map(item => ({ price: item.price, qty: item.qty })),
+    {
+      discount: 0,
+      taxRate: Number(storeBranding.taxRate || 0),
+      serviceChargeRate: Number(storeBranding.serviceCharge || 0),
+      includeTax: Boolean(storeBranding.includeTax)
+    }
+  );
+  const cartSubtotal = orderTotals.subtotal;
+  const taxAmount = orderTotals.tax;
+  const serviceAmount = orderTotals.serviceCharge;
+  const cartTotal = orderTotals.total;
   const totalCartItems = cart.reduce((sum, item) => sum + item.qty, 0);
 
   const formatCurrency = (val: number) => {
@@ -273,10 +405,14 @@ const DineInView = () => {
 
     try {
       const activeTableNo = tableInfo?.tableNo || tableRef || tableId;
+      const effectiveToken = qrTableToken || tableInfo?.qrToken || undefined;
       const orderPayload = {
         customerName: `${customerName} (Meja ${activeTableNo})`,
         customerPhone,
         tableId: tableInfo?.id || (isNaN(Number(tableId)) ? tableId : Number(tableId)),
+        ...(effectiveToken ? { tableToken: effectiveToken } : {}),
+        ...(tableInfo?.tenantId ? { tenantId: tableInfo.tenantId } : {}),
+        ...(urlTenantSlug ? { tenantSlug: urlTenantSlug } : {}),
         items: cart,
         subtotal: cartSubtotal,
         tax: taxAmount,
@@ -337,10 +473,17 @@ const DineInView = () => {
     if (!orderSuccess) return;
     setIsPayingMidtrans(true);
     try {
+      const effectiveToken = qrTableToken || tableInfo?.qrToken || undefined;
       const res = await fetch('/api/payments/public/charge-dinein', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId: orderSuccess.id })
+        body: JSON.stringify({
+          orderId: orderSuccess.id,
+          ...(effectiveToken ? { tableToken: effectiveToken } : {}),
+          ...(orderSuccess.receiptToken ? { receiptToken: orderSuccess.receiptToken } : {}),
+          ...(tableInfo?.tenantId ? { tenantId: tableInfo.tenantId } : {}),
+          ...(urlTenantSlug ? { tenantSlug: urlTenantSlug } : {})
+        })
       });
 
       const data = await res.json();
@@ -364,7 +507,7 @@ const DineInView = () => {
           }
         });
       } else if (data.snapRedirectUrl) {
-        window.open(data.snapRedirectUrl, '_blank');
+        safeOpenExternalUrl(data.snapRedirectUrl);
       } else {
         Swal.fire('QRIS Siap', 'Silakan scan QRIS untuk menyelesaikan pesanan Anda.', 'info');
       }
@@ -390,13 +533,16 @@ const DineInView = () => {
     }).then(async (result) => {
       if (result.isConfirmed) {
         try {
+          const effectiveToken = qrTableToken || tableInfo?.qrToken || undefined;
           await fetch('/api/tables/public/call-waiter', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               tableId: tableInfo?.id || tableId,
               tableNo: tableInfo?.tableNo || tableRef,
-              tenantId: tableInfo?.tenantId
+              tenantId: tableInfo?.tenantId,
+              ...(urlTenantSlug ? { tenantSlug: urlTenantSlug } : {}),
+              ...(effectiveToken ? { tableToken: effectiveToken } : {})
             })
           });
         } catch (callErr) {
@@ -414,6 +560,26 @@ const DineInView = () => {
       }
     });
   };
+
+  // ─── MISSING TABLE ID EMPTY STATE (mis. mengakses /order tanpa scan QR meja) ───
+  if (!loading && !tableId) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F5] text-stone-800 flex flex-col items-center justify-center p-6 font-sans">
+        <div className="w-full max-w-md bg-white rounded-[2rem] p-8 shadow-sm border border-stone-200/80 text-center space-y-4">
+          <div className="mx-auto w-16 h-16 rounded-2xl bg-amber-50 border border-amber-200/70 flex items-center justify-center text-amber-600">
+            <Coffee size={32} />
+          </div>
+          <h2 className="text-xl font-black text-stone-900 tracking-tight">Silakan Pindai QR Code di Meja Anda</h2>
+          <p className="text-sm text-stone-500 leading-relaxed">
+            Halaman pemesanan mandiri memerlukan kode QR unik dari meja kafe agar pesanan Anda langsung terhubung ke meja dan dapur yang tepat.
+          </p>
+          <div className="bg-stone-50 rounded-2xl p-4 text-xs text-stone-600 border border-stone-200/60">
+            Arahkan kamera ponsel Anda ke stiker QR di atas meja, atau hubungi pelayan kami untuk bantuan pemesanan.
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // ─── LOADING STATE ───
   if (loading) {
@@ -945,8 +1111,8 @@ const DineInView = () => {
                   <p className="text-[11px] text-stone-400">Pilih menu favorit Anda dari katalog.</p>
                 </div>
               ) : (
-                cart.map(item => (
-                  <div key={item.productId} className="p-3.5 border border-stone-200/80 rounded-2xl bg-white shadow-xs space-y-2.5">
+                cart.map((item, idx) => (
+                  <div key={item.cartKey || `${item.productId}-${idx}`} className="p-3.5 border border-stone-200/80 rounded-2xl bg-white shadow-xs space-y-2.5">
                     <div className="flex gap-3">
                       <div className="w-14 h-14 rounded-xl bg-stone-100 overflow-hidden flex-shrink-0 border border-stone-200/60">
                         <img 
@@ -966,14 +1132,16 @@ const DineInView = () => {
                         {/* Qty Controller */}
                         <div className="flex justify-end items-center gap-2 mt-1">
                           <button 
-                            onClick={() => updateQty(item.productId, -1)}
+                            type="button"
+                            onClick={(e) => updateQty(item.productId, -1, e, item.cartKey)}
                             className="w-6 h-6 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 flex items-center justify-center active:scale-95"
                           >
                             <Minus size={12} />
                           </button>
                           <span className="text-xs font-black text-stone-800 min-w-[16px] text-center">{item.qty}</span>
                           <button 
-                            onClick={() => updateQty(item.productId, 1)}
+                            type="button"
+                            onClick={(e) => updateQty(item.productId, 1, e, item.cartKey)}
                             className="w-6 h-6 rounded-lg bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center active:scale-95 shadow-xs"
                           >
                             <Plus size={12} />
@@ -988,7 +1156,7 @@ const DineInView = () => {
                       placeholder="Catatan khusus (contoh: pedas manis, es sedikit)..."
                       className="w-full px-2.5 py-1.5 bg-stone-50 border border-stone-200/70 rounded-xl text-[11px] text-stone-700 outline-none focus:border-amber-400 focus:bg-white placeholder-stone-400 transition-colors"
                       value={item.notes}
-                      onChange={e => updateNotes(item.productId, e.target.value)}
+                      onChange={e => updateNotes(item.productId, e.target.value, item.cartKey)}
                     />
                   </div>
                 ))
@@ -1037,14 +1205,18 @@ const DineInView = () => {
                     <span>Subtotal</span>
                     <span className="font-semibold text-stone-800">{formatCurrency(cartSubtotal)}</span>
                   </div>
-                  <div className="flex justify-between text-[11px]">
-                    <span>PPN (11%)</span>
-                    <span className="font-medium text-stone-700">{formatCurrency(taxAmount)}</span>
-                  </div>
-                  <div className="flex justify-between text-[11px]">
-                    <span>Service Charge (5%)</span>
-                    <span className="font-medium text-stone-700">{formatCurrency(serviceAmount)}</span>
-                  </div>
+                  {Number(storeBranding.taxRate) > 0 && (
+                    <div className="flex justify-between text-[11px]">
+                      <span>Pajak ({storeBranding.taxRate}%{storeBranding.includeTax ? ' Inklusif' : ''})</span>
+                      <span className="font-medium text-stone-700">{formatCurrency(taxAmount)}</span>
+                    </div>
+                  )}
+                  {Number(storeBranding.serviceCharge) > 0 && (
+                    <div className="flex justify-between text-[11px]">
+                      <span>Service Charge ({storeBranding.serviceCharge}%)</span>
+                      <span className="font-medium text-stone-700">{formatCurrency(serviceAmount)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between border-t border-dashed border-stone-200 pt-2 font-black text-stone-900 text-sm">
                     <span>Total Pembayaran</span>
                     <span className="text-amber-800 font-black">{formatCurrency(cartTotal)}</span>
@@ -1064,6 +1236,17 @@ const DineInView = () => {
           </div>
         </div>
       )}
+
+      {/* 5. Drink Customization Modal for QR Self-Order */}
+      <DrinkCustomizationModal
+        productName={customizingProduct?.name || ''}
+        productPrice={Number(customizingProduct?.sellPrice ?? customizingProduct?.price ?? 0)}
+        isOpen={Boolean(customizingProduct)}
+        onClose={() => setCustomizingProduct(null)}
+        onConfirm={handleConfirmDrinkCustomization}
+        publicTenantId={tableInfo?.tenantId || tableInfo?.tenant?.id || null}
+        publicTableId={tableInfo?.id || tableId || null}
+      />
     </div>
   );
 };

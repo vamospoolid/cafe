@@ -2,7 +2,7 @@ import React, { useState, useEffect, useContext } from 'react';
 import { History, Search, RotateCcw, Printer, Filter, ShoppingCart, DollarSign, BarChart2, User, XCircle, Download, FileText, Zap, Eye, Calendar } from 'lucide-react';
 import { POSContext } from '../context/POSContext';
 import { jsPDF } from 'jspdf';
-import * as XLSX from 'xlsx';
+import { exportJsonRowsToXlsx } from '../utils/safeWorkbook';
 import ReceiptPrinter from './ReceiptPrinter';
 import OrderDetailModal from './OrderDetailModal';
 import { exportFinancialPDF } from '../utils/pdfGenerator';
@@ -177,18 +177,19 @@ const TransactionHistoryView = () => {
   };
 
   const exportExcel = () => {
-    const worksheet = XLSX.utils.json_to_sheet(filteredOrders.map(trx => ({
-      "No. Transaksi": trx.orderNumber,
-      "Tanggal": formatDate(trx.createdAt),
-      "Pelanggan": trx.customerName,
-      "Kasir": trx.user?.name,
-      "Total Penjualan": trx.total,
-      "Status": trx.status,
-      "Metode Pembayaran": trx.paymentMethod || '-'
-    })));
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Transaksi");
-    XLSX.writeFile(workbook, `Laporan_Transaksi_${Date.now()}.xlsx`);
+    void exportJsonRowsToXlsx(
+      'Transaksi',
+      filteredOrders.map(trx => ({
+        'No. Transaksi': trx.orderNumber,
+        Tanggal: formatDate(trx.createdAt),
+        Pelanggan: trx.customerName,
+        Kasir: trx.user?.name,
+        'Total Penjualan': trx.total,
+        Status: trx.status,
+        'Metode Pembayaran': trx.paymentMethod || '-'
+      })),
+      `Laporan_Transaksi_${Date.now()}.xlsx`
+    );
   };
 
   const handleReset = () => {

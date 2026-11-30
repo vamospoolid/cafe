@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { authenticateToken } from '../../middlewares/authMiddleware';
-import { tenantResolverMiddleware } from '../../middlewares/tenantResolver';
 import { requireBusinessType } from '../../middlewares/requireBusinessType';
 
 import serviceTypesRouter from './serviceTypes';
@@ -15,9 +14,8 @@ import prisma from '../../db';
 
 const router = Router();
 
-// ─── TRIPLE GUARD: Authentication + Tenant Context + Bengkel Vertical Guard ──
+// ─── DOUBLE GUARD: Authentication (sets verified TenantContext) + Bengkel Vertical Guard ──
 router.use(authenticateToken);
-router.use(tenantResolverMiddleware);
 router.use(requireBusinessType('BENGKEL'));
 
 // Status / Health check for Bengkel Vertical

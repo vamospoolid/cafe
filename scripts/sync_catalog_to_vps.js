@@ -1,3 +1,4 @@
+const { getVpsSshConfig } = require('./vpsConfig');
 /**
  * ==============================================================================
  * SYNC CATALOG TO VPS (poscafe_db)
@@ -14,13 +15,7 @@ const fs = require('fs');
 
 const prisma = new PrismaClient();
 
-const VPS_CONFIG = {
-  host: '173.212.243.240',
-  port: 22,
-  username: 'root',
-  password: 'Ahmad_dcc07',
-  readyTimeout: 30000
-};
+const VPS_CONFIG = getVpsSshConfig();
 
 function escapeSql(val) {
   if (val === null || val === undefined) return 'NULL';

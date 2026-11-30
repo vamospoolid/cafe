@@ -1,4 +1,18 @@
-import * as XLSX from 'xlsx';
+import { exportAoaSheetsToXlsx, type WorksheetAoaSpec } from './safeWorkbook';
+
+type SafeSheetRef = { rows: any[][]; minWidth?: number };
+const XLSX = {
+  utils: {
+    book_new: (): WorksheetAoaSpec[] => [],
+    aoa_to_sheet: (rows: any[][]): SafeSheetRef => ({ rows, minWidth: 12 }),
+    book_append_sheet: (wb: WorksheetAoaSpec[], ws: SafeSheetRef, name: string) => {
+      wb.push({ name, rows: ws.rows, minWidth: ws.minWidth });
+    }
+  },
+  writeFile: (wb: WorksheetAoaSpec[], filename: string) => {
+    void exportAoaSheetsToXlsx(wb, filename);
+  }
+};
 
 // Helper formatting currency
 const formatRupiah = (val: number): string => {
@@ -26,16 +40,9 @@ const formatDateIndo = (dateStr: string): string => {
   }
 };
 
-// Helper auto-calculate column widths
-function autoFitColumns(ws: XLSX.WorkSheet, data: any[][], minWidth = 12) {
-  const colWidths: number[] = [];
-  data.forEach(row => {
-    row.forEach((val, colIdx) => {
-      const len = val !== null && val !== undefined ? String(val).length : 0;
-      colWidths[colIdx] = Math.max(colWidths[colIdx] || minWidth, len + 3);
-    });
-  });
-  ws['!cols'] = colWidths.map(w => ({ wch: Math.min(w, 50) }));
+// Helper auto-calculate column widths (ditangani saat generate workbook ExcelJS)
+function autoFitColumns(ws: SafeSheetRef, _data: any[][], minWidth = 12) {
+  ws.minWidth = minWidth;
 }
 
 // ─── 1. EXPORT PROFIT SHARING EXCEL ───────────────────────────────────────────

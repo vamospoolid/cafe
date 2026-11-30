@@ -1,5 +1,6 @@
+const { getVpsSshConfig } = require('../scripts/vpsConfig');
 const { Client } = require('ssh2');
-const config = { host: '173.212.243.240', port: 22, username: 'root', password: 'Ahmad_dcc07' };
+const config = getVpsSshConfig();
 const conn = new Client();
 conn.on('ready', () => {
   conn.exec('echo "=== CAFE ===" && cat /etc/nginx/sites-available/cafe.codenusa.id && echo "=== OPTIK88 ===" && cat /etc/nginx/sites-available/optik88', (err, stream) => {

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 import {
   Bike,
   MapPin,
@@ -241,7 +242,7 @@ export default function LaundryCourierView() {
       `Pantau posisi kurir, lihat foto timbangan pakaian, & bayar via *QRIS Dinamis Otomatis* di link berikut:\n` +
       `${trackUrl}`;
 
-    window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`, '_blank');
+    safeOpenExternalUrl(`https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`);
   };
 
   const deliveryOrders = orders.filter(

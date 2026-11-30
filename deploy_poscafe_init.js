@@ -1,3 +1,4 @@
+const { getVpsSshConfig } = require('./scripts/vpsConfig');
 const { Client } = require('ssh2');
 
 // SAFETY GUARD: ABORT EXECUTION
@@ -6,12 +7,7 @@ console.error('Muki Ramen (app.mukiramen.id) sudah menjadi STANDALONE dengan muk
 console.error('Gunakan deploy.js untuk mengelola CodePOS SaaS (codenusa.id).');
 process.exit(1);
 
-const config = {
-    host: '173.212.243.240',
-    port: 22,
-    username: 'root',
-    password: 'Ahmad_dcc07'
-};
+const config = getVpsSshConfig();
 
 async function createAndCheckFolder() {
     const conn = new Client();

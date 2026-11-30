@@ -3,8 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { X, Lock, Unlock, Printer, FileText, EyeOff, Calculator, Banknote, ShieldAlert, CheckCircle2, RotateCcw, AlertTriangle, ArrowRight } from 'lucide-react';
 import { POSContext } from '../context/POSContext';
 import { toast, confirmAlert } from '../utils/alert';
-import { offlineDB } from '../utils/offlineDb';
+import { offlineDb } from '../db/offlineDb';
 import { exportShiftSettlementPDF } from '../utils/pdfGenerator';
+import { escapeHtml } from '../utils/htmlSanitizer';
 
 interface OpenShiftModalProps {
   isOpen: boolean;
@@ -248,14 +249,14 @@ TTD Kasir:        TTD Supervisor:
       win.document.write(`
         <html>
           <head>
-            <title>Struk Tutup Shift - #${summary.activeShift.id}</title>
+            <title>Struk Tutup Shift - #${escapeHtml(summary.activeShift.id)}</title>
             <style>
               body { font-family: 'Courier New', monospace; font-size: 12px; margin: 0; padding: 10px; line-height: 1.3; }
               pre { margin: 0; font-family: inherit; font-size: 11px; }
             </style>
           </head>
           <body>
-            <pre>${receiptContent}</pre>
+            <pre>${escapeHtml(receiptContent)}</pre>
             <script>
               window.onload = function() { window.print(); setTimeout(function() { window.close(); }, 800); }
             </script>
@@ -311,9 +312,9 @@ TTD Kasir:        TTD Supervisor:
 
     if (mode === 'close') {
       try {
-        const queue = await offlineDB.getOfflineQueue();
-        if (queue.length > 0) {
-          toast(`Tidak dapat menutup shift. Masih ada ${queue.length} transaksi offline yang belum disinkronisasikan ke server. Harap hubungkan internet dan tunggu sinkronisasi selesai!`, 'error');
+        const pendingCount = await offlineDb.getAllPendingOrdersCount(posContext?.user?.tenantId);
+        if (pendingCount > 0) {
+          toast(`Tidak dapat menutup shift. Masih ada ${pendingCount} transaksi offline yang belum disinkronisasikan ke server. Harap hubungkan internet dan tunggu sinkronisasi selesai!`, 'error');
           setLoading(false);
           return;
         }

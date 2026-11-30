@@ -33,15 +33,11 @@ const { execSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { Client } = require('ssh2');
+const { getVpsSshConfig } = require('./vpsConfig');
 
 // ─── KONFIGURASI VPS & DEPLOYMENT ─────────────────────────────────────────────
-const VPS_CONFIG = {
-  host: '173.212.243.240',
-  port: 22,
-  username: 'root',
-  password: 'Ahmad_dcc07',
-  readyTimeout: 30000
-};
+// Kredensial dimuat dari .env.deploy.local / SSH Key (tanpa password hardcoded)
+const VPS_CONFIG = getVpsSshConfig({ readyTimeout: 30000 });
 
 const REMOTE_DIR = '/var/www/codenusa';
 const PM2_NAME = 'codenusa-backend';
@@ -102,7 +98,18 @@ async function runLocalPreflightChecks() {
   try {
     const status = execSync('git status --porcelain', { cwd: ROOT_DIR, encoding: 'utf8' });
     const stagedLines = status.split('\n').filter(Boolean);
-    const forbiddenPatterns = [/\.env$/, /\.env\.production$/, /\.key$/, /\.pem$/, /\.gz\.enc$/];
+    const forbiddenPatterns = [
+      /\.env$/,
+      /\.env\.local$/,
+      /\.env\.production$/,
+      /\.env\.deploy$/,
+      /\.env\.deploy\.local$/,
+      /\.key$/,
+      /\.pem$/,
+      /\.ppk$/,
+      /_ed25519$/,
+      /\.gz\.enc$/
+    ];
 
     for (const line of stagedLines) {
       const filePath = line.substring(3).trim();
@@ -227,30 +234,26 @@ async function runRemoteVpsDeploy() {
           git clean -fd -e uploads/ -e backups/ -e backend/.env
         fi
 
-        # 2. SETUP BACKEND
+        # 2. SETUP BACKEND (JANGAN PERNAH menimpa .env produksi atau menyalin dari /var/www/poscafe!)
         echo "🛠️ [2/7] Mempersiapkan Backend di ${REMOTE_DIR}/backend..."
         cd "${REMOTE_DIR}/backend"
 
-        # Setup .env Codenusa dengan kredensial database VPS yang valid
-        if [ -f "/var/www/poscafe/backend/.env" ]; then
-          echo "   -> Menggunakan konfigurasi database VPS dari /var/www/poscafe/backend/.env..."
-          cp /var/www/poscafe/backend/.env .env
-          sed -i 's/PORT=.*/PORT=5001/g' .env 2>/dev/null || true
-          sed -i 's/COOKIE_DOMAIN=.*/COOKIE_DOMAIN=.codenusa.id/g' .env 2>/dev/null || true
-          sed -i 's/APP_DOMAIN=.*/APP_DOMAIN=codenusa.id/g' .env 2>/dev/null || true
-        elif [ ! -f ".env" ] || grep -q "your_secure_db_password" .env; then
-          if [ -f "${REMOTE_DIR}/deployment/env/.env.production.example" ]; then
-            echo "   -> Menyiapkan .env dari template..."
-            cp "${REMOTE_DIR}/deployment/env/.env.production.example" .env
-            sed -i 's/your_secure_db_password/poscafe_secure_pass_2026/g' .env 2>/dev/null || true
-          fi
+        if [ ! -f ".env" ]; then
+          echo "❌ ERROR: ${REMOTE_DIR}/backend/.env tidak ditemukan! Siapkan .env produksi secara manual sebelum deploy."
+          exit 1
         fi
 
-        # Pastikan PORT tetap 5001 (isolasi mutlak dari Vamos di port 5000)
-        sed -i 's/PORT=.*/PORT=5001/g' .env 2>/dev/null || true
-        # Pastikan JWT_SECRET kuat (>= 32 karakter) untuk production boot guard
-        sed -i '/JWT_SECRET=/d' .env 2>/dev/null || true
-        echo 'JWT_SECRET="c0d3nu5a_s44s_jwt_m4st3r_s3cr3t_pr0duct10n_k3y_998877665544332211"' >> .env
+        # Validasi keselamatan: pastikan .env tidak mengarah ke mukiramen_db dan PORT tetap 5001
+        if grep -q "mukiramen_db" .env; then
+          echo "❌ SAFETY ABORT: .env mengarah ke mukiramen_db! Deployment dibatalkan."
+          exit 1
+        fi
+
+        echo "   -> Membackup database produksi (pg_dump) sebelum migrasi..."
+        mkdir -p "${REMOTE_DIR}/backend/backups"
+        DB_NAME_LIVE=$(node -e "const u=require('fs').readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)$/m)[1].trim().replace(/^['\"]|['\"]$/g,''); console.log(u.match(/\\/([^/?]+)(?:\\?|$)/)[1]);")
+        sudo -u postgres pg_dump "$DB_NAME_LIVE" | gzip > "${REMOTE_DIR}/backend/backups/pre_deploy_$(date +%Y%m%d_%H%M%S).sql.gz"
+        echo "   ✔ Backup pre-deploy tersimpan di ${REMOTE_DIR}/backend/backups/"
 
         echo "   -> Menginstal dependencies backend..."
         npm install --silent
@@ -258,39 +261,18 @@ async function runRemoteVpsDeploy() {
         echo "   -> Men-generate Prisma Client..."
         npx prisma generate
 
-        echo "   -> Menyelaraskan skema database (Safe DB Push)..."
-        npx prisma db push --skip-generate --accept-data-loss
+        echo "   -> Menyelaraskan skema database (prisma db push --skip-generate)..."
+        npx prisma db push --skip-generate
 
-        echo "   -> Menjalankan migrasi & backfill tenantId user..."
-        node -e "
-          const { PrismaClient } = require('@prisma/client');
-          const p = new PrismaClient();
-          async function b() {
-            try {
-              const def = await p.tenant.findFirst({ where: { slug: 'default' } }) || await p.tenant.findFirst();
-              const defId = def ? def.id : null;
-              const mems = await p.tenantMembership.findMany();
-              for (const m of mems) {
-                await p.user.updateMany({ where: { id: m.userId, tenantId: null }, data: { tenantId: m.tenantId } });
-              }
-              if (defId) {
-                await p.user.updateMany({ where: { tenantId: null }, data: { tenantId: defId } });
-              }
-              console.log('   ✔ Backfill tenantId user berhasil diselaraskan.');
-            } catch (err) {
-              console.log('   ⚠ Backfill notice:', err.message);
-            } finally {
-              process.exit(0);
-            }
-          }
-          b();
-        "
-
-        echo "   -> Menjalankan seed foundation & vertikal..."
-        npx ts-node prisma/seed_foundation.ts || true
-        npx ts-node prisma/seed_features.ts || true
-        npx ts-node prisma/fix_retail_tenant.ts || true
-        npx tsx prisma/seed_all_demo.ts || true
+        echo "   -> Menjalankan migrasi RLS (Tahap 2) & sinkronisasi seed RBAC/fitur (Tahap 3)..."
+        if [ -f "prisma/rls_policies.sql" ]; then
+          sudo -u postgres psql -d "$DB_NAME_LIVE" -v ON_ERROR_STOP=1 -f prisma/rls_policies.sql
+        fi
+        npx ts-node prisma/seed_foundation.ts
+        npx ts-node prisma/seed_features.ts
+        if [ -f "scripts/migrate_barcode_settings.js" ]; then
+          node scripts/migrate_barcode_settings.js || true
+        fi
 
         echo "   -> Mengompilasi TypeScript backend..."
         npm run build
@@ -352,13 +334,18 @@ async function runRemoteVpsDeploy() {
 
         echo ""
         echo "🩺 [VERIFIKASI HEALTH CHECK]"
-        sleep 3
-        HEALTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5001/api/health/ping || echo "ERR")
+        HEALTH_CODE="ERR"
+        for i in 1 2 3 4 5; do
+          sleep 2
+          HEALTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:5001/api/health/ping || echo "ERR")
+          if [ "$HEALTH_CODE" = "200" ]; then break; fi
+        done
         if [ "$HEALTH_CODE" = "200" ]; then
           echo "   ✔ Health check PASSED: Backend merespons OK (HTTP 200)!"
         else
           echo "   ⚠ Health check returned: $HEALTH_CODE. Memeriksa status log PM2..."
-          pm2 logs "${PM2_NAME}" --lines 10 --nostream
+          pm2 logs "${PM2_NAME}" --lines 20 --nostream
+          exit 1
         fi
 
         echo ""

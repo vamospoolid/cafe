@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 import { 
   MessageSquare, 
   Send, 
@@ -164,7 +165,7 @@ export const RentalSendReminderModal: React.FC<RentalSendReminderModalProps> = (
     }
     const msg = getPreviewMessage();
     const url = `https://wa.me/${formattedPhone}?text=${encodeURIComponent(msg)}`;
-    window.open(url, '_blank');
+    safeOpenExternalUrl(url);
   };
 
   return (

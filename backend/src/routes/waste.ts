@@ -1,6 +1,6 @@
 import prisma from '../db';
 import { Router, Request, Response } from 'express';
-import { authenticateToken } from '../middlewares/authMiddleware';
+import { authenticateToken, requirePermission } from '../middlewares/authMiddleware';
 import { io, emitToTenant } from '../index';
 import { syncMenuSoldOutStatus } from './ingredients';
 import { TenantContext } from '../utils/tenantContext';
@@ -22,7 +22,7 @@ router.use((req: Request, res: Response, next) => {
 });
 
 // ─── POST /api/waste : Catat Waste Bahan Baku / Menu Jadi ─────────────────────
-router.post('/', authenticateToken, async (req: Request, res: Response) => {
+router.post('/', authenticateToken, requirePermission(['inventory.adjust', 'kds.manage', 'pos.create']), async (req: Request, res: Response) => {
   try {
     const {
       type = 'INGREDIENT', // 'INGREDIENT' | 'PRODUCT'
@@ -62,11 +62,11 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
         }
 
         const ing = await tx.ingredient.findFirst({
-          where: { id: Number(ingredientId) }
+          where: { id: Number(ingredientId), tenantId, deletedAt: null }
         });
 
         if (!ing) {
-          throw new Error('Bahan baku tidak ditemukan di sistem');
+          throw new Error('Bahan baku tidak ditemukan atau bukan milik tenant ini');
         }
 
         itemName = ing.name;
@@ -127,7 +127,7 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
         }
 
         const product = await tx.product.findFirst({
-          where: { id: Number(productId) },
+          where: { id: Number(productId), tenantId, deletedAt: null },
           include: {
             recipes: {
               include: { ingredient: true }
@@ -136,7 +136,7 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
         });
 
         if (!product) {
-          throw new Error('Menu / Produk tidak ditemukan di sistem');
+          throw new Error('Menu / Produk tidak ditemukan atau bukan milik tenant ini');
         }
 
         itemName = product.name;
@@ -254,7 +254,7 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
 });
 
 // ─── GET /api/waste/analytics : Metrik KPI & Rasio Kerugian HPP ───────────────
-router.get('/analytics', authenticateToken, async (req: Request, res: Response) => {
+router.get('/analytics', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const { startDate, endDate } = req.query;
     const authUser = (req as any).user || {};
@@ -402,7 +402,7 @@ router.get('/analytics', authenticateToken, async (req: Request, res: Response) 
 });
 
 // ─── GET /api/waste/logs : Riwayat Log Waste Terperinci ───────────────────────
-router.get('/logs', authenticateToken, async (req: Request, res: Response) => {
+router.get('/logs', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const { startDate, endDate, type, reason, search } = req.query;
     const authUser = (req as any).user || {};
@@ -479,19 +479,61 @@ router.delete('/:id', authenticateToken, async (req: Request, res: Response) => 
       return res.status(404).json({ error: 'Log waste tidak ditemukan atau bukan milik outlet Anda' });
     }
 
-    // Rollback stok yang sebelumnya dipotong
-    await prisma.$transaction(async (tx) => {
+    // Rollback stok secara atomik (anti-TOCTOU double-rollback) + catat IngredientLog & AuditLog
+    const rollbackRef = `ROLLBACK-WASTE-${wasteId}-${Date.now().toString().slice(-5)}`;
+    const userId = authUser.id || null;
+    const userName = authUser.name || authUser.username || 'Supervisor';
+    const outletId = authUser.outletId || TenantContext.getOutletId() || null;
+
+    const deletedCount = await prisma.$transaction(async (tx) => {
+      // Klaim penghapusan secara atomik terlebih dahulu sebelum mengembalikan stok
+      const del = await tx.wasteLog.deleteMany({
+        where: { id: wasteId, tenantId }
+      });
+      if (del.count === 0) {
+        return 0;
+      }
+
       if (wasteLog.type === 'INGREDIENT' && wasteLog.ingredientId) {
         await tx.ingredient.update({
           where: { id: wasteLog.ingredientId },
           data: { stock: { increment: wasteLog.qty } }
         });
+        await tx.ingredientLog.create({
+          data: {
+            tenantId,
+            outletId,
+            ingredientId: wasteLog.ingredientId,
+            change: wasteLog.qty,
+            cost: -Math.abs(wasteLog.totalCost || 0),
+            type: 'Rollback Waste',
+            reason: `Pembatalan Waste #${wasteId}`,
+            description: `[Rollback Waste #${wasteId}] Pengembalian stok ${wasteLog.itemName} (+${wasteLog.qty} ${wasteLog.unit}) oleh ${userName}`,
+            referenceId: rollbackRef,
+            userId
+          }
+        });
       } else if (wasteLog.type === 'PRODUCT' && wasteLog.productId) {
         if (wasteLog.product?.recipes && wasteLog.product.recipes.length > 0) {
           for (const r of wasteLog.product.recipes) {
+            const restoreQty = r.qtyPerServing * wasteLog.qty;
             await tx.ingredient.update({
               where: { id: r.ingredientId },
-              data: { stock: { increment: r.qtyPerServing * wasteLog.qty } }
+              data: { stock: { increment: restoreQty } }
+            });
+            await tx.ingredientLog.create({
+              data: {
+                tenantId,
+                outletId,
+                ingredientId: r.ingredientId,
+                change: restoreQty,
+                cost: 0,
+                type: 'Rollback Waste',
+                reason: `Pembatalan Waste Menu #${wasteId}`,
+                description: `[Rollback Waste Menu #${wasteId}] Pengembalian bahan resep ${wasteLog.itemName} (+${restoreQty}) oleh ${userName}`,
+                referenceId: rollbackRef,
+                userId
+              }
             });
           }
         } else {
@@ -502,10 +544,32 @@ router.delete('/:id', authenticateToken, async (req: Request, res: Response) => 
         }
       }
 
-      await tx.wasteLog.delete({
-        where: { id: wasteId }
-      });
+      return del.count;
     });
+
+    if (deletedCount === 0) {
+      return res.status(404).json({ error: 'Log waste sudah dibatalkan sebelumnya atau tidak ditemukan.' });
+    }
+
+    try {
+      await prisma.auditLog.create({
+        data: {
+          tenantId,
+          outletId,
+          userId,
+          userName,
+          userRole: authUser.role || 'manager',
+          action: 'STOCK_WASTE_ROLLBACK',
+          resource: 'INVENTORY',
+          resourceId: `waste_${wasteId}`,
+          severity: 'WARNING',
+          description: `Pembatalan & Rollback Waste #${wasteId}: ${wasteLog.itemName} (${wasteLog.qty} ${wasteLog.unit}) - Rp ${(wasteLog.totalCost || 0).toLocaleString('id-ID')}`,
+          oldValue: JSON.stringify(wasteLog)
+        }
+      });
+    } catch (auditErr) {
+      console.error('Gagal mencatat audit log rollback waste:', auditErr);
+    }
 
     // Auto-sync real-time status menu
     await syncMenuSoldOutStatus(prisma, tenantId || undefined);

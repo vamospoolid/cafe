@@ -1,19 +1,21 @@
 import { Router, Request, Response } from 'express';
-import { authenticateToken, requireRole } from '../middlewares/authMiddleware';
+import { authenticateToken, requireRole, requirePermission } from '../middlewares/authMiddleware';
+import { requireFeature } from '../middlewares/featureMiddleware';
 import { emitToTenant } from '../index';
 import { TenantContext } from '../utils/tenantContext';
 import { STARTER_PACKS_BY_VERTICAL } from '../utils/starterPacksData';
+import { escapeCsvCell, parseCsvToObjects, MAX_CSV_IMPORT_ROWS } from '../utils/csvSafe';
 import prisma from '../db';
 
 // Helper: apakah role punya akses bahan baku (read)
-const INGREDIENT_READER_ROLES = ['Admin', 'Dapur', 'Kasir', 'Owner', 'OWNER', 'ADMIN', 'KITCHEN'];
-// Helper: hanya Admin ke atas yang boleh CRUD master bahan baku
-const INGREDIENT_ADMIN_ROLES = ['Admin', 'Owner', 'OWNER', 'ADMIN'];
+const INGREDIENT_READER_ROLES = ['Admin', 'Dapur', 'Kasir', 'Owner', 'OWNER', 'ADMIN', 'KITCHEN', 'BARISTA', 'MANAGER', 'MANAJER', 'CASHIER', 'WAITER'];
+// Helper: hanya Admin / Manager / Owner ke atas yang boleh CRUD master bahan baku
+const INGREDIENT_ADMIN_ROLES = ['Admin', 'Owner', 'OWNER', 'ADMIN', 'MANAGER', 'MANAJER'];
 
-/** Sembunyikan buyPrice dari response jika role Dapur */
+/** Sembunyikan buyPrice dari response jika role Dapur / Barista */
 function filterIngredientForRole(ing: any, role: string): any {
   const roleUpper = (role || '').toUpperCase();
-  if (roleUpper === 'DAPUR' || roleUpper === 'KITCHEN') {
+  if (roleUpper === 'DAPUR' || roleUpper === 'KITCHEN' || roleUpper === 'BARISTA') {
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { buyPrice, ...rest } = ing;
     return rest;
@@ -29,8 +31,9 @@ function getTenantId(req: Request): string | undefined {
   return user?.tenantId || TenantContext.getTenantId() || (req.headers['x-tenant-id'] as string);
 }
 
-// Router-level fail-closed guard: semua operasi bahan baku wajib terautentikasi & memiliki tenantId
+// Router-level fail-closed guard: semua operasi bahan baku wajib terautentikasi, memiliki tenantId & fitur inventory.advanced
 router.use(authenticateToken);
+router.use(requireFeature('inventory.advanced'));
 router.use((req: Request, res: Response, next) => {
   const tenantId = getTenantId(req);
   const user = (req as any).user;
@@ -144,7 +147,7 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
 });
 
 // GET production forecast & menu capacity (Analisis Menu Hampir Habis & Sold Out)
-router.get('/production-forecast', authenticateToken, async (req: Request, res: Response) => {
+router.get('/production-forecast', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const where: any = { status: 'Aktif', deletedAt: null };
@@ -252,12 +255,18 @@ router.get('/production-forecast', authenticateToken, async (req: Request, res: 
 });
 
 // POST stock opname audit (Analisis Selisih Stok Sistem vs Fisik & Auto-Adjust)
-router.post('/stock-opname', authenticateToken, async (req: Request, res: Response) => {
+router.post('/stock-opname', authenticateToken, requirePermission(['inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { items, auditorName } = req.body;
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'Data item stock opname tidak boleh kosong' });
+    }
+    for (const item of items) {
+      const phys = Number(item?.physicalStock);
+      if (!Number.isFinite(phys) || phys < 0) {
+        return res.status(400).json({ error: 'Stok fisik (physicalStock) harus berupa angka >= 0.', code: 'INVALID_PHYSICAL_STOCK' });
+      }
     }
 
     const opnameRef = `OPNAME-${Date.now().toString().slice(-6)}`;
@@ -343,7 +352,7 @@ router.post('/stock-opname', authenticateToken, async (req: Request, res: Respon
 });
 
 // GET stock opname audit history
-router.get('/stock-opname/history', authenticateToken, async (req: Request, res: Response) => {
+router.get('/stock-opname/history', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const logs = await prisma.ingredientLog.findMany({
@@ -383,8 +392,152 @@ router.get('/low-stock', authenticateToken, async (req: Request, res: Response) 
   }
 });
 
-// POST create ingredient — Admin only
-router.post('/', authenticateToken, requireRole('Admin', 'Owner', 'OWNER', 'ADMIN'), async (req: Request, res: Response) => {
+// GET /api/ingredients/export-csv — Ekspor daftar bahan baku tenant dalam format CSV
+router.get('/export-csv', authenticateToken, requireRole(...INGREDIENT_ADMIN_ROLES), async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    }
+
+    const ingredients = await prisma.ingredient.findMany({
+      where: { tenantId, deletedAt: null },
+      orderBy: { name: 'asc' }
+    });
+
+    const headers = ['name', 'category', 'unit', 'stock', 'minStock', 'buyPrice', 'purchaseUnit', 'conversionRatio'];
+    const lines = [headers.join(',')];
+    for (const ing of ingredients) {
+      lines.push([
+        escapeCsvCell(ing.name),
+        escapeCsvCell(ing.category),
+        escapeCsvCell(ing.unit),
+        escapeCsvCell(ing.stock),
+        escapeCsvCell(ing.minStock),
+        escapeCsvCell(ing.buyPrice),
+        escapeCsvCell(ing.purchaseUnit || ''),
+        escapeCsvCell(ing.conversionRatio || 1)
+      ].join(','));
+    }
+
+    const csvContent = lines.join('\n');
+    if (req.query.format === 'json') {
+      return res.json({ success: true, count: ingredients.length, csv: csvContent, rows: ingredients });
+    }
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="ingredients_${tenantId}.csv"`);
+    return res.send(csvContent);
+  } catch (error: any) {
+    console.error('[Ingredients Export CSV Error]', error);
+    return res.status(500).json({ error: error.message || 'Gagal mengekspor CSV bahan baku' });
+  }
+});
+
+// POST /api/ingredients/import-csv — Impor mandiri bahan baku dari CSV / Array objek secara Idempoten
+router.post('/import-csv', authenticateToken, requireRole(...INGREDIENT_ADMIN_ROLES), async (req: Request, res: Response) => {
+  try {
+    const tenantId = (req as any).tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    }
+
+    const { csvText, rows: rawRows, updateExisting = true } = req.body;
+    let parsedRows: any[] = [];
+
+    if (Array.isArray(rawRows)) {
+      if (rawRows.length > MAX_CSV_IMPORT_ROWS) {
+        return res.status(400).json({
+          error: `Jumlah baris impor (${rawRows.length}) melebihi batas maksimal ${MAX_CSV_IMPORT_ROWS} baris per impor.`,
+          code: 'CSV_ROW_LIMIT_EXCEEDED'
+        });
+      }
+      parsedRows = rawRows;
+    } else if (typeof csvText === 'string' && csvText.trim()) {
+      parsedRows = parseCsvToObjects(csvText, MAX_CSV_IMPORT_ROWS);
+    } else {
+      return res.status(400).json({ error: 'Mohon sertakan data csvText atau rows untuk diimpor.' });
+    }
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+
+    await prisma.$transaction(async (tx) => {
+      for (const r of parsedRows) {
+        const rawName = r.name || r.nama || r['nama bahan'];
+        if (!rawName || !String(rawName).trim()) {
+          skippedCount++;
+          continue;
+        }
+        const cleanName = String(rawName).trim();
+        const category = String(r.category || r.kategori || 'FOOD').trim().toUpperCase();
+        const unit = String(r.unit || r.satuan || 'gram').trim();
+        const stock = Math.max(0, Number(r.stock ?? r.stok ?? 0) || 0);
+        const minStock = Math.max(0, Number(r.minstock ?? r.minStock ?? r['stok minimum'] ?? 0) || 0);
+        const buyPrice = Math.max(0, Number(r.buyprice ?? r.buyPrice ?? r['harga beli'] ?? 0) || 0);
+        const purchaseUnit = r.purchaseunit || r.purchaseUnit ? String(r.purchaseunit || r.purchaseUnit).trim() : null;
+        const conversionRatio = Math.max(1, Number(r.conversionratio ?? r.conversionRatio ?? 1) || 1);
+
+        const existing = await tx.ingredient.findFirst({
+          where: { tenantId, name: cleanName, deletedAt: null }
+        });
+
+        if (existing) {
+          if (updateExisting) {
+            await tx.ingredient.update({
+              where: { id: existing.id },
+              data: {
+                category,
+                unit,
+                stock,
+                minStock,
+                buyPrice,
+                purchaseUnit,
+                conversionRatio
+              }
+            });
+            updatedCount++;
+          } else {
+            skippedCount++;
+          }
+        } else {
+          await tx.ingredient.create({
+            data: {
+              tenantId,
+              name: cleanName,
+              category,
+              unit,
+              stock,
+              minStock,
+              buyPrice,
+              purchaseUnit,
+              conversionRatio
+            }
+          });
+          createdCount++;
+        }
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Impor bahan baku selesai: ${createdCount} ditambahkan, ${updatedCount} diperbarui, ${skippedCount} dilewati.`,
+      createdCount,
+      updatedCount,
+      skippedCount
+    });
+  } catch (error: any) {
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+    }
+    console.error('[Ingredients Import CSV Error]', error);
+    return res.status(500).json({ error: error.message || 'Gagal mengimpor CSV bahan baku' });
+  }
+});
+
+// POST create ingredient — Admin/Manager only
+router.post('/', authenticateToken, requireRole(...INGREDIENT_ADMIN_ROLES), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { name, category, subCategory, unit, stock, minStock, buyPrice, supplierId, purchaseUnit, conversionRatio, warehouseMinStock } = req.body;
@@ -424,8 +577,8 @@ router.post('/', authenticateToken, requireRole('Admin', 'Owner', 'OWNER', 'ADMI
   }
 });
 
-// PUT update ingredient — Admin only (Dapur tidak bisa edit harga beli / nama / unit)
-router.put('/:id', authenticateToken, requireRole('Admin', 'Owner', 'OWNER', 'ADMIN'), async (req: Request, res: Response) => {
+// PUT update ingredient — Admin/Manager only (Dapur/Barista tidak bisa edit harga beli / nama / unit)
+router.put('/:id', authenticateToken, requireRole(...INGREDIENT_ADMIN_ROLES), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { id } = req.params;
@@ -475,7 +628,7 @@ router.put('/:id', authenticateToken, requireRole('Admin', 'Owner', 'OWNER', 'AD
 });
 
 // POST Catat Stock Loss / Waste (Dual-Mode: Bahan Baku Mentah & Menu / Porsi Jadi)
-router.post('/loss', authenticateToken, async (req: Request, res: Response) => {
+router.post('/loss', authenticateToken, requirePermission(['inventory.adjust', 'kds.manage']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { targetType = 'INGREDIENT', ingredientId, productId, qtyLoss, reason, notes } = req.body;
@@ -619,12 +772,21 @@ router.delete('/loss/:id', authenticateToken, requireRole('Admin', 'Owner', 'OWN
       return res.status(404).json({ error: 'Data log stock loss tidak ditemukan atau Anda tidak memiliki akses' });
     }
 
+    const ALLOWED_LOSS_TYPES = new Set(['Rusak', 'Basi', 'Tumpah', 'Waste', 'Expired', 'Loss', 'Hilang']);
+    if (!ALLOWED_LOSS_TYPES.has(String(targetLog.type || '').trim())) {
+      return res.status(400).json({
+        error: `Log bertipe '${targetLog.type}' bukan catatan stock loss/waste sehingga tidak dapat dihapus lewat endpoint ini.`,
+        code: 'INVALID_LOSS_LOG_TYPE'
+      });
+    }
+
     await prisma.$transaction(async (tx) => {
       // Jika merupakan bagian dari batch menu waste yang memiliki referenceId
       if (targetLog.referenceId && targetLog.referenceId.startsWith('LOSS-')) {
         const relatedLogs = await tx.ingredientLog.findMany({
           where: {
             referenceId: targetLog.referenceId,
+            type: { in: Array.from(ALLOWED_LOSS_TYPES) },
             OR: [
               { tenantId },
               { ingredient: { tenantId } }
@@ -633,23 +795,23 @@ router.delete('/loss/:id', authenticateToken, requireRole('Admin', 'Owner', 'OWN
         });
 
         for (const log of relatedLogs) {
-          if (log.change < 0) {
+          const del = await tx.ingredientLog.deleteMany({ where: { id: log.id } });
+          if (del.count > 0 && log.change < 0) {
             await tx.ingredient.update({
               where: { id: log.ingredientId },
               data: { stock: { increment: Math.abs(log.change) } }
             });
           }
-          await tx.ingredientLog.delete({ where: { id: log.id } });
         }
       } else {
-        // Log tunggal
-        if (targetLog.change < 0) {
+        // Log tunggal (atomic delete-first guard anti double-restore)
+        const del = await tx.ingredientLog.deleteMany({ where: { id: targetLog.id } });
+        if (del.count > 0 && targetLog.change < 0) {
           await tx.ingredient.update({
             where: { id: targetLog.ingredientId },
             data: { stock: { increment: Math.abs(targetLog.change) } }
           });
         }
-        await tx.ingredientLog.delete({ where: { id: targetLog.id } });
       }
     });
 
@@ -662,7 +824,7 @@ router.delete('/loss/:id', authenticateToken, requireRole('Admin', 'Owner', 'OWN
 });
 
 // GET Analisis Stock Loss & Efisiensi Yield
-router.get('/loss-analytics', authenticateToken, async (req: Request, res: Response) => {
+router.get('/loss-analytics', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { startDate, endDate } = req.query;
@@ -819,7 +981,7 @@ router.get('/loss-analytics', authenticateToken, async (req: Request, res: Respo
 });
 
 // GET Analisis Aktivitas & Akuntabilitas Staf Dapur (Per-User Audit & Loss Analytics)
-router.get('/staff-activity-analytics', authenticateToken, async (req: Request, res: Response) => {
+router.get('/staff-activity-analytics', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { startDate, endDate, userId } = req.query;
@@ -1045,7 +1207,7 @@ router.get('/staff-activity-analytics', authenticateToken, async (req: Request, 
 });
 
 // GET Analisis Belanja Cerdas & Restock
-router.get('/shopping-analytics', authenticateToken, async (req: Request, res: Response) => {
+router.get('/shopping-analytics', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const horizonDays = Math.max(1, Number(req.query.days) || 14);
@@ -1148,7 +1310,7 @@ router.get('/shopping-analytics', authenticateToken, async (req: Request, res: R
 });
 
 // GET Analisis Tingkat Keberhasilan Porsi & Audit Efisiensi (Yield & Variance Analysis)
-router.get('/yield-analytics', authenticateToken, async (req: Request, res: Response) => {
+router.get('/yield-analytics', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { days, startDate, endDate, category, scope } = req.query;
@@ -1447,7 +1609,7 @@ router.get('/yield-analytics', authenticateToken, async (req: Request, res: Resp
 });
 
 // GET Riwayat Mutasi & Distribusi Stok
-router.get('/stock-movements', authenticateToken, async (req: Request, res: Response) => {
+router.get('/stock-movements', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { ingredientId, type, date, startDate, endDate, limit = 200 } = req.query;
@@ -1492,7 +1654,7 @@ router.get('/stock-movements', authenticateToken, async (req: Request, res: Resp
 });
 
 // GET /api/ingredients/analytics/daily-usage
-router.get('/analytics/daily-usage', authenticateToken, async (req: Request, res: Response) => {
+router.get('/analytics/daily-usage', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { startDate, endDate, category, type } = req.query;
@@ -1757,7 +1919,7 @@ router.post('/:id/adjust', authenticateToken, requireRole('Admin', 'Owner', 'OWN
 });
 
 // GET ingredient stock logs
-router.get('/:id/logs', authenticateToken, async (req: Request, res: Response) => {
+router.get('/:id/logs', authenticateToken, requirePermission(['reports.view', 'analytics.view', 'inventory.adjust']), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { id } = req.params;

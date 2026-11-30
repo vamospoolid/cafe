@@ -1,9 +1,38 @@
 import prisma from '../db';
 import { Router, Request, Response } from 'express';
-import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { authenticateToken, AuthRequest, requirePermission, requireRole } from '../middlewares/authMiddleware';
+import { requireFeature } from '../middlewares/featureMiddleware';
 import { io, emitToTenant } from '../index';
 import { TenantContext } from '../utils/tenantContext';
 import { cacheService } from '../services/CacheService';
+import { normalizeTableStatus, migrateLegacyTableStatuses, isReservationWithinActiveWindow, resolveTableStatus } from '../utils/tableStatus';
+import { getTodayDateStr, getLocalMinutesSinceMidnight } from '../utils/dateHelper';
+import { signTableQrToken, verifyTableQrToken } from '../utils/publicTokens';
+
+const PUBLIC_TABLE_TENANT_SELECT = {
+  id: true,
+  name: true,
+  slug: true,
+  status: true,
+  businessType: true,
+  logoUrl: true,
+  settings: {
+    select: {
+      storeName: true,
+      address: true,
+      phone: true,
+      logoUrl: true,
+      primaryColor: true,
+      accentColor: true,
+      taxRate: true,
+      serviceCharge: true,
+      includeTax: true,
+      enableDrinkCustomization: true,
+      currency: true,
+      qrisUrl: true
+    }
+  }
+} as const;
 
 const router = Router();
 
@@ -11,11 +40,21 @@ const router = Router();
 router.get('/public/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    let tenantId: string | undefined = (req.query.tenantId as string) || (req.headers['x-tenant-id'] as string) || undefined;
-    const tenantSlug = req.query.tenant as string;
+    const rawQrToken = (req.query.t as string) || (req.query.tableToken as string) || '';
+    const verifiedToken = rawQrToken ? verifyTableQrToken(rawQrToken) : null;
+    if (rawQrToken && !verifiedToken) {
+      return res.status(401).json({ error: 'Token QR meja tidak valid.', code: 'INVALID_TABLE_TOKEN' });
+    }
+
+    let tenantId: string | undefined =
+      verifiedToken?.tenantId ||
+      (req.query.tenantId as string) ||
+      (req.headers['x-tenant-id'] as string) ||
+      undefined;
+    const tenantSlug = (req.query.tenant as string) || (req.query.tenantSlug as string);
 
     if (!tenantId && tenantSlug) {
-      const tenant = await prisma.tenant.findUnique({ where: { slug: tenantSlug } });
+      const tenant = await prisma.tenant.findUnique({ where: { slug: tenantSlug.trim().toLowerCase() } });
       if (tenant) tenantId = tenant.id;
     }
 
@@ -26,63 +65,61 @@ router.get('/public/:id', async (req: Request, res: Response) => {
     }
 
     if (!tenantId) {
-      return res.status(400).json({ error: 'Tenant context wajib disertakan.', code: 'MISSING_TENANT_CONTEXT' });
+      return res.status(400).json({ error: 'Tenant context atau token QR meja wajib disertakan.', code: 'MISSING_TENANT_CONTEXT' });
     }
 
     const numId = Number(id);
-    let table = null;
+    if (verifiedToken && !isNaN(numId) && verifiedToken.tableId !== numId) {
+      return res.status(403).json({ error: 'Token QR tidak cocok dengan meja yang diminta.', code: 'TABLE_TOKEN_MISMATCH' });
+    }
+
+    let table: any = null;
 
     if (!isNaN(numId)) {
       table = await prisma.table.findFirst({
-        where: { id: numId, tenantId },
-        include: {
-          tenant: {
-            select: {
-              id: true,
-              name: true,
-              slug: true,
-              businessType: true,
-              logoUrl: true,
-              settings: true
-            }
-          }
+        where: { id: numId, tenantId, deletedAt: null },
+        select: {
+          id: true,
+          tenantId: true,
+          outletId: true,
+          tableNo: true,
+          name: true,
+          capacity: true,
+          status: true,
+          tenant: { select: PUBLIC_TABLE_TENANT_SELECT }
         }
       });
     }
 
     const paramId = String(id);
-    if (!table) {
+    if (!table && !verifiedToken) {
       table = await prisma.table.findFirst({
-        where: { tableNo: paramId, tenantId },
-        include: {
-          tenant: {
-            select: {
-              id: true,
-              name: true,
-              slug: true,
-              businessType: true,
-              logoUrl: true,
-              settings: true
-            }
-          }
+        where: { tableNo: paramId, tenantId, deletedAt: null },
+        select: {
+          id: true,
+          tenantId: true,
+          outletId: true,
+          tableNo: true,
+          name: true,
+          capacity: true,
+          status: true,
+          tenant: { select: PUBLIC_TABLE_TENANT_SELECT }
         }
       });
     }
 
-    if (!table) {
+    if (!table && !verifiedToken) {
       const allTables = await prisma.table.findMany({
-        where: { tenantId },
-        include: {
-          tenant: {
-            select: {
-              id: true,
-              name: true,
-              slug: true,
-              businessType: true,
-              logoUrl: true,
-              settings: true
-            }
-          }
+        where: { tenantId, deletedAt: null },
+        select: {
+          id: true,
+          tenantId: true,
+          outletId: true,
+          tableNo: true,
+          name: true,
+          capacity: true,
+          status: true,
+          tenant: { select: PUBLIC_TABLE_TENANT_SELECT }
         }
       });
       table = allTables.find(t => t.tableNo.toLowerCase() === paramId.toLowerCase()) || null;
@@ -91,38 +128,78 @@ router.get('/public/:id', async (req: Request, res: Response) => {
     if (!table) {
       return res.status(404).json({ error: 'Meja tidak ditemukan di restoran ini' });
     }
-    res.json(table);
+
+    if (table.tenant?.status === 'SUSPENDED' || table.tenant?.status === 'INACTIVE') {
+      return res.status(403).json({ error: 'Layanan pemesanan mandiri restoran ini sedang tidak aktif.', code: 'TENANT_UNAVAILABLE' });
+    }
+    if (table.tenant?.businessType && table.tenant.businessType !== 'CAFE') {
+      return res.status(403).json({ error: 'Layanan QR Dine-In hanya tersedia untuk kafe/restoran.', code: 'INVALID_VERTICAL' });
+    }
+
+    res.json({
+      ...table,
+      qrToken: signTableQrToken(tenantId, table.id)
+    });
   } catch (error) {
     console.error('Error fetching public table:', error);
     res.status(500).json({ error: 'Failed to fetch table details' });
   }
 });
 
-// POST /api/tables/public/call-waiter - Customer calls waiter from table
+// POST /api/tables/public/call-waiter - Customer calls waiter from table (wajib cocok tableId <-> tenantId)
 router.post('/public/call-waiter', async (req: Request, res: Response) => {
   try {
-    const { tableId, tableNo, tenantId } = req.body;
-    let targetTenantId = tenantId;
-    let resolvedTableNo = tableNo;
-
-    if (tableId && (!targetTenantId || !resolvedTableNo)) {
-      const numTableId = Number(tableId);
-      if (!isNaN(numTableId)) {
-        const table = await prisma.table.findUnique({ where: { id: numTableId } });
-        if (table) {
-          targetTenantId = targetTenantId || table.tenantId;
-          resolvedTableNo = resolvedTableNo || table.tableNo;
-        }
-      }
+    const { tableId, tableNo, tenantId: rawTenantId, tenantSlug: rawTenantSlug, tableToken } = req.body || {};
+    const verifiedToken = tableToken ? verifyTableQrToken(String(tableToken)) : null;
+    if (tableToken && !verifiedToken) {
+      return res.status(401).json({ error: 'Token QR meja tidak valid.', code: 'INVALID_TABLE_TOKEN' });
     }
 
-    if (targetTenantId) {
-      emitToTenant(targetTenantId, 'waiter:call', {
-        tableId,
-        tableNo: resolvedTableNo || 'Dine-In',
-        timestamp: new Date().toISOString()
-      });
+    let targetTenantId: string | undefined =
+      verifiedToken?.tenantId ||
+      (rawTenantId ? String(rawTenantId).trim() : undefined) ||
+      (req.headers['x-tenant-id'] as string) ||
+      undefined;
+
+    if (!targetTenantId && rawTenantSlug) {
+      const tenant = await prisma.tenant.findUnique({ where: { slug: String(rawTenantSlug).trim().toLowerCase() } });
+      if (tenant) targetTenantId = tenant.id;
     }
+
+    if (!targetTenantId) {
+      const { resolveTenantFromRequest } = require('../middlewares/tenantResolver');
+      const resolved = await resolveTenantFromRequest(req);
+      if (resolved) targetTenantId = resolved.id;
+    }
+
+    if (!targetTenantId) {
+      return res.status(400).json({ error: 'Tenant context atau token QR meja wajib disertakan.', code: 'MISSING_TENANT_CONTEXT' });
+    }
+
+    const numTableId = verifiedToken?.tableId ?? Number(tableId);
+    if (isNaN(numTableId) || numTableId <= 0) {
+      return res.status(400).json({ error: 'ID meja tidak valid.' });
+    }
+
+    if (verifiedToken && tableId && Number(tableId) !== verifiedToken.tableId) {
+      return res.status(403).json({ error: 'Token QR tidak cocok dengan meja yang diminta.', code: 'TABLE_TOKEN_MISMATCH' });
+    }
+
+    // Verifikasi ketat kepemilikan tableId <-> tenantId
+    const table = await prisma.table.findFirst({
+      where: { id: numTableId, tenantId: targetTenantId, deletedAt: null },
+      select: { id: true, tableNo: true, tenantId: true }
+    });
+
+    if (!table) {
+      return res.status(404).json({ error: 'Meja tidak ditemukan pada restoran ini.' });
+    }
+
+    emitToTenant(targetTenantId, 'waiter:call', {
+      tableId: table.id,
+      tableNo: table.tableNo || tableNo || 'Dine-In',
+      timestamp: new Date().toISOString()
+    });
 
     res.json({ success: true, message: 'Pelayan telah diberitahu' });
   } catch (error) {
@@ -131,9 +208,11 @@ router.post('/public/call-waiter', async (req: Request, res: Response) => {
   }
 });
 
-// ─── Vertical Guard: Manajemen Meja khusus untuk profil usaha CAFE / F&B ─────
+// ─── Authenticated & SaaS Feature Gate (pos.tables) + Vertical Guard (CAFE) ──
+router.use(authenticateToken);
+router.use(requireFeature('pos.tables'));
 router.use(async (req: Request, res: Response, next: any) => {
-  // Biarkan public routes lolos tanpa guard
+  // Biarkan public routes lolos tanpa guard (sudah ditangani di atas)
   if (req.path.startsWith('/public')) {
     return next();
   }
@@ -171,7 +250,7 @@ router.use(async (req: Request, res: Response, next: any) => {
   }
 });
 
-// Get all tables (Scoped to active tenant)
+// Get all tables (Scoped to active tenant, with standardized status & reservation/order sync)
 router.get('/', authenticateToken, async (req: Request, res: Response) => {
   try {
     const user = (req as AuthRequest).user;
@@ -179,21 +258,94 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
     if (!tenantId) {
       return res.status(400).json({ error: 'Tenant context tidak tersedia' });
     }
-    const tables = await prisma.table.findMany({
+
+    // FASE 2: Migrasikan status lama ('Aktif'/'Kosong'/'Terisi'/'Dipesan') ke enum standar AVAILABLE/OCCUPIED/RESERVED/CLEANING
+    await migrateLegacyTableStatuses(prisma, tenantId);
+
+    const [tables, settings, activeOrders] = await Promise.all([
+      prisma.table.findMany({
+        where: { deletedAt: null, tenantId },
+        orderBy: { tableNo: 'asc' }
+      }),
+      prisma.settings.findFirst({ where: { tenantId } }),
+      prisma.order.findMany({
+        where: {
+          tenantId,
+          OR: [
+            { status: 'Pending' },
+            { status: 'Paid', kdsStatus: { in: ['Pending', 'Cooking', 'Ready'] } }
+          ]
+        },
+        select: { id: true, tableId: true, joinedTableIds: true }
+      })
+    ]);
+
+    const tz = settings?.timezone || 'Asia/Jakarta';
+    const todayStr = getTodayDateStr(tz);
+    const nowMinutes = getLocalMinutesSinceMidnight(tz);
+    const windowBefore = settings?.reservationWindowMinutes ?? 120;
+
+    const todayReservations = await prisma.reservation.findMany({
       where: {
-        deletedAt: null,
-        tenantId
+        tenantId,
+        date: todayStr,
+        status: { in: ['Booking', 'DP Dibayar', 'Confirmed'] }
       },
-      orderBy: { tableNo: 'asc' }
+      orderBy: { time: 'asc' }
     });
-    res.json(tables);
+
+    const occupiedTableIds = new Set<number>();
+    for (const o of activeOrders) {
+      if (o.tableId) occupiedTableIds.add(o.tableId);
+      if (o.joinedTableIds) {
+        try {
+          const joined = typeof o.joinedTableIds === 'string' ? JSON.parse(o.joinedTableIds) : o.joinedTableIds;
+          if (Array.isArray(joined)) {
+            joined.forEach((id: any) => occupiedTableIds.add(Number(id)));
+          }
+        } catch (_) {}
+      }
+    }
+
+    const enrichedTables = await Promise.all(
+      tables.map(async (table) => {
+        const hasActiveOrder = occupiedTableIds.has(table.id);
+        const upcomingRes = todayReservations.find(r =>
+          r.tableId === table.id &&
+          isReservationWithinActiveWindow(r.date, r.time, todayStr, nowMinutes, windowBefore)
+        );
+        const effectiveStatus = resolveTableStatus({
+          rawStatus: table.status,
+          hasActiveOrder,
+          hasUpcomingReservation: Boolean(upcomingRes)
+        });
+
+        // Sinkronkan ke DB jika status di DB berbeda (kecuali jika meja sedang CLEANING manual dan belum ada order)
+        if (table.status !== effectiveStatus) {
+          await prisma.table.updateMany({
+            where: { id: table.id, tenantId },
+            data: { status: effectiveStatus }
+          });
+        }
+
+        return {
+          ...table,
+          qrToken: signTableQrToken(tenantId, table.id),
+          status: effectiveStatus,
+          upcomingReservation: upcomingRes || null
+        };
+      })
+    );
+
+    res.json(enrichedTables);
   } catch (error) {
+    console.error('Failed to fetch tables:', error);
     res.status(500).json({ error: 'Failed to fetch tables' });
   }
 });
 
 // Create new table (Scoped to active tenant)
-router.post('/', authenticateToken, async (req: Request, res: Response) => {
+router.post('/', authenticateToken, requirePermission('tables.manage'), async (req: Request, res: Response) => {
   try {
     const user = (req as AuthRequest).user;
     const tenantId = user?.tenantId || TenantContext.getTenantId();
@@ -210,7 +362,7 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
         tableNo,
         name: name || `Meja ${tableNo}`,
         capacity: Number(capacity) || 4,
-        status: status || 'Aktif',
+        status: normalizeTableStatus(status),
         qrUrl,
         posX: req.body.posX !== undefined ? Number(req.body.posX) : 10,
         posY: req.body.posY !== undefined ? Number(req.body.posY) : 10,
@@ -225,7 +377,7 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
 });
 
 // Batch update table layouts (positions) - Scoped to tenant
-router.put('/layout', authenticateToken, async (req: Request, res: Response) => {
+router.put('/layout', authenticateToken, requirePermission('tables.manage'), async (req: Request, res: Response) => {
   try {
     const user = (req as AuthRequest).user;
     const tenantId = user?.tenantId || TenantContext.getTenantId();
@@ -260,7 +412,7 @@ router.put('/layout', authenticateToken, async (req: Request, res: Response) => 
 });
 
 // Update table (Scoped to active tenant)
-router.put('/:id', authenticateToken, async (req: Request, res: Response) => {
+router.put('/:id', authenticateToken, requirePermission('tables.manage'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tableId = Number(id);
@@ -289,7 +441,7 @@ router.put('/:id', authenticateToken, async (req: Request, res: Response) => {
         tableNo,
         name,
         capacity: capacity !== undefined ? Number(capacity) : undefined,
-        status,
+        status: status !== undefined ? normalizeTableStatus(status) : undefined,
         qrUrl,
         posX: req.body.posX !== undefined ? Number(req.body.posX) : undefined,
         posY: req.body.posY !== undefined ? Number(req.body.posY) : undefined,
@@ -309,8 +461,8 @@ router.put('/:id', authenticateToken, async (req: Request, res: Response) => {
   }
 });
 
-// Delete table (Scoped to active tenant)
-router.delete('/:id', authenticateToken, async (req: Request, res: Response) => {
+// Delete table (Scoped to active tenant) - Hanya Owner/Admin/Manager
+router.delete('/:id', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'ADMIN', 'Admin', 'MANAGER', 'MANAJER'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tableId = Number(id);
@@ -371,7 +523,7 @@ router.delete('/:id', authenticateToken, async (req: Request, res: Response) => 
 });
 
 // Clear / Release Table (Kosongkan Meja Langsung) - Scoped to tenant
-router.post('/:id/clear', authenticateToken, async (req: Request, res: Response) => {
+router.post('/:id/clear', authenticateToken, requirePermission('tables.manage'), async (req: Request, res: Response) => {
   try {
     const user = (req as AuthRequest).user;
     const tenantId = user?.tenantId || TenantContext.getTenantId();
@@ -380,6 +532,19 @@ router.post('/:id/clear', authenticateToken, async (req: Request, res: Response)
     }
     const { id } = req.params;
     const tableId = Number(id);
+
+    if (req.body.forceDetach) {
+      const roleUpper = String(user?.role || '').toUpperCase();
+      const isSupervisor = Boolean(
+        user?.isPlatformAdmin || ['SUPERADMIN', 'OWNER', 'ADMIN', 'MANAGER', 'MANAJER'].includes(roleUpper)
+      );
+      if (!isSupervisor) {
+        return res.status(403).json({
+          error: 'Akses Ditolak: Hanya Owner, Admin, atau Manager yang dapat memaksa lepas (forceDetach) pesanan belum lunas dari meja.',
+          code: 'FORCE_DETACH_FORBIDDEN'
+        });
+      }
+    }
 
     const candidateOrders = await prisma.order.findMany({
       where: {
@@ -428,14 +593,14 @@ router.post('/:id/clear', authenticateToken, async (req: Request, res: Response)
       }
     });
 
-    // Perbarui status meja menjadi 'Kosong' di database
+    // Perbarui status meja menjadi standar enum 'AVAILABLE' di database
     await prisma.table.updateMany({
       where: { id: tableId, tenantId },
-      data: { status: 'Kosong' }
+      data: { status: 'AVAILABLE' }
     });
 
     if (tenantId) {
-      emitToTenant(tenantId, 'table:update', { tableId, status: 'Kosong' });
+      emitToTenant(tenantId, 'table:update', { tableId, status: 'AVAILABLE' });
       emitToTenant(tenantId, 'order:paid', { tableId });
       emitToTenant(tenantId, 'order:new', { tableId });
       emitToTenant(tenantId, 'kds:statusChanged', { tableId, kdsStatus: 'Served' });

@@ -1,11 +1,7 @@
+const { getVpsSshConfig } = require('../scripts/vpsConfig');
 const { Client } = require('c:/ADATA/pooos/node_modules/ssh2');
 
-const config = {
-  host: '173.212.243.240',
-  port: 22,
-  username: 'root',
-  password: 'Ahmad_dcc07'
-};
+const config = getVpsSshConfig();
 
 const cmd = `node -e '
 const { PrismaClient } = require("/var/www/poscafe/backend/node_modules/@prisma/client");

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Printer, X, Shirt, CheckCircle2, AlertCircle, MessageSquare, Tag, Receipt } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 
 // Deterministic offline SVG Barcode renderer (no external internet dependency required)
 function renderSvgBarcode(text: string) {
@@ -132,7 +133,7 @@ export const LaundryReceiptPrinter: React.FC<LaundryReceiptPrinterProps> = ({
       `Terima kasih telah mempercayakan cucian Anda kepada kami! 🙏✨`;
 
     const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
-    window.open(waUrl, '_blank');
+    safeOpenExternalUrl(waUrl);
   };
 
   useEffect(() => {

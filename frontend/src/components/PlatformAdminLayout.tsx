@@ -59,13 +59,12 @@ export const PlatformAdminLayout: React.FC<PlatformAdminLayoutProps> = ({ childr
   // SuperAdmin Access Guard
   const token = posContext?.token;
   const user = posContext?.user;
-  const isSuper = user?.isPlatformAdmin === true || 
-                  user?.role === 'SUPERADMIN' ||
-                  user?.username === 'admin' ||
-                  user?.username === 'ahmad';
+  const isSuper = user?.isPlatformAdmin === true ||
+                  user?.role === 'SUPERADMIN';
 
   const [devLoginLoading, setDevLoginLoading] = useState(false);
   const handleDevQuickLogin = async () => {
+    if (import.meta.env.PROD) return;
     setDevLoginLoading(true);
     try {
       const res = await fetch('/api/platform-admin/local-dev/quick-login', { method: 'POST' });
@@ -95,14 +94,16 @@ export const PlatformAdminLayout: React.FC<PlatformAdminLayoutProps> = ({ childr
           Silakan masuk terlebih dahulu menggunakan akun <strong>Platform Developer / SuperAdmin</strong> untuk mengelola seluruh tenant, paket, dan operasional SaaS.
         </p>
         <div className="flex flex-col sm:flex-row items-center gap-3 mt-6">
-          <button
-            onClick={handleDevQuickLogin}
-            disabled={devLoginLoading}
-            className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all shadow-lg active:scale-95 disabled:opacity-50"
-          >
-            <Radio size={16} className="text-slate-950 animate-pulse" />
-            <span>{devLoginLoading ? 'Menghubungkan...' : '⚡ 1-Click Dev Superadmin Login (Lokal)'}</span>
-          </button>
+          {import.meta.env.DEV && (
+            <button
+              onClick={handleDevQuickLogin}
+              disabled={devLoginLoading}
+              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all shadow-lg active:scale-95 disabled:opacity-50"
+            >
+              <Radio size={16} className="text-slate-950 animate-pulse" />
+              <span>{devLoginLoading ? 'Menghubungkan...' : '⚡ 1-Click Dev Superadmin Login (Lokal)'}</span>
+            </button>
+          )}
           <button
             onClick={() => navigate('/login')}
             className="w-full sm:w-auto px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer transition-all shadow-md active:scale-95"
@@ -132,14 +133,16 @@ export const PlatformAdminLayout: React.FC<PlatformAdminLayoutProps> = ({ childr
           Anda sedang login sebagai <strong>{user?.name || user?.username}</strong> ({user?.role}). Akun toko/kasir ini tidak memiliki hak akses ke Master Command Center.
         </p>
         <div className="flex flex-col sm:flex-row items-center gap-3 mt-6">
-          <button
-            onClick={handleDevQuickLogin}
-            disabled={devLoginLoading}
-            className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all shadow-lg active:scale-95 disabled:opacity-50"
-          >
-            <Radio size={16} className="text-slate-950 animate-pulse" />
-            <span>{devLoginLoading ? 'Beralih...' : '⚡ Beralih ke Dev SuperAdmin (1-Click)'}</span>
-          </button>
+          {import.meta.env.DEV && (
+            <button
+              onClick={handleDevQuickLogin}
+              disabled={devLoginLoading}
+              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-950 font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all shadow-lg active:scale-95 disabled:opacity-50"
+            >
+              <Radio size={16} className="text-slate-950 animate-pulse" />
+              <span>{devLoginLoading ? 'Beralih...' : '⚡ Beralih ke Dev SuperAdmin (1-Click)'}</span>
+            </button>
+          )}
           <button
             onClick={() => navigate('/pos')}
             className="w-full sm:w-auto px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition-all border-2 border-indigo-400 shadow-md active:scale-95"

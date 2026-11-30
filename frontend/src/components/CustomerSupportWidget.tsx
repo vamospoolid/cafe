@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useContext } from 'react';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 import { 
   Headphones, 
   MessageSquare, 
@@ -69,7 +70,7 @@ export const CustomerSupportWidget: React.FC = () => {
 
     const defaultMsg = customMessage || `Halo Tim Support Codenusa POS,%0A%0ASaya butuh bantuan teknis:%0A- Kafe: *${encodeURIComponent(tenantName)}*%0A- Cabang: *${encodeURIComponent(outletName)}*%0A- Kontak: *${encodeURIComponent(userName)}*%0A- Topik: *${encodeURIComponent(subject || 'Konsultasi Operasional POS')}*%0A%0APesan: ${encodeURIComponent(message || 'Mohon dibantu verifikasi sistem kasir.')}`;
     
-    window.open(`https://wa.me/628123456789?text=${defaultMsg}`, '_blank');
+    safeOpenExternalUrl(`https://wa.me/628123456789?text=${defaultMsg}`);
   };
 
   const handleTicketSubmit = async (e: React.FormEvent) => {

@@ -2,15 +2,13 @@ import { Router, Request, Response } from 'express';
 import prisma from '../db';
 import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
 import { requireBusinessType } from '../middlewares/requireBusinessType';
-import { tenantResolverMiddleware } from '../middlewares/tenantResolver';
 import { emitToTenant } from '../index';
 import { AuditLogger } from '../services/AuditLogger';
 
 const router = Router();
 
-// ─── TRIPLE GUARD: Authentication + Tenant Resolution + Cafe Vertical Guard ─
+// ─── DOUBLE GUARD: Authentication (sets verified TenantContext) + Cafe Vertical Guard ─
 router.use(authenticateToken);
-router.use(tenantResolverMiddleware);
 router.use(requireBusinessType('CAFE'));
 
 /**

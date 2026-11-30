@@ -1,8 +1,11 @@
 import { Router, Request, Response } from 'express';
 import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { requireFeature } from '../middlewares/featureMiddleware';
 import prisma from '../db';
 
 const router = Router();
+router.use(authenticateToken);
+router.use(requireFeature('crm.loyalty'));
 
 // GET all customers with optional search & filter
 router.get('/', authenticateToken, async (req: AuthRequest, res: Response) => {

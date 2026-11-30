@@ -121,11 +121,18 @@ router.get('/public', async (req: Request, res: Response) => {
       if (tenant) tenantId = tenant.id;
     }
 
-    if (!tenantId && tableId) {
+    if (tableId) {
       const numTableId = Number(tableId);
       if (!isNaN(numTableId)) {
-        const table = await prisma.table.findUnique({ where: { id: numTableId } });
-        if (table?.tenantId) tenantId = table.tenantId;
+        const table = await prisma.table.findFirst({
+          where: tenantId ? { id: numTableId, tenantId, deletedAt: null } : { id: numTableId, deletedAt: null }
+        });
+        if (!table) {
+          return res.status(404).json({ error: 'Meja tidak ditemukan pada restoran ini.' });
+        }
+        if (table.tenantId) {
+          tenantId = tenantId || table.tenantId;
+        }
       }
     }
 

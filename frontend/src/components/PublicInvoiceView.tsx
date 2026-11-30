@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 import {
   Receipt,
   Printer,
@@ -129,9 +130,10 @@ export default function PublicInvoiceView() {
       setLoading(true);
       setError(null);
       try {
-        let endpoint = `/api/public/invoice/order/${encodeURIComponent(targetId || '')}`;
+        const searchQs = window.location.search || '';
+        let endpoint = `/api/public/invoice/order/${encodeURIComponent(targetId || '')}${searchQs}`;
         if (isSpkRoute) {
-          endpoint = `/api/public/invoice/spk/${encodeURIComponent(targetId || '')}`;
+          endpoint = `/api/public/invoice/spk/${encodeURIComponent(targetId || '')}${searchQs}`;
         }
 
         const res = await fetch(endpoint);
@@ -142,7 +144,7 @@ export default function PublicInvoiceView() {
         } else {
           // Coba fallback jika rute salah tebak
           if (!isSpkRoute) {
-            const fallbackRes = await fetch(`/api/public/invoice/spk/${encodeURIComponent(targetId || '')}`);
+            const fallbackRes = await fetch(`/api/public/invoice/spk/${encodeURIComponent(targetId || '')}${searchQs}`);
             const fallbackJson = await fallbackRes.json();
             if (fallbackRes.ok && fallbackJson.success && fallbackJson.data) {
               setInvoice(fallbackJson.data);
@@ -176,7 +178,7 @@ export default function PublicInvoiceView() {
     const storeName = invoice?.store?.name || 'Toko Kami';
     const num = invoice?.orderNumber || invoice?.spkNumber || '';
     const text = encodeURIComponent(`Halo! Ini adalah rincian struk digital saya dari *${storeName}* (No: ${num}):\n${currentUrl}`);
-    window.open(`https://wa.me/?text=${text}`, '_blank');
+    safeOpenExternalUrl(`https://wa.me/?text=${text}`);
   };
 
   const handleCopyLink = () => {

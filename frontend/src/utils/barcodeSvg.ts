@@ -3,6 +3,7 @@
  * Menghasilkan data bar visual SVG murni tanpa dependensi eksternal.
  * Ringan, kompatibel dengan semua browser dan tajam saat dicetak printer thermal/laser.
  */
+import { escapeHtml, escapeCssColor } from './htmlSanitizer';
 
 // Pola Code 128 Sub-table B (ASCII 32 s/d 127)
 const CODE128_PATTERNS: string[] = [
@@ -83,17 +84,21 @@ export function renderBarcodeSVG(
   let isBar = true;
   const rects: string[] = [];
 
+  const safeBarColor = escapeCssColor(barColor, '#000000');
+  const safeTextColor = escapeCssColor(textColor, '#0f172a');
+  const safeText = escapeHtml(text);
+
   for (let i = 0; i < rawPattern.length; i++) {
     const width = parseInt(rawPattern[i], 10) * moduleWidth;
     if (isBar) {
-      rects.push(`<rect x="${currentX}" y="0" width="${width}" height="${height}" fill="${barColor}" />`);
+      rects.push(`<rect x="${currentX}" y="0" width="${width}" height="${height}" fill="${safeBarColor}" />`);
     }
     currentX += width;
     isBar = !isBar;
   }
 
   const textElement = showText
-    ? `<text x="${svgWidth / 2}" y="${height + 14}" font-family="monospace, monospace" font-size="12" font-weight="bold" text-anchor="middle" fill="${textColor}">${text}</text>`
+    ? `<text x="${svgWidth / 2}" y="${height + 14}" font-family="monospace, monospace" font-size="12" font-weight="bold" text-anchor="middle" fill="${safeTextColor}">${safeText}</text>`
     : '';
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgWidth} ${svgHeight}" width="${svgWidth}" height="${svgHeight}">

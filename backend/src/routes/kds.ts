@@ -1,12 +1,39 @@
 import prisma from '../db';
 import { Router, Request, Response } from 'express';
-import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { authenticateToken, AuthRequest, requirePermission } from '../middlewares/authMiddleware';
 import { requireFeature } from '../middlewares/featureMiddleware';
-import { io, emitToTenant } from '../index';
+import { emitToTenant } from '../index';
 import { TenantContext } from '../utils/tenantContext';
 import { cacheService } from '../services/CacheService';
 
 const router = Router();
+
+/**
+ * Helper: Hitung agregasi status KDS Order induk dari status seluruh OrderItem aktif (stationTarget !== 'NONE').
+ * FASE 2: Order dianggap selesai ('Served') HANYA JIKA semua item/stasiun telah selesai ('Served').
+ */
+export function computeAggregateOrderKdsStatus(items: Array<{ kdsStatus?: string | null; stationTarget?: string | null }>): string {
+  const trackable = items.filter(it => (it.stationTarget || 'KITCHEN').toUpperCase() !== 'NONE');
+  const targetList = trackable.length > 0 ? trackable : items;
+  if (targetList.length === 0) return 'Served';
+
+  const statuses = targetList.map(it => it.kdsStatus || 'Pending');
+  if (statuses.every(s => s === 'Cancelled')) return 'Cancelled';
+
+  const activeStatuses = statuses.filter(s => s !== 'Cancelled');
+  if (activeStatuses.length === 0) return 'Cancelled';
+
+  if (activeStatuses.every(s => s === 'Served')) {
+    return 'Served';
+  }
+  if (activeStatuses.every(s => s === 'Ready' || s === 'Served')) {
+    return 'Ready';
+  }
+  if (activeStatuses.some(s => s === 'Cooking' || s === 'Ready' || s === 'Served')) {
+    return 'Cooking';
+  }
+  return 'Pending';
+}
 
 // Router-level fail-closed guard: all KDS operations require authentication & tenant context
 router.use(authenticateToken);
@@ -57,15 +84,16 @@ router.use(async (req: Request, res: Response, next) => {
   }
 });
 
-// GET Active KDS Orders (Dapur) - Terisolasi per Tenant
-// Hanya mengambil order yang belum selesai dimasak (Pending, Cooking, Ready) atau dibatalkan (Cancelled)
-router.get('/active', authenticateToken, async (req: Request, res: Response) => {
+// GET Active KDS Orders (Dapur & Bar) - Terisolasi per Tenant & Mendukung Filter Stasiun (?station=KITCHEN|BAR)
+router.get('/active', authenticateToken, requirePermission('kds.view'), async (req: Request, res: Response) => {
   try {
     const user = (req as AuthRequest).user;
     const tenantId = user?.tenantId || TenantContext.getTenantId();
     if (!tenantId) {
       return res.status(400).json({ error: 'Tenant context tidak tersedia' });
     }
+
+    const stationFilter = req.query.station ? String(req.query.station).trim().toUpperCase() : null;
 
     const activeShift = await prisma.shift.findFirst({
       where: { 
@@ -101,13 +129,40 @@ router.get('/active', authenticateToken, async (req: Request, res: Response) => 
         table: true,
         items: {
           include: {
-            product: { select: { name: true, imageUrl: true, categoryId: true } }
+            product: {
+              select: {
+                name: true,
+                imageUrl: true,
+                categoryId: true,
+                category: {
+                  select: { id: true, name: true, stationTarget: true, printerTarget: true }
+                }
+              }
+            }
           }
         }
       },
       orderBy: { createdAt: 'asc' } // First In, First Out
     });
-    
+
+    // Jika filter stasiun (KITCHEN atau BAR) diminta, saring order yang memiliki item untuk stasiun tersebut
+    if (stationFilter && stationFilter !== 'ALL') {
+      const filtered = activeOrders
+        .map(order => {
+          const stationItems = order.items.filter(it => {
+            const st = (it.stationTarget || it.product?.category?.stationTarget || it.product?.category?.printerTarget || 'KITCHEN').toUpperCase();
+            return st === stationFilter;
+          });
+          return {
+            ...order,
+            items: stationItems,
+            stationStatus: computeAggregateOrderKdsStatus(stationItems)
+          };
+        })
+        .filter(o => o.items.length > 0 && o.stationStatus !== 'Served');
+      return res.json(filtered);
+    }
+
     res.json(activeOrders);
   } catch (error) {
     console.error('KDS Fetch Error:', error);
@@ -115,10 +170,150 @@ router.get('/active', authenticateToken, async (req: Request, res: Response) => 
   }
 });
 
-// PATCH Update Status Masakan - Terisolasi per Tenant
-router.patch('/:id/status', authenticateToken, async (req: Request, res: Response) => {
+// PATCH Update Status Masakan (Per Order, Per Stasiun Dapur/Bar, atau Per OrderItem) - Terisolasi per Tenant
+router.patch('/:id/status', authenticateToken, requirePermission(['kds.manage', 'kds.cook', 'kds.serve']), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const { kdsStatus, station, itemId } = req.body;
+    const user = (req as AuthRequest).user;
+    const tenantId = (user?.tenantId || TenantContext.getTenantId() || (req.headers['x-tenant-id'] as string)) as string;
+
+    const validStatuses = ['Pending', 'Cooking', 'Ready', 'Served', 'Cancelled'];
+    if (!validStatuses.includes(kdsStatus)) {
+      return res.status(400).json({ error: 'Status KDS tidak valid' });
+    }
+
+    const existingOrder = await prisma.order.findFirst({
+      where: { 
+        id: Number(id),
+        tenantId
+      },
+      include: {
+        items: {
+          include: {
+            product: {
+              include: { category: true }
+            }
+          }
+        },
+        table: true
+      }
+    });
+
+    if (!existingOrder) {
+      return res.status(404).json({ error: 'Order tidak ditemukan' });
+    }
+    if (existingOrder.status === 'Void') {
+      return res.status(400).json({ error: 'Status KDS tidak dapat diubah karena pesanan telah dibatalkan (Void).', code: 'ORDER_IS_VOID' });
+    }
+    if (kdsStatus === 'Cancelled' && existingOrder.status === 'Paid') {
+      return res.status(400).json({ error: 'Pesanan yang sudah dibayar (Paid) tidak dapat dibatalkan dari KDS. Gunakan alur Void di kasir.', code: 'CANNOT_CANCEL_PAID_ORDER_KDS' });
+    }
+
+    const now = new Date();
+    const targetStation = station ? String(station).trim().toUpperCase() : null;
+    const targetItemId = itemId !== undefined && itemId !== null ? Number(itemId) : null;
+
+    const updatedOrder = await prisma.$transaction(async (tx) => {
+      if (targetItemId) {
+        // 1. Update spesifik 1 OrderItem
+        const targetItem = existingOrder.items.find(it => it.id === targetItemId);
+        if (!targetItem) {
+          throw new Error('Item pesanan tidak ditemukan pada order ini');
+        }
+        await tx.orderItem.update({
+          where: { id: targetItem.id },
+          data: {
+            kdsStatus,
+            servedAt: kdsStatus === 'Served' ? now : null
+          }
+        });
+      } else if (targetStation && targetStation !== 'ALL') {
+        // 2. Update seluruh OrderItem pada stasiun tertentu (misal BAR atau KITCHEN secara independen)
+        const matchingItemIds = existingOrder.items
+          .filter(it => {
+            const st = (it.stationTarget || it.product?.category?.stationTarget || it.product?.category?.printerTarget || 'KITCHEN').toUpperCase();
+            return st === targetStation;
+          })
+          .map(it => it.id);
+
+        if (matchingItemIds.length > 0) {
+          await tx.orderItem.updateMany({
+            where: { id: { in: matchingItemIds }, orderId: existingOrder.id },
+            data: {
+              kdsStatus,
+              servedAt: kdsStatus === 'Served' ? now : null
+            }
+          });
+        }
+      } else {
+        // 3. Update seluruh OrderItem dalam order ini sekaligus
+        await tx.orderItem.updateMany({
+          where: { orderId: existingOrder.id },
+          data: {
+            kdsStatus,
+            servedAt: kdsStatus === 'Served' ? now : null
+          }
+        });
+      }
+
+      // Ambil kembali seluruh OrderItem terkini untuk menghitung status agregat Order induk
+      const refreshedItems = await tx.orderItem.findMany({
+        where: { orderId: existingOrder.id }
+      });
+
+      const aggregateOrderStatus = computeAggregateOrderKdsStatus(refreshedItems);
+      const orderUpdateData: any = {
+        kdsStatus: aggregateOrderStatus,
+        servedAt: aggregateOrderStatus === 'Served' ? now : null
+      };
+
+      return tx.order.update({
+        where: { id: existingOrder.id },
+        data: orderUpdateData,
+        include: {
+          table: true,
+          items: {
+            include: {
+              product: {
+                select: { name: true, imageUrl: true, categoryId: true, category: true }
+              }
+            }
+          }
+        }
+      });
+    });
+
+    emitToTenant(tenantId, 'kds:statusChanged', {
+      orderId: updatedOrder.id,
+      orderNumber: updatedOrder.orderNumber,
+      kdsStatus: updatedOrder.kdsStatus,
+      station: targetStation || 'ALL',
+      itemId: targetItemId || null,
+      stationKdsStatus: kdsStatus,
+      tableNo: (updatedOrder as any).table?.tableNo || null
+    });
+
+    if (kdsStatus === 'Ready' || updatedOrder.kdsStatus === 'Ready') {
+      emitToTenant(tenantId, 'kds:ready', {
+        orderId: updatedOrder.id,
+        orderNumber: updatedOrder.orderNumber,
+        station: targetStation || 'ALL',
+        tableNo: (updatedOrder as any).table?.tableNo || null
+      });
+    }
+
+    res.json({ message: 'Status masakan berhasil diperbarui', order: updatedOrder });
+  } catch (error: any) {
+    console.error('KDS Status Update Error:', error);
+    res.status(500).json({ error: error?.message || 'Gagal memperbarui status KDS' });
+  }
+});
+
+// PATCH /api/kds/items/:itemId/status - Update status KDS per item secara langsung
+router.patch('/items/:itemId/status', authenticateToken, requirePermission(['kds.manage', 'kds.cook', 'kds.serve']), async (req: Request, res: Response) => {
+  try {
+    const itemId = Number(req.params.itemId);
     const { kdsStatus } = req.body;
     const user = (req as AuthRequest).user;
     const tenantId = (user?.tenantId || TenantContext.getTenantId() || (req.headers['x-tenant-id'] as string)) as string;
@@ -128,57 +323,67 @@ router.patch('/:id/status', authenticateToken, async (req: Request, res: Respons
       return res.status(400).json({ error: 'Status KDS tidak valid' });
     }
 
-    // Pastikan order milik tenant ini
-    const existingOrder = await prisma.order.findFirst({
-      where: { 
-        id: Number(id),
-        tenantId
-      }
+    const orderItem = await prisma.orderItem.findFirst({
+      where: {
+        id: itemId,
+        order: { tenantId }
+      },
+      include: { order: true }
     });
 
-    if (!existingOrder) {
-      return res.status(404).json({ error: 'Order tidak ditemukan' });
+    if (!orderItem || orderItem.order.tenantId !== tenantId) {
+      return res.status(404).json({ error: 'Item pesanan tidak ditemukan pada tenant ini' });
+    }
+    if (orderItem.order.status === 'Void') {
+      return res.status(400).json({ error: 'Status item KDS tidak dapat diubah karena pesanan telah Void.', code: 'ORDER_IS_VOID' });
+    }
+    if (kdsStatus === 'Cancelled' && orderItem.order.status === 'Paid') {
+      return res.status(400).json({ error: 'Item pesanan yang sudah dibayar (Paid) tidak dapat dibatalkan dari KDS.', code: 'CANNOT_CANCEL_PAID_ORDER_KDS' });
     }
 
-    const updateData: any = { kdsStatus };
-    if (kdsStatus === 'Served') {
-      updateData.servedAt = new Date();
-    } else {
-      updateData.servedAt = null;
-    }
-
-    const order = await prisma.order.update({
-      where: { id: existingOrder.id },
-      data: updateData,
-      include: { table: true }
-    });
-
-    // Emit real-time event ke room tenant terkait
-    emitToTenant(tenantId, 'kds:statusChanged', {
-      orderId: order.id,
-      orderNumber: order.orderNumber,
-      kdsStatus,
-      tableNo: (order as any).table?.tableNo || null
-    });
-
-    // Event khusus saat makanan Ready → notifikasi kasir & waiter
-    if (kdsStatus === 'Ready') {
-      emitToTenant(tenantId, 'kds:ready', {
-        orderId: order.id,
-        orderNumber: order.orderNumber,
-        tableNo: (order as any).table?.tableNo || null
+    const now = new Date();
+    const updatedOrder = await prisma.$transaction(async (tx) => {
+      await tx.orderItem.update({
+        where: { id: orderItem.id },
+        data: {
+          kdsStatus,
+          servedAt: kdsStatus === 'Served' ? now : null
+        }
       });
-    }
 
-    res.json({ message: 'Status masakan berhasil diperbarui', order });
-  } catch (error) {
-    console.error('KDS Status Update Error:', error);
-    res.status(500).json({ error: 'Gagal memperbarui status KDS' });
+      const allItems = await tx.orderItem.findMany({
+        where: { orderId: orderItem.orderId }
+      });
+
+      const aggregateStatus = computeAggregateOrderKdsStatus(allItems);
+      return tx.order.update({
+        where: { id: orderItem.orderId },
+        data: {
+          kdsStatus: aggregateStatus,
+          servedAt: aggregateStatus === 'Served' ? now : null
+        },
+        include: { table: true, items: true }
+      });
+    });
+
+    emitToTenant(tenantId, 'kds:statusChanged', {
+      orderId: updatedOrder.id,
+      orderNumber: updatedOrder.orderNumber,
+      kdsStatus: updatedOrder.kdsStatus,
+      itemId: orderItem.id,
+      itemKdsStatus: kdsStatus,
+      tableNo: (updatedOrder as any).table?.tableNo || null
+    });
+
+    return res.json({ message: 'Status item KDS berhasil diperbarui', order: updatedOrder });
+  } catch (error: any) {
+    console.error('KDS Item Status Error:', error);
+    return res.status(500).json({ error: error?.message || 'Gagal memperbarui status item KDS' });
   }
 });
 
 // GET last served order for global recall - Terisolasi per Tenant
-router.get('/last-served', authenticateToken, async (req: Request, res: Response) => {
+router.get('/last-served', authenticateToken, requirePermission('kds.view'), async (req: Request, res: Response) => {
   try {
     const user = (req as AuthRequest).user;
     const tenantId = user?.tenantId || TenantContext.getTenantId();
@@ -206,7 +411,7 @@ router.get('/last-served', authenticateToken, async (req: Request, res: Response
 });
 
 // POST undo status for KDS order - Terisolasi per Tenant
-router.post('/:id/undo', authenticateToken, async (req: Request, res: Response) => {
+router.post('/:id/undo', authenticateToken, requirePermission(['kds.manage', 'kds.cook', 'kds.serve']), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const user = (req as AuthRequest).user;
@@ -222,6 +427,9 @@ router.post('/:id/undo', authenticateToken, async (req: Request, res: Response) 
     if (!order) {
       return res.status(404).json({ error: 'Order tidak ditemukan' });
     }
+    if (order.status === 'Void') {
+      return res.status(400).json({ error: 'Order berstatus Void tidak dapat di-undo di KDS.', code: 'ORDER_IS_VOID' });
+    }
 
     let previousStatus = '';
     if (order.kdsStatus === 'Cooking') previousStatus = 'Pending';
@@ -231,13 +439,20 @@ router.post('/:id/undo', authenticateToken, async (req: Request, res: Response) 
       return res.status(400).json({ error: 'Status saat ini tidak dapat di-undo' });
     }
 
-    const updated = await prisma.order.update({
-      where: { id: order.id },
-      data: { 
-        kdsStatus: previousStatus,
-        servedAt: null
-      },
-      include: { table: true }
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.orderItem.updateMany({
+        where: { orderId: order.id },
+        data: { kdsStatus: previousStatus, servedAt: null }
+      });
+
+      return tx.order.update({
+        where: { id: order.id },
+        data: { 
+          kdsStatus: previousStatus,
+          servedAt: null
+        },
+        include: { table: true, items: true }
+      });
     });
 
     emitToTenant(tenantId, 'kds:statusChanged', {
@@ -255,7 +470,7 @@ router.post('/:id/undo', authenticateToken, async (req: Request, res: Response) 
 });
 
 // GET served history for today - Terisolasi per Tenant
-router.get('/history', authenticateToken, async (req: Request, res: Response) => {
+router.get('/history', authenticateToken, requirePermission('kds.view'), async (req: Request, res: Response) => {
   try {
     const user = (req as AuthRequest).user;
     const tenantId = user?.tenantId || TenantContext.getTenantId();

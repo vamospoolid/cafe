@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Printer, X, CheckCircle, Clock, Truck, MapPin, Phone, Download, MessageCircle, FileText } from 'lucide-react';
 import { exportDeliveryOrderPDF } from '../../utils/deliveryOrderPdfGenerator';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 
 interface DeliveryOrderPrintModalProps {
   order: any;
@@ -50,7 +51,7 @@ export const DeliveryOrderPrintModal: React.FC<DeliveryOrderPrintModalProps> = (
         `📄 File PDF Surat Jalan (*${fileName}*) telah ter-download di perangkat Anda. Silakan lampirkan dokumen PDF ini. Terima kasih!`;
 
       const waUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(message)}`;
-      window.open(waUrl, '_blank');
+      safeOpenExternalUrl(waUrl);
     } catch (err) {
       console.error('Failed to share via WhatsApp:', err);
     } finally {

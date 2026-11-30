@@ -1,12 +1,14 @@
 import prisma from '../db';
 import { Router, Request, Response } from 'express';
 import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { requireFeature } from '../middlewares/featureMiddleware';
 import { TenantContext } from '../utils/tenantContext';
 
 const router = Router();
 
-// Router-level fail-closed guard: all purchase order operations require authentication & tenant context
+// Router-level fail-closed guard: all purchase order operations require authentication, tenant context & warehouse.management
 router.use(authenticateToken);
+router.use(requireFeature('warehouse.management'));
 router.use((req: Request, res: Response, next) => {
   const user = (req as AuthRequest).user;
   const tenantId = user?.tenantId || TenantContext.getTenantId() || (req.headers['x-tenant-id'] as string);

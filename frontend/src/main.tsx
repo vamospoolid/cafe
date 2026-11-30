@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import './tailwind-output.css'
 import App from './App.tsx'
+import { offlineDb } from './db/offlineDb'
 
 // Intercept fetch untuk handle URL dinamis & handle 401 (Unauthorized) secara global
 const originalFetch = window.fetch;
@@ -10,17 +11,17 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   let finalInput = input;
   
   if (typeof input === 'string' && input.startsWith('/api')) {
-    const defaultUrl = window.location.origin.includes('localhost') || window.location.origin.startsWith('file:') || window.location.origin.startsWith('capacitor:')
-      ? 'http://localhost:5000'
-      : window.location.origin;
-    const baseUrl = localStorage.getItem('pos_backend_url') || defaultUrl;
+    const isNativeShell = window.location.origin.startsWith('file:') || window.location.origin.startsWith('capacitor:');
+    const configuredBackend = localStorage.getItem('pos_backend_url') || import.meta.env.VITE_API_URL?.replace(/\/api\/?$/, '');
+    const defaultUrl = isNativeShell ? 'http://localhost:5000' : window.location.origin;
+    const baseUrl = configuredBackend || defaultUrl;
     const cleanBaseUrl = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
     finalInput = `${cleanBaseUrl}${input}`;
   }
   
   const response = await originalFetch(finalInput, init);
   
-  if (response.status === 401) {
+  if (response.status === 401 && !localStorage.getItem('pos_refresh_token')) {
     // Cek apakah request yang gagal benar-benar mengirimkan pos_token kasir
     const posToken = localStorage.getItem('pos_token');
     const authHeader = String((init?.headers as any)?.Authorization || (init?.headers as any)?.authorization || '');
@@ -41,6 +42,13 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     if (wasUsingPosToken && !isIndependentRoute) {
       localStorage.removeItem('pos_user');
       localStorage.removeItem('pos_token');
+      localStorage.removeItem('pos_refresh_token');
+      localStorage.removeItem('tenantId');
+      localStorage.removeItem('activeTenantId');
+      localStorage.removeItem('pos_business_type');
+      localStorage.removeItem('pos_active_shift');
+      sessionStorage.clear();
+      await offlineDb.clearAllCache().catch(() => {});
       window.location.href = '/login';
     }
   }

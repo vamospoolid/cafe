@@ -325,6 +325,13 @@ const KDSView = () => {
     
     if (!nextStatus) return;
 
+    const activeStation =
+      selectedCategoryId === 'STATION_KITCHEN'
+        ? 'KITCHEN'
+        : selectedCategoryId === 'STATION_BAR'
+          ? 'BAR'
+          : undefined;
+
     try {
       const res = await fetch(`/api/kds/${orderId}/status`, {
         method: 'PATCH',
@@ -332,7 +339,10 @@ const KDSView = () => {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${posContext?.token}`
         },
-        body: JSON.stringify({ kdsStatus: nextStatus })
+        body: JSON.stringify({
+          kdsStatus: nextStatus,
+          ...(activeStation ? { station: activeStation } : {})
+        })
       });
       if (res.ok) {
         fetchKDSOrders();
@@ -484,22 +494,60 @@ const KDSView = () => {
     );
   }
 
-  // Filter dan olah data order berdasarkan stasiun yang dipilih
-  const getFilteredOrders = (rawOrders: any[]) => {
-    let result = rawOrders;
-    if (selectedCategoryId !== 'all') {
-      result = result
+  // Helper penentu stasiun item (KITCHEN vs BAR) & status per stasiun
+  const getItemStation = (item: any): string => {
+    const raw = (item.stationTarget || item.product?.category?.stationTarget || item.product?.category?.printerTarget || 'KITCHEN').toUpperCase();
+    if (raw === 'BAR' || raw === 'BEVERAGE' || raw === 'DRINK') return 'BAR';
+    if (raw === 'NONE') return 'NONE';
+    return 'KITCHEN';
+  };
+
+  const computeStationOrderStatus = (items: any[], fallbackStatus: string): string => {
+    if (!items || items.length === 0) return fallbackStatus;
+    const statuses = items.map(it => it.kdsStatus || fallbackStatus || 'Pending');
+    if (statuses.every(s => s === 'Cancelled')) return 'Cancelled';
+    const active = statuses.filter(s => s !== 'Cancelled');
+    if (active.length === 0) return 'Cancelled';
+    if (active.every(s => s === 'Served')) return 'Served';
+    if (active.every(s => s === 'Ready' || s === 'Served')) return 'Ready';
+    if (active.some(s => s === 'Cooking' || s === 'Ready' || s === 'Served')) return 'Cooking';
+    return 'Pending';
+  };
+
+  const filterOrdersBySelection = (rawOrders: any[]) => {
+    if (selectedCategoryId === 'all') return rawOrders;
+    if (selectedCategoryId === 'STATION_KITCHEN' || selectedCategoryId === 'STATION_BAR') {
+      const targetSt = selectedCategoryId === 'STATION_BAR' ? 'BAR' : 'KITCHEN';
+      return rawOrders
         .map(order => {
-          const filteredItems = order.items.filter((item: any) => {
-            return String(item.product?.categoryId) === String(selectedCategoryId);
-          });
+          const stItems = (order.items || []).filter((it: any) => getItemStation(it) === targetSt);
+          const stStatus = computeStationOrderStatus(stItems, order.kdsStatus);
           return {
             ...order,
-            items: filteredItems
+            items: stItems,
+            kdsStatus: stStatus
           };
         })
-        .filter(order => order.items.length > 0);
+        .filter(order => order.items.length > 0 && order.kdsStatus !== 'Served');
     }
+
+    return rawOrders
+      .map(order => {
+        const filteredItems = (order.items || []).filter((item: any) => {
+          return String(item.product?.categoryId) === String(selectedCategoryId);
+        });
+        return {
+          ...order,
+          items: filteredItems,
+          kdsStatus: computeStationOrderStatus(filteredItems, order.kdsStatus)
+        };
+      })
+      .filter(order => order.items.length > 0 && order.kdsStatus !== 'Served');
+  };
+
+  // Filter dan olah data order berdasarkan stasiun yang dipilih
+  const getFilteredOrders = (rawOrders: any[]) => {
+    let result = filterOrdersBySelection(rawOrders);
 
     if (activeTab !== 'all' && activeTab !== 'summary') {
       result = result.filter(o => o.kdsStatus === activeTab);
@@ -508,15 +556,8 @@ const KDSView = () => {
     return result;
   };
 
-  // Base raw orders filtered by category alone for counts
-  const categoryOrders = selectedCategoryId === 'all' 
-    ? orders 
-    : orders
-        .map(order => ({
-          ...order,
-          items: order.items.filter((item: any) => String(item.product?.categoryId) === String(selectedCategoryId))
-        }))
-        .filter(order => order.items.length > 0);
+  // Base raw orders filtered by category/station alone for counts
+  const categoryOrders = filterOrdersBySelection(orders);
 
   const queueCount = categoryOrders.filter(o => o.kdsStatus === 'Pending').length;
   const cookingCount = categoryOrders.filter(o => o.kdsStatus === 'Cooking').length;
@@ -573,18 +614,20 @@ const KDSView = () => {
       )}
 
       {/* Top Operational Bar: Station Selector & Quick Action Buttons */}
-      <div className="flex items-center justify-between gap-1.5 mb-2 bg-white px-2.5 py-1.5 rounded-xl border border-slate-200/80 shadow-2xs flex-shrink-0">
+      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 mb-2 bg-white px-2.5 py-2 rounded-xl border border-slate-200/80 shadow-2xs flex-shrink-0">
         {/* Left: Station Dropdown with Chef Icon */}
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
           <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center flex-shrink-0">
             <ChefHat size={15} />
           </div>
           <select
             value={selectedCategoryId}
             onChange={(e) => setSelectedCategoryId(e.target.value)}
-            className="text-xs font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 outline-none cursor-pointer max-w-[145px] sm:max-w-[200px] truncate"
+            className="text-xs font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 outline-none cursor-pointer w-full sm:w-auto max-w-[200px] truncate"
           >
             <option value="all">Semua Stasiun</option>
+            <option value="STATION_KITCHEN">🍳 Stasiun Dapur (Makanan)</option>
+            <option value="STATION_BAR">🍹 Stasiun Bar (Minuman)</option>
             {categories.map((cat) => (
               <option key={cat.id} value={String(cat.id)}>
                 {cat.name}

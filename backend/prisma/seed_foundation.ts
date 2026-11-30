@@ -105,7 +105,7 @@ const SYSTEM_ROLES = [
     description: 'Kasir - Melayani transaksi penjualan, buka/tutup kas, dan meja',
     isSystem: true,
     permissions: [
-      'pos.view', 'pos.create', 'pos.discount', 'pos.reprint',
+      'pos.view', 'pos.create', 'pos.reprint',
       'tables.view', 'reservations.view', 'reservations.manage',
       'products.view', 'cashflow.view', 'cashflow.manage', 'shifts.manage',
       'attendance.clock', 'crm.view', 'crm.manage'

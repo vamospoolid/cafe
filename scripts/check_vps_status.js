@@ -1,3 +1,4 @@
+const { getVpsSshConfig } = require('./vpsConfig');
 const { Client } = require('ssh2');
 const c = new Client();
 c.on('ready', () => {
@@ -5,9 +6,4 @@ c.on('ready', () => {
     stream.pipe(process.stdout);
     stream.on('close', () => c.end());
   });
-}).connect({
-  host: '173.212.243.240',
-  port: 22,
-  username: 'root',
-  password: 'Ahmad_dcc07'
-});
+}).connect(getVpsSshConfig());

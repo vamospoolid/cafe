@@ -2,11 +2,80 @@ import prisma from '../db';
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { authenticateToken, AuthRequest, requireRole } from '../middlewares/authMiddleware';
 import { AuditLogger } from '../services/AuditLogger';
 import { invalidateTenantCache } from '../middlewares/tenantResolver';
+import { setEphemeralJson, getEphemeralJson, deleteEphemeralKey, hasEphemeralKey } from '../lib/ephemeralStore';
+import { getJwtSecret } from '../utils/jwtSecret';
+import { QuotaService } from '../services/QuotaService';
 
 const router = Router();
+
+const RESTORE_ROW_LIMITS: Record<string, number> = {
+  categories: 5000,
+  suppliers: 5000,
+  ingredients: 5000,
+  products: 5000,
+  recipeItems: 20000,
+  tables: 1000,
+  customers: 10000,
+  reservations: 20000,
+  orders: 50000,
+  orderItems: 150000,
+  cashFlows: 50000,
+  shifts: 10000,
+  attendances: 50000,
+  debts: 20000,
+  debtPayments: 50000,
+  workOrders: 20000,
+  deliveryOrders: 20000,
+  laundryOrders: 20000
+};
+
+function computeSnapshotSignature(sourceTenantId: string, exportedAt: string, data: any): { dataHash: string; signature: string } {
+  const dataHash = crypto.createHash('sha256').update(JSON.stringify(data || {})).digest('hex');
+  const signature = crypto
+    .createHmac('sha256', getJwtSecret())
+    .update(`${sourceTenantId}:${exportedAt}:${dataHash}`)
+    .digest('hex');
+  return { dataHash, signature };
+}
+
+function verifySnapshotSignature(backupPayload: any): { valid: boolean; reason?: string } {
+  const metadata = backupPayload?.metadata;
+  const data = backupPayload?.data;
+  if (!metadata || typeof metadata !== 'object' || !data || typeof data !== 'object') {
+    return { valid: false, reason: 'Metadata atau struktur data backup tidak valid.' };
+  }
+  const sourceTenantId = metadata.sourceTenantId || (metadata.scope?.startsWith('TENANT_') ? metadata.scope.replace('TENANT_', '') : null);
+  const exportedAt = metadata.exportedAt;
+  const providedSig = String(metadata.signature || '').trim();
+  if (!sourceTenantId || !exportedAt || !providedSig) {
+    return { valid: false, reason: 'Tanda tangan digital (signature), sourceTenantId, atau exportedAt wajib ada pada berkas backup.' };
+  }
+  const { dataHash, signature: expectedSig } = computeSnapshotSignature(String(sourceTenantId), String(exportedAt), data);
+  if (metadata.dataHash && String(metadata.dataHash) !== dataHash) {
+    return { valid: false, reason: 'Checksum dataHash tidak cocok — isi berkas backup telah dimodifikasi.' };
+  }
+  if (!/^[0-9a-f]{64}$/i.test(providedSig)) {
+    return { valid: false, reason: 'Format tanda tangan HMAC-SHA256 tidak valid.' };
+  }
+  const providedBuf = Buffer.from(providedSig, 'hex');
+  const expectedBuf = Buffer.from(expectedSig, 'hex');
+  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    return { valid: false, reason: 'Tanda tangan digital HMAC-SHA256 berkas backup tidak valid atau isi berkas telah dimanipulasi.' };
+  }
+  return { valid: true };
+}
+
+function validateRestoreRowLimits(data: any): string | null {
+  for (const [key, maxRows] of Object.entries(RESTORE_ROW_LIMITS)) {
+    if (Array.isArray(data?.[key]) && data[key].length > maxRows) {
+      return `Jumlah baris "${key}" (${data[key].length}) melebihi batas maksimal pemulihan (${maxRows}).`;
+    }
+  }
+  return null;
+}
 
 export interface StarterTemplate {
   id: string;
@@ -448,19 +517,12 @@ router.get('/templates', authenticateToken, async (req: AuthRequest, res: Respon
   }
 });
 
-// Helper: Multi-Layer Security Verification
-async function verifyUserSecurityCredentials(userId: number, passwordOrPin: string, requirePasswordOnly: boolean = false): Promise<boolean> {
-  if (!passwordOrPin || typeof passwordOrPin !== 'string') return false;
+// Helper: Multi-Layer Security Verification (Wajib Kata Sandi Akun via bcrypt, TANPA PIN-only bypass!)
+async function verifyUserSecurityCredentials(userId: number, password: string): Promise<boolean> {
+  if (!password || typeof password !== 'string') return false;
   const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user) return false;
-  
-  const isPasswordMatch = await bcrypt.compare(passwordOrPin, user.passwordHash);
-  if (isPasswordMatch) return true;
-
-  if (!requirePasswordOnly && user.pin && user.pin === passwordOrPin) {
-    return true;
-  }
-  return false;
+  if (!user || !user.passwordHash) return false;
+  return await bcrypt.compare(password, user.passwordHash);
 }
 
 /**
@@ -469,7 +531,7 @@ async function verifyUserSecurityCredentials(userId: number, passwordOrPin: stri
  * Menghapus: Orders, OrderItems, KitchenChecklist, CashFlows, Shifts, Attendances, Debts, DebtPayments
  * Mempertahankan: Kategori, Produk, Resep, Bahan Baku, Meja, Supplier
  */
-router.post('/transactions', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/transactions', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'ADMIN', 'Admin'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = req.user?.tenantId;
     const userId = req.user?.id;
@@ -481,7 +543,7 @@ router.post('/transactions', authenticateToken, async (req: AuthRequest, res: Re
 
     // Layer 1: Role check (Only OWNER, ADMIN or Platform Admin)
     const userRole = (req.user?.role || '').toUpperCase();
-    if (!['ADMIN', 'OWNER', 'MANAGER'].includes(userRole) && !req.user?.isPlatformAdmin) {
+    if (!['ADMIN', 'OWNER'].includes(userRole) && !req.user?.isPlatformAdmin) {
       return res.status(403).json({ error: 'Akses Ditolak: Hanya Owner / Admin Toko yang berhak mereset data transaksi.' });
     }
 
@@ -492,13 +554,13 @@ router.post('/transactions', authenticateToken, async (req: AuthRequest, res: Re
       });
     }
 
-    // Layer 3: Password / PIN Challenge
+    // Layer 3: Strict Password Challenge (tanpa PIN-only)
     if (!password) {
-      return res.status(400).json({ error: 'Kata sandi / PIN otorisasi wajib diisi demi keamanan data.' });
+      return res.status(400).json({ error: 'Kata sandi akun otorisasi wajib diisi demi keamanan data.' });
     }
-    const isAuthValid = await verifyUserSecurityCredentials(userId, password, false);
+    const isAuthValid = await verifyUserSecurityCredentials(userId, password);
     if (!isAuthValid) {
-      return res.status(401).json({ error: 'Kata sandi / PIN otorisasi salah. Tindakan reset dibatalkan demi keamanan.' });
+      return res.status(401).json({ error: 'Kata sandi otorisasi salah. Tindakan reset dibatalkan demi keamanan.' });
     }
 
     const tenantCondition = { tenantId };
@@ -614,7 +676,7 @@ router.post('/transactions', authenticateToken, async (req: AuthRequest, res: Re
  * Factory Reset Total (Clean Slate / Blank Canvas)
  * Menghapus: Seluruh Produk, Resep, Bahan Baku, Kategori, Meja, Supplier, dan Transaksi khusus tenant aktif.
  */
-router.post('/full', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/full', authenticateToken, requireRole('SUPERADMIN', 'OWNER'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = req.user?.tenantId;
     const userId = req.user?.id;
@@ -626,7 +688,7 @@ router.post('/full', authenticateToken, async (req: AuthRequest, res: Response) 
 
     // Layer 1: Strict Role check (Only OWNER or Platform Admin)
     const userRole = (req.user?.role || '').toUpperCase();
-    if (!['ADMIN', 'OWNER'].includes(userRole) && !req.user?.isPlatformAdmin) {
+    if (userRole !== 'OWNER' && !req.user?.isPlatformAdmin) {
       return res.status(403).json({ error: 'Akses Ditolak: Hanya Akun Owner yang berhak melakukan Factory Reset total.' });
     }
 
@@ -641,7 +703,7 @@ router.post('/full', authenticateToken, async (req: AuthRequest, res: Response) 
     if (!password) {
       return res.status(400).json({ error: 'Kata sandi akun Owner wajib diisi untuk konfirmasi Factory Reset.' });
     }
-    const isAuthValid = await verifyUserSecurityCredentials(userId, password, true);
+    const isAuthValid = await verifyUserSecurityCredentials(userId, password);
     if (!isAuthValid) {
       return res.status(401).json({ error: 'Kata sandi akun Owner tidak cocok. Tindakan Factory Reset dibatalkan demi keamanan data.' });
     }
@@ -779,14 +841,28 @@ router.post('/apply-template', authenticateToken, async (req: AuthRequest, res: 
       return res.status(403).json({ error: 'Akses Ditolak: Hanya Owner / Admin Toko yang berhak mengimpor template usaha.' });
     }
 
-    // If wipe is requested, verify password
+    // Blokir penggantian businessType lintas vertikal lewat apply-template!
+    const currentTenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { businessType: true }
+    });
+    const currentVertical = (currentTenant?.businessType || 'CAFE').toUpperCase();
+    const templateVertical = (template.businessType || 'CAFE').toUpperCase();
+    if (templateVertical !== currentVertical) {
+      return res.status(400).json({
+        error: `Template "${template.name}" (${templateVertical}) tidak sesuai dengan jenis usaha tenant saat ini (${currentVertical}). Gunakan fitur Migrasi Vertikal resmi untuk berpindah tipe usaha.`,
+        code: 'TEMPLATE_VERTICAL_MISMATCH'
+      });
+    }
+
+    // If wipe is requested, verify strict password (no PIN-only)
     if (wipeExistingFirst) {
       if (!password) {
-        return res.status(400).json({ error: 'Kata sandi wajib diisi jika Anda memilih untuk mengosongkan katalog lama.' });
+        return res.status(400).json({ error: 'Kata sandi akun wajib diisi jika Anda memilih untuk mengosongkan katalog lama.' });
       }
-      const isAuthValid = await verifyUserSecurityCredentials(userId, password, false);
+      const isAuthValid = await verifyUserSecurityCredentials(userId, password);
       if (!isAuthValid) {
-        return res.status(401).json({ error: 'Kata sandi / PIN otorisasi salah. Penggantian template dibatalkan.' });
+        return res.status(401).json({ error: 'Kata sandi otorisasi salah. Penggantian template dibatalkan.' });
       }
     }
 
@@ -807,110 +883,152 @@ router.post('/apply-template', authenticateToken, async (req: AuthRequest, res: 
         await tx.ingredient.deleteMany({ where: { tenantId } });
       }
 
-      // 2. Buat Kategori & Sub-kategori
+      // 2. Buat Kategori & Sub-kategori secara Idempoten (cek nama pada tenantId agar aman diulang)
       const categoryMap = new Map<string, number>();
+      let createdCategoriesCount = 0;
       for (const cat of template.categories) {
-        const parentCat = await tx.category.create({
-          data: {
-            tenantId,
-            name: cat.name,
-            printerTarget: cat.printerTarget || 'KITCHEN'
-          }
+        const stationTarget = cat.printerTarget === 'BAR' ? 'BAR' : cat.printerTarget === 'NONE' ? 'NONE' : 'KITCHEN';
+        let parentCat = await tx.category.findFirst({
+          where: { tenantId, name: cat.name, parentId: null, deletedAt: null }
         });
+        if (!parentCat) {
+          parentCat = await tx.category.create({
+            data: {
+              tenantId,
+              name: cat.name,
+              printerTarget: cat.printerTarget || 'KITCHEN',
+              stationTarget
+            }
+          });
+          createdCategoriesCount++;
+        }
         categoryMap.set(cat.name, parentCat.id);
 
         if (cat.subCategories && cat.subCategories.length > 0) {
           for (const sub of cat.subCategories) {
-            const subCat = await tx.category.create({
-              data: {
-                tenantId,
-                name: sub,
-                parentId: parentCat.id,
-                printerTarget: cat.printerTarget || 'KITCHEN'
-              }
+            let subCat = await tx.category.findFirst({
+              where: { tenantId, name: sub, parentId: parentCat.id, deletedAt: null }
             });
+            if (!subCat) {
+              subCat = await tx.category.create({
+                data: {
+                  tenantId,
+                  name: sub,
+                  parentId: parentCat.id,
+                  printerTarget: cat.printerTarget || 'KITCHEN',
+                  stationTarget
+                }
+              });
+              createdCategoriesCount++;
+            }
             categoryMap.set(`${cat.name} > ${sub}`, subCat.id);
           }
         }
       }
 
-      // 3. Buat Bahan Baku (Ingredients)
+      // 3. Buat Bahan Baku (Ingredients) secara Idempoten
       const ingredientMap = new Map<string, number>();
+      let createdIngredientsCount = 0;
       for (const ing of template.ingredients) {
-        const createdIng = await tx.ingredient.create({
-          data: {
-            tenantId,
-            name: ing.name,
-            category: ing.category,
-            unit: ing.unit,
-            stock: ing.stock,
-            minStock: ing.minStock,
-            buyPrice: ing.buyPrice
-          }
+        let existingIng = await tx.ingredient.findFirst({
+          where: { tenantId, name: ing.name, deletedAt: null }
         });
-        ingredientMap.set(ing.name, createdIng.id);
-
-        // Catat stok awal ke IngredientLog
-        if (ing.stock > 0) {
-          await tx.ingredientLog.create({
+        if (!existingIng) {
+          existingIng = await tx.ingredient.create({
             data: {
               tenantId,
-              ingredientId: createdIng.id,
-              change: ing.stock,
-              type: 'Restock',
-              description: `[Starter Template] Saldo stok awal ${template.name}`
+              name: ing.name,
+              category: ing.category,
+              unit: ing.unit,
+              stock: ing.stock,
+              minStock: ing.minStock,
+              buyPrice: ing.buyPrice
             }
           });
+          createdIngredientsCount++;
+
+          // Catat stok awal ke IngredientLog hanya saat pertama kali dibuat
+          if (ing.stock > 0) {
+            await tx.ingredientLog.create({
+              data: {
+                tenantId,
+                ingredientId: existingIng.id,
+                change: ing.stock,
+                type: 'Restock',
+                description: `[Starter Template] Saldo stok awal ${template.name}`
+              }
+            });
+          }
         }
+        ingredientMap.set(ing.name, existingIng.id);
       }
 
-      // 4. Buat Produk & Resep
+      // 4. Buat Produk & Resep secara Idempoten
       let createdProductsCount = 0;
+      let skippedProductsCount = 0;
       for (const prod of template.products) {
         const categoryId = categoryMap.get(prod.categoryName) || Array.from(categoryMap.values())[0];
-        
-        const createdProd = await tx.product.create({
-          data: {
-            tenantId,
-            name: prod.name,
-            categoryId,
-            sellPrice: prod.sellPrice,
-            buyPrice: prod.buyPrice,
-            stock: prod.stock,
-            status: 'Aktif'
-          }
+
+        let targetProd = await tx.product.findFirst({
+          where: { tenantId, name: prod.name, deletedAt: null }
         });
-        createdProductsCount++;
+
+        if (!targetProd) {
+          targetProd = await tx.product.create({
+            data: {
+              tenantId,
+              name: prod.name,
+              categoryId,
+              sellPrice: prod.sellPrice,
+              buyPrice: prod.buyPrice,
+              stock: prod.stock,
+              status: 'Aktif'
+            }
+          });
+          createdProductsCount++;
+        } else {
+          skippedProductsCount++;
+        }
 
         if (prod.recipes && prod.recipes.length > 0) {
           for (const r of prod.recipes) {
             const ingId = ingredientMap.get(r.ingredientName);
             if (ingId) {
-              await tx.recipeItem.create({
-                data: {
-                  productId: createdProd.id,
-                  ingredientId: ingId,
-                  qtyPerServing: r.qtyPerServing
+              const existingRecipe = await tx.recipeItem.findFirst({
+                where: {
+                  productId: targetProd.id,
+                  ingredientId: ingId
                 }
               });
+              if (!existingRecipe) {
+                await tx.recipeItem.create({
+                  data: {
+                    productId: targetProd.id,
+                    ingredientId: ingId,
+                    qtyPerServing: r.qtyPerServing
+                  }
+                });
+              }
             }
           }
         }
       }
 
-      // 5. Buat Meja (Jika ada dan belum memiliki meja)
+      // 5. Buat Meja secara Idempoten per tableNo
       let createdTablesCount = 0;
       if (template.tables && template.tables.length > 0) {
-        const existingTableCount = await tx.table.count({ where: { tenantId } });
-        if (existingTableCount === 0) {
-          for (const tbl of template.tables) {
+        for (const tbl of template.tables) {
+          const existingTable = await tx.table.findFirst({
+            where: { tenantId, tableNo: tbl.tableNo, deletedAt: null }
+          });
+          if (!existingTable) {
             await tx.table.create({
               data: {
                 tenantId,
                 tableNo: tbl.tableNo,
                 name: tbl.name,
                 capacity: tbl.capacity,
-                status: 'Aktif'
+                status: 'AVAILABLE'
               }
             });
             createdTablesCount++;
@@ -918,43 +1036,42 @@ router.post('/apply-template', authenticateToken, async (req: AuthRequest, res: 
         }
       }
 
-      // 6. Buat Tarif Jasa Servis Bengkel (jika template memilikinya)
+      // 6. Buat Tarif Jasa Servis Bengkel secara Idempoten (jika template memilikinya)
       let createdServicesCount = 0;
       if (template.serviceTypes && template.serviceTypes.length > 0) {
         for (const st of template.serviceTypes) {
-          await tx.serviceType.create({
-            data: {
-              tenantId,
-              name: st.name,
-              priceRetail: st.priceRetail,
-              priceMitra: st.priceMitra,
-              priceGrosir: st.priceGrosir,
-              vehicleType: st.vehicleType || 'ALL',
-              commissionValue: Math.round(st.priceRetail * 0.2), // Default 20% komisi jasa
-              commissionType: 'PERCENTAGE',
-              status: 'ACTIVE'
-            }
+          const existingSt = await tx.serviceType.findFirst({
+            where: { tenantId, name: st.name }
           });
-          createdServicesCount++;
+          if (!existingSt) {
+            await tx.serviceType.create({
+              data: {
+                tenantId,
+                name: st.name,
+                priceRetail: st.priceRetail,
+                priceMitra: st.priceMitra,
+                priceGrosir: st.priceGrosir,
+                vehicleType: st.vehicleType || 'ALL',
+                commissionValue: Math.round(st.priceRetail * 0.2), // Default 20% komisi jasa
+                commissionType: 'PERCENTAGE',
+                status: 'ACTIVE'
+              }
+            });
+            createdServicesCount++;
+          }
         }
       }
 
-      // 7. Update businessType tenant jika template memiliki businessType eksplisit
-      if (template.businessType) {
-        await tx.tenant.update({
-          where: { id: tenantId },
-          data: { businessType: template.businessType }
-        });
-        invalidateTenantCache(tenantId);
-      }
-
       return {
-        categoriesCount: categoryMap.size,
-        ingredientsCount: ingredientMap.size,
+        categoriesCount: createdCategoriesCount,
+        totalCategoriesMapped: categoryMap.size,
+        ingredientsCount: createdIngredientsCount,
+        totalIngredientsMapped: ingredientMap.size,
         productsCount: createdProductsCount,
+        skippedProductsCount,
         servicesCount: createdServicesCount,
         tablesCount: createdTablesCount,
-        businessType: template.businessType || 'CAFE'
+        businessType: currentVertical
       };
     });
 
@@ -977,8 +1094,9 @@ router.post('/apply-template', authenticateToken, async (req: AuthRequest, res: 
   }
 });
 
-// In-memory safety cache for pre-restore emergency snapshots
-const preRestoreSnapshots = new Map<string, { snapshot: any; timestamp: Date }>();
+// TTL 24 jam Redis-backed safety cache for pre-restore emergency snapshots
+const PRE_RESTORE_SNAPSHOT_TTL = 24 * 60 * 60;
+const getSnapshotKey = (tenantId: string) => `tenant:pre-restore:${tenantId}`;
 
 /**
  * Helper: Generate complete JSON snapshot of current tenant state
@@ -1047,11 +1165,22 @@ async function captureTenantStateSnapshot(tenantId: string) {
     prisma.laundryOrderItem.findMany({ where: { order: { tenantId } } })
   ]);
 
-  const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_pooos_key';
+  const snapshotData = {
+    categories, products, tables, reservations, customers, pointLogs,
+    orders, orderItems, cashFlows, attendances, settings, shifts, suppliers,
+    ingredients, recipeItems, ingredientLogs, purchaseOrders,
+    debts, debtPayments, leaveRequests, shiftHandovers, kitchenChecklists,
+    // Bengkel
+    workOrders, workOrderParts, workOrderServices, workOrderInvoices,
+    vehicles, serviceTypes, mechanicProfiles, commissionPayouts, partRequests,
+    // Retail
+    productUoms, productPriceTiers, deliveryOrders, deliveryOrderItems,
+    // Laundry
+    laundryOrders, laundryOrderItems
+  };
+
   const exportedAt = new Date().toISOString();
-  const signature = crypto.createHmac('sha256', JWT_SECRET)
-    .update(`${tenantId}:${exportedAt}`)
-    .digest('hex');
+  const { dataHash, signature } = computeSnapshotSignature(tenantId, exportedAt, snapshotData);
 
   return {
     metadata: {
@@ -1059,24 +1188,13 @@ async function captureTenantStateSnapshot(tenantId: string) {
       scope: `TENANT_${tenantId}`,
       sourceTenantId: tenantId,
       businessType,
+      dataHash,
       signature,
       exportedAt,
       schemaVersion: '2026.3',
       isPreRestoreEmergency: true
     },
-    data: {
-      categories, products, tables, reservations, customers, pointLogs,
-      orders, orderItems, cashFlows, attendances, settings, shifts, suppliers,
-      ingredients, recipeItems, ingredientLogs, purchaseOrders,
-      debts, debtPayments, leaveRequests, shiftHandovers, kitchenChecklists,
-      // Bengkel
-      workOrders, workOrderParts, workOrderServices, workOrderInvoices,
-      vehicles, serviceTypes, mechanicProfiles, commissionPayouts, partRequests,
-      // Retail
-      productUoms, productPriceTiers, deliveryOrders, deliveryOrderItems,
-      // Laundry
-      laundryOrders, laundryOrderItems
-    }
+    data: snapshotData
   };
 }
 
@@ -1084,18 +1202,28 @@ async function captureTenantStateSnapshot(tenantId: string) {
  * POST /api/tenant-reset/restore/inspect
  * Memeriksa & memvalidasi file backup JSON sebelum dieksekusi (Dry-Run Inspector)
  */
-router.post('/restore/inspect', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/restore/inspect', authenticateToken, requireRole('SUPERADMIN', 'OWNER'), async (req: AuthRequest, res: Response) => {
   try {
     const { backupPayload } = req.body;
     if (!backupPayload || typeof backupPayload !== 'object') {
       return res.status(400).json({ error: 'Format berkas backup tidak valid (harus berupa objek JSON resmi).' });
     }
 
-    const data = backupPayload.data || backupPayload;
+    // Verifikasi ketat tanda tangan HMAC-SHA256 & integritas isi backup
+    const sigCheck = verifySnapshotSignature(backupPayload);
+    if (!sigCheck.valid) {
+      return res.status(400).json({
+        error: sigCheck.reason || 'Tanda tangan berkas backup tidak valid atau telah dimodifikasi.',
+        code: 'INVALID_BACKUP_SIGNATURE'
+      });
+    }
+
+    const data = backupPayload.data;
     const metadata = backupPayload.metadata || {};
 
-    if (!data || typeof data !== 'object') {
-      return res.status(400).json({ error: 'Berkas JSON tidak memiliki struktur data katalog yang valid.' });
+    const rowLimitError = validateRestoreRowLimits(data);
+    if (rowLimitError) {
+      return res.status(400).json({ error: rowLimitError, code: 'RESTORE_LIMIT_EXCEEDED' });
     }
 
     const currentTenantId = req.user?.tenantId;
@@ -1180,7 +1308,7 @@ router.post('/restore/inspect', authenticateToken, async (req: AuthRequest, res:
  * POST /api/tenant-reset/restore/execute
  * Mengeksekusi pemulihan data dari backup JSON dengan pemetaan relasi ID aman & transaksi atomik
  */
-router.post('/restore/execute', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/restore/execute', authenticateToken, requireRole('SUPERADMIN', 'OWNER'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = req.user?.tenantId;
     const userId = req.user?.id;
@@ -1190,27 +1318,56 @@ router.post('/restore/execute', authenticateToken, async (req: AuthRequest, res:
       return res.status(400).json({ error: 'Sesi login tidak valid atau tenant ID tidak ditemukan.' });
     }
 
-    // 1. Role Check
+    // 1. Role Check (Strict OWNER or Platform Admin)
     const userRole = (req.user?.role || '').toUpperCase();
-    if (!['ADMIN', 'OWNER'].includes(userRole) && !req.user?.isPlatformAdmin) {
-      return res.status(403).json({ error: 'Akses Ditolak: Hanya Akun Owner / Admin yang berhak memulihkan data.' });
+    if (userRole !== 'OWNER' && !req.user?.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Akses Ditolak: Hanya Akun Owner yang berhak memulihkan data.' });
     }
 
-    // 2. Password Challenge
+    // 2. Password Challenge (Strict Password Only)
     if (!password) {
       return res.status(400).json({ error: 'Kata sandi akun Owner wajib diisi untuk konfirmasi pemulihan data.' });
     }
-    const isAuthValid = await verifyUserSecurityCredentials(userId, password, true);
+    const isAuthValid = await verifyUserSecurityCredentials(userId, password);
     if (!isAuthValid) {
       return res.status(401).json({ error: 'Kata sandi akun Owner salah. Pemulihan data dibatalkan demi keamanan.' });
     }
 
-    // 3. Payload Integrity Check
+    // 3. Payload & HMAC Signature Integrity Check
     if (!backupPayload || typeof backupPayload !== 'object') {
       return res.status(400).json({ error: 'Data cadangan tidak valid.' });
     }
-    const data = backupPayload.data || backupPayload;
+    const sigCheck = verifySnapshotSignature(backupPayload);
+    if (!sigCheck.valid) {
+      return res.status(400).json({
+        error: sigCheck.reason || 'Tanda tangan berkas backup tidak valid atau telah dimodifikasi.',
+        code: 'INVALID_BACKUP_SIGNATURE'
+      });
+    }
+
+    const data = backupPayload.data;
     const metadata = backupPayload.metadata || {};
+
+    // 3b. Validasi batas baris pemulihan (anti-DoS / OOM)
+    const rowLimitError = validateRestoreRowLimits(data);
+    if (rowLimitError) {
+      return res.status(400).json({ error: rowLimitError, code: 'RESTORE_LIMIT_EXCEEDED' });
+    }
+
+    // 3c. Validasi kuota produk paket langganan (anti-bypass kuota via restore)
+    const incomingProductsCount = Array.isArray(data.products) ? data.products.length : 0;
+    if (!req.user?.isPlatformAdmin && incomingProductsCount > 0) {
+      const usage = await QuotaService.getInstance().getUsageAndLimits(tenantId);
+      const maxProducts = usage?.quotas?.products?.max ?? 100;
+      if (maxProducts > 0 && incomingProductsCount > maxProducts) {
+        return res.status(403).json({
+          error: `Berkas cadangan berisi ${incomingProductsCount} produk, melebihi kuota maksimal paket Anda (${maxProducts} produk). Silakan upgrade paket terlebih dahulu.`,
+          code: 'QUOTA_EXCEEDED',
+          incomingProductsCount,
+          maxProducts
+        });
+      }
+    }
 
     // 4. Proteksi 1: Tenant Signature Binding & Cross-Tenant Restore Anti-Abuse Check
     const sourceTenantId = metadata.sourceTenantId || (metadata.scope?.startsWith('TENANT_') ? metadata.scope.replace('TENANT_', '') : null);
@@ -1236,7 +1393,11 @@ router.post('/restore/execute', authenticateToken, async (req: AuthRequest, res:
     // 5. Create Pre-Restore Safety Snapshot (Safety Parachute)
     try {
       const emergencySnapshot = await captureTenantStateSnapshot(tenantId);
-      preRestoreSnapshots.set(tenantId, { snapshot: emergencySnapshot, timestamp: new Date() });
+      await setEphemeralJson(
+        getSnapshotKey(tenantId),
+        { snapshot: emergencySnapshot, timestamp: new Date().toISOString() },
+        PRE_RESTORE_SNAPSHOT_TTL
+      );
     } catch (snapErr) {
       console.warn('[Pre-Restore Snapshot Warning]', snapErr);
     }
@@ -1258,7 +1419,7 @@ router.post('/restore/execute', authenticateToken, async (req: AuthRequest, res:
       success: true,
       message: 'Pemulihan data cadangan berhasil! Seluruh relasi menu, bahan, resep, transaksi, dan arus kas telah disinkronkan.',
       stats: restoredStats,
-      hasRollbackAvailable: preRestoreSnapshots.has(tenantId)
+      hasRollbackAvailable: await hasEphemeralKey(getSnapshotKey(tenantId))
     });
   } catch (error: any) {
     console.error('[Tenant Restore Execution Error]', error);
@@ -1339,7 +1500,7 @@ export async function executeTenantRestoreTransaction(
       await tx.ingredient.deleteMany({ where: tenantCondition });
     }
 
-    // b. Restore Categories (Hierarchy Aware)
+    // b. Restore Categories (Hierarchy Aware + preserve stationTarget)
     const categoryMap = new Map<number, number>();
     if (Array.isArray(data.categories)) {
       const parents = data.categories.filter((c: any) => !c.parentId);
@@ -1348,7 +1509,8 @@ export async function executeTenantRestoreTransaction(
           data: {
             tenantId,
             name: cat.name,
-            printerTarget: cat.printerTarget || 'KITCHEN'
+            printerTarget: cat.printerTarget || 'KITCHEN',
+            stationTarget: cat.stationTarget || cat.printerTarget || 'KITCHEN'
           }
         });
         categoryMap.set(cat.id, created.id);
@@ -1362,6 +1524,7 @@ export async function executeTenantRestoreTransaction(
             tenantId,
             name: cat.name,
             printerTarget: cat.printerTarget || 'KITCHEN',
+            stationTarget: cat.stationTarget || cat.printerTarget || 'KITCHEN',
             parentId: newParentId
           }
         });
@@ -1525,23 +1688,25 @@ export async function executeTenantRestoreTransaction(
       }
     }
 
-    // g. Restore Tables
+    // g. Restore Tables (simpan pemetaan tableMap untuk Order & Reservation)
     let restoredTablesCount = 0;
+    const tableMap = new Map<number, number>();
     if (Array.isArray(data.tables)) {
       for (const tbl of data.tables) {
-        await tx.table.create({
+        const createdTbl = await tx.table.create({
           data: {
             tenantId,
             tableNo: tbl.tableNo,
             name: tbl.name || null,
             capacity: Number(tbl.capacity) || 2,
-            status: tbl.status || 'Aktif',
+            status: tbl.status || 'AVAILABLE',
             qrUrl: tbl.qrUrl || null,
             posX: Number(tbl.posX) || 10,
             posY: Number(tbl.posY) || 10,
             shape: tbl.shape || 'square'
           }
         });
+        if (tbl.id !== undefined) tableMap.set(tbl.id, createdTbl.id);
         restoredTablesCount++;
       }
     }
@@ -1611,12 +1776,20 @@ export async function executeTenantRestoreTransaction(
       }
     }
 
+    // Ambil daftar userId valid milik tenant ini untuk validasi kepemilikan mechanicProfiles / attendances
+    const tenantMembers = await tx.tenantMembership.findMany({
+      where: { tenantId, status: 'ACTIVE' },
+      select: { userId: true }
+    });
+    const validTenantUserIds = new Set<number>([userId, ...tenantMembers.map(m => m.userId)]);
+
     if (Array.isArray(data.mechanicProfiles)) {
       for (const mp of data.mechanicProfiles) {
+        const safeUserId = (mp.userId && validTenantUserIds.has(Number(mp.userId))) ? Number(mp.userId) : userId;
         await tx.mechanicProfile.create({
           data: {
             tenantId,
-            userId: mp.userId || userId,
+            userId: safeUserId,
             specialization: mp.specialization || 'Mekanik Umum',
             commissionRate: Number(mp.commissionRate) || 0,
             commissionType: mp.commissionType || 'PERCENT',
@@ -1627,17 +1800,55 @@ export async function executeTenantRestoreTransaction(
       }
     }
 
+    // h2. If FULL_OVERWRITE: Restore Reservations (mapped ke tableMap)
+    const reservationMap = new Map<number, number>();
+    if (mode === 'FULL_OVERWRITE' && Array.isArray(data.reservations)) {
+      for (const resv of data.reservations) {
+        const mappedTableId = resv.tableId ? tableMap.get(resv.tableId) : undefined;
+        if (!mappedTableId) continue;
+        const createdResv = await tx.reservation.create({
+          data: {
+            tenantId,
+            customerName: resv.customerName || 'Tamu',
+            phone: resv.phone || '-',
+            date: resv.date || new Date().toISOString().slice(0, 10),
+            time: resv.time || '12:00',
+            tableId: mappedTableId,
+            guests: Number(resv.guests) || 2,
+            dpAmount: Number(resv.dpAmount) || 0,
+            paymentMethod: resv.paymentMethod || 'Transfer',
+            status: resv.status || 'Booking',
+            dpRefundStatus: resv.dpRefundStatus || 'NONE',
+            notes: resv.notes || null,
+            checkedInAt: resv.checkedInAt ? new Date(resv.checkedInAt) : null,
+            cancelledAt: resv.cancelledAt ? new Date(resv.cancelledAt) : null
+          }
+        }).catch(() => null);
+        if (createdResv && resv.id !== undefined) {
+          reservationMap.set(resv.id, createdResv.id);
+        }
+      }
+    }
+
     // i. If FULL_OVERWRITE: Restore Orders & Transactions
     let restoredOrdersCount = 0;
+    const orderMap = new Map<number, number>();
     if (mode === 'FULL_OVERWRITE' && Array.isArray(data.orders)) {
       for (const ord of data.orders) {
         const mappedCustomerId = ord.customerId ? (customerMap.get(ord.customerId) || null) : null;
+        const mappedTableId = ord.tableId ? (tableMap.get(ord.tableId) || null) : null;
+        const mappedReservationId = ord.reservationId ? (reservationMap.get(ord.reservationId) || null) : null;
         const createdOrder = await tx.order.create({
           data: {
             tenantId,
             orderNumber: ord.orderNumber,
             customerName: ord.customerName || 'Pelanggan',
+            customerPhone: ord.customerPhone || null,
             customerId: mappedCustomerId,
+            tableId: mappedTableId,
+            reservationId: mappedReservationId,
+            dpApplied: Number(ord.dpApplied) || 0,
+            orderType: ord.orderType || 'Dine In',
             subtotal: Number(ord.subtotal) || 0,
             tax: Number(ord.tax) || 0,
             serviceCharge: Number(ord.serviceCharge) || 0,
@@ -1648,10 +1859,11 @@ export async function executeTenantRestoreTransaction(
             kdsStatus: ord.kdsStatus || 'Served',
             servedAt: ord.servedAt ? new Date(ord.servedAt) : null,
             paidAt: ord.paidAt ? new Date(ord.paidAt) : (ord.status === 'Paid' ? new Date(ord.createdAt || Date.now()) : null),
-            userId: userId,
+            userId: (ord.userId && validTenantUserIds.has(Number(ord.userId))) ? Number(ord.userId) : userId,
             createdAt: ord.createdAt ? new Date(ord.createdAt) : new Date()
           }
         });
+        if (ord.id !== undefined) orderMap.set(ord.id, createdOrder.id);
         restoredOrdersCount++;
 
         // Restore associated OrderItems
@@ -1669,11 +1881,75 @@ export async function executeTenantRestoreTransaction(
                   buyPrice: Number(item.buyPrice) || 0,
                   qty: Number(item.qty) || 1,
                   subtotal: Number(item.subtotal) || 0,
-                  notes: item.notes || null
+                  notes: item.notes || null,
+                  stationTarget: item.stationTarget || 'KITCHEN',
+                  kdsStatus: item.kdsStatus || 'Served'
                 }
               });
             }
           }
+        }
+      }
+    }
+
+    // i2. If FULL_OVERWRITE: Restore Attendances & Debts
+    if (mode === 'FULL_OVERWRITE' && Array.isArray(data.attendances)) {
+      for (const att of data.attendances) {
+        const safeUserId = (att.userId && validTenantUserIds.has(Number(att.userId))) ? Number(att.userId) : userId;
+        await tx.attendance.create({
+          data: {
+            tenantId,
+            userId: safeUserId,
+            date: att.date || new Date().toISOString().slice(0, 10),
+            clockIn: att.clockIn ? new Date(att.clockIn) : new Date(),
+            clockOut: att.clockOut ? new Date(att.clockOut) : null,
+            shiftName: att.shiftName || null,
+            status: att.status || 'Hadir',
+            lateMinutes: Number(att.lateMinutes) || 0,
+            notes: att.notes || null
+          }
+        }).catch(() => null);
+      }
+    }
+
+    if (mode === 'FULL_OVERWRITE' && Array.isArray(data.debts)) {
+      const debtMap = new Map<number, number>();
+      for (const d of data.debts) {
+        const mappedCustId = d.customerId ? customerMap.get(d.customerId) : undefined;
+        if (!mappedCustId) continue;
+        const mappedOrdId = d.orderId ? (orderMap.get(d.orderId) || null) : null;
+        const createdDebt = await tx.debt.create({
+          data: {
+            tenantId,
+            customerId: mappedCustId,
+            orderId: mappedOrdId,
+            amount: Number(d.amount) || 0,
+            remaining: Number(d.remaining) || 0,
+            status: d.status || 'Belum Lunas',
+            dueDate: d.dueDate ? new Date(d.dueDate) : null,
+            notes: d.notes || null,
+            createdAt: d.createdAt ? new Date(d.createdAt) : new Date()
+          }
+        }).catch(() => null);
+        if (createdDebt && d.id !== undefined) {
+          debtMap.set(d.id, createdDebt.id);
+        }
+      }
+      if (Array.isArray(data.debtPayments)) {
+        for (const dp of data.debtPayments) {
+          const mappedDebtId = debtMap.get(dp.debtId);
+          if (!mappedDebtId) continue;
+          const safeUserId = (dp.userId && validTenantUserIds.has(Number(dp.userId))) ? Number(dp.userId) : userId;
+          await tx.debtPayment.create({
+            data: {
+              tenantId,
+              debtId: mappedDebtId,
+              amountPaid: Number(dp.amountPaid) || 0,
+              paymentMethod: dp.paymentMethod || 'Tunai',
+              userId: safeUserId,
+              createdAt: dp.createdAt ? new Date(dp.createdAt) : new Date()
+            }
+          }).catch(() => null);
         }
       }
     }
@@ -1920,7 +2196,7 @@ export async function executeTenantRestoreTransaction(
  * POST /api/tenant-reset/rollback
  * Mengembalikan toko ke kondisi darurat tepat sebelum restore terakhir dijalankan
  */
-router.post('/rollback', authenticateToken, async (req: AuthRequest, res: Response) => {
+router.post('/rollback', authenticateToken, requireRole('SUPERADMIN', 'OWNER'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = req.user?.tenantId;
     const userId = req.user?.id;
@@ -1930,7 +2206,12 @@ router.post('/rollback', authenticateToken, async (req: AuthRequest, res: Respon
       return res.status(400).json({ error: 'Sesi login tidak valid atau tenant ID tidak ditemukan.' });
     }
 
-    const cached = preRestoreSnapshots.get(tenantId);
+    const userRole = (req.user?.role || '').toUpperCase();
+    if (userRole !== 'OWNER' && !req.user?.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Akses Ditolak: Hanya Akun Owner yang berhak melakukan rollback darurat.' });
+    }
+
+    const cached = await getEphemeralJson<{ snapshot: any; timestamp: string }>(getSnapshotKey(tenantId));
     if (!cached || !cached.snapshot) {
       return res.status(404).json({ error: 'Tidak ada snapshot darurat pra-pemulihan yang tersimpan untuk toko ini.' });
     }
@@ -1938,14 +2219,14 @@ router.post('/rollback', authenticateToken, async (req: AuthRequest, res: Respon
     if (!password) {
       return res.status(400).json({ error: 'Kata sandi akun Owner wajib diisi untuk konfirmasi Rollback.' });
     }
-    const isAuthValid = await verifyUserSecurityCredentials(userId, password, true);
+    const isAuthValid = await verifyUserSecurityCredentials(userId, password);
     if (!isAuthValid) {
       return res.status(401).json({ error: 'Kata sandi akun Owner salah. Rollback dibatalkan.' });
     }
 
     // Re-run actual restore using the emergency snapshot
     const emergencyPayload = cached.snapshot;
-    preRestoreSnapshots.delete(tenantId);
+    await deleteEphemeralKey(getSnapshotKey(tenantId));
 
     const rollbackData = emergencyPayload.data || emergencyPayload;
     const restoredStats = await executeTenantRestoreTransaction(tenantId, userId, rollbackData, 'FULL_OVERWRITE');
@@ -1966,6 +2247,127 @@ router.post('/rollback', authenticateToken, async (req: AuthRequest, res: Respon
   } catch (error: any) {
     console.error('[Tenant Rollback Error]', error);
     res.status(500).json({ error: error?.message || 'Gagal melakukan rollback data' });
+  }
+});
+
+/**
+ * GET /api/tenant-reset/export
+ * Ekspor mandiri seluruh data tenant (Katalog, Resep, Bahan Baku, Meja, Pesanan, Kas, Shift, Pengaturan)
+ * dalam format JSON standar backup. Tetap dapat diakses meskipun masa langganan sedang Read-Only.
+ */
+router.get('/export', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const tenantId = req.user?.tenantId;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Sesi login tidak valid atau tenant ID tidak ditemukan.', code: 'MISSING_TENANT_CONTEXT' });
+    }
+
+    const userRole = (req.user?.role || '').toUpperCase();
+    if (!['ADMIN', 'OWNER', 'MANAGER'].includes(userRole) && !req.user?.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Akses Ditolak: Hanya Owner / Manajer yang berhak mengekspor data lengkap toko.' });
+    }
+
+    const snapshot = await captureTenantStateSnapshot(tenantId);
+
+    await AuditLogger.log({
+      tenantId,
+      action: 'TENANT_DATA_EXPORT',
+      resource: 'SETTINGS',
+      description: `Owner/Manajer mengekspor cadangan lengkap data tenant (${snapshot.data.products?.length || 0} produk, ${snapshot.data.orders?.length || 0} transaksi).`,
+      severity: 'INFO'
+    }, req);
+
+    return res.json({
+      success: true,
+      ...snapshot
+    });
+  } catch (error: any) {
+    console.error('[Tenant Export Error]', error);
+    return res.status(500).json({ error: error?.message || 'Gagal mengekspor data tenant.' });
+  }
+});
+
+/**
+ * POST /api/tenant-reset/delete-account
+ * Hak tenant untuk menghapus seluruh data bisnisnya secara mandiri & menonaktifkan akun (Right to Erasure).
+ */
+router.post('/delete-account', authenticateToken, requireRole('SUPERADMIN', 'OWNER'), async (req: AuthRequest, res: Response) => {
+  try {
+    const tenantId = req.user?.tenantId;
+    const userId = req.user?.id;
+    const { confirmation, password } = req.body;
+
+    if (!tenantId || !userId) {
+      return res.status(400).json({ error: 'Sesi login tidak valid atau tenant ID tidak ditemukan.' });
+    }
+
+    const userRole = (req.user?.role || '').toUpperCase();
+    if (userRole !== 'OWNER' && !req.user?.isPlatformAdmin) {
+      return res.status(403).json({ error: 'Akses Ditolak: Hanya Pemilik (Owner) yang dapat menghapus akun dan seluruh data bisnis.' });
+    }
+
+    if (confirmation !== 'HAPUS-AKUN-PERMANEN') {
+      return res.status(400).json({
+        error: 'Teks konfirmasi tidak sesuai. Ketik "HAPUS-AKUN-PERMANEN" dengan huruf kapital untuk mengonfirmasi penghapusan.'
+      });
+    }
+
+    if (!password) {
+      return res.status(400).json({ error: 'Kata sandi akun Owner wajib diisi untuk konfirmasi penghapusan akun.' });
+    }
+
+    const isAuthValid = await verifyUserSecurityCredentials(userId, password);
+    if (!isAuthValid) {
+      return res.status(401).json({ error: 'Kata sandi akun Owner salah. Penghapusan akun dibatalkan.' });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      const orders = await tx.order.findMany({ where: { tenantId }, select: { id: true } });
+      const orderIds = orders.map(o => o.id);
+      if (orderIds.length > 0) {
+        await tx.orderItem.deleteMany({ where: { orderId: { in: orderIds } } });
+        await tx.paymentTransaction.deleteMany({ where: { orderId: { in: orderIds } } });
+      }
+      await tx.order.deleteMany({ where: { tenantId } });
+      await tx.cashFlow.deleteMany({ where: { tenantId } });
+      await tx.shift.deleteMany({ where: { tenantId } });
+      await tx.attendance.deleteMany({ where: { tenantId } });
+      await tx.reservation.deleteMany({ where: { tenantId } });
+      await tx.debtPayment.deleteMany({ where: { tenantId } });
+      await tx.debt.deleteMany({ where: { tenantId } });
+      await tx.kitchenChecklist.deleteMany({ where: { tenantId } });
+      await tx.shiftHandover.deleteMany({ where: { tenantId } });
+      await tx.wasteLog.deleteMany({ where: { tenantId } });
+      await tx.ingredientLog.deleteMany({ where: { tenantId } });
+      await tx.drinkModifier.deleteMany({ where: { tenantId } });
+      await tx.recipeItem.deleteMany({ where: { product: { tenantId } } });
+      await tx.product.deleteMany({ where: { tenantId } });
+      await tx.category.deleteMany({ where: { tenantId } });
+      await tx.ingredient.deleteMany({ where: { tenantId } });
+      await tx.table.deleteMany({ where: { tenantId } });
+      await tx.customer.deleteMany({ where: { tenantId } });
+      await tx.supplier.deleteMany({ where: { tenantId } });
+
+      // Nonaktifkan tenant & seluruh membership
+      await tx.tenantMembership.updateMany({
+        where: { tenantId },
+        data: { status: 'SUSPENDED' }
+      });
+      await tx.tenant.update({
+        where: { id: tenantId },
+        data: { status: 'INACTIVE' }
+      });
+    });
+
+    invalidateTenantCache(tenantId);
+
+    return res.json({
+      success: true,
+      message: 'Seluruh data operasional bisnis Anda telah dihapus secara permanen dan akun tenant telah dinonaktifkan.'
+    });
+  } catch (error: any) {
+    console.error('[Tenant Delete Account Error]', error);
+    return res.status(500).json({ error: error?.message || 'Gagal menghapus data dan akun tenant.' });
   }
 });
 

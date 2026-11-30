@@ -78,7 +78,7 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
         name: '',
         username: '',
         password: '',
-        pin: '123456',
+        pin: '',
         role: 'CASHIER',
         roleId: 'role-system-cashier',
         employmentType: 'FULL_TIME',
@@ -227,9 +227,9 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-1.5">
-                  PIN Absensi &amp; Ganti Kasir {initialData && <span className="text-[10px] text-slate-400 font-normal lowercase">(opsional)</span>}
+                  PIN Absensi &amp; Ganti Kasir {initialData ? <span className="text-[10px] text-slate-400 font-normal lowercase">(kosongkan jika tak diubah)</span> : <span className="text-[10px] text-slate-400 font-normal lowercase">(kosongkan = acak)</span>}
                 </label>
-                <input type="password" name="pin" maxLength={8} className="form-control font-mono tracking-widest text-center" placeholder="123456" value={formData.pin} onChange={handleChange} required={!initialData} />
+                <input type="password" name="pin" maxLength={8} className="form-control font-mono tracking-widest text-center" placeholder={initialData ? '••••••' : '4-8 digit (opsional)'} value={formData.pin} onChange={handleChange} />
               </div>
             </div>
 

@@ -2,6 +2,7 @@ import prisma from '../db';
 import { invalidateTenantCache } from '../middlewares/tenantResolver';
 import { emitToTenant } from '../index';
 import { AuditLogger } from './AuditLogger';
+import { featureService } from './FeatureService';
 
 export interface SubscriptionAuditSummary {
   invoicesGenerated: number;
@@ -47,60 +48,64 @@ export class SubscriptionCronService {
     });
 
     for (const sub of expiringSubs) {
-      // Periksa apakah sudah ada invoice UNPAID untuk subscription ini
-      const existingUnpaidInvoice = await prisma.invoice.findFirst({
-        where: {
-          tenantId: sub.tenantId,
-          status: 'UNPAID',
-          createdAt: {
-            gte: new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000) // dalam 14 hari terakhir
-          }
-        }
-      });
-
-      if (!existingUnpaidInvoice && sub.plan) {
-        const dateStr = now.toISOString().slice(0, 7).replace('-', '');
-        const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-        const invoiceNumber = `INV-${dateStr}-${randomSuffix}`;
-        const amount = sub.amount > 0 ? sub.amount : sub.plan.priceMonthly;
-
-        const newInvoice = await prisma.invoice.create({
-          data: {
-            invoiceNumber,
+      try {
+        // Periksa apakah sudah ada invoice UNPAID untuk subscription ini
+        const existingUnpaidInvoice = await prisma.invoice.findFirst({
+          where: {
             tenantId: sub.tenantId,
-            subscriptionId: sub.id,
-            planId: sub.planId,
-            amount,
-            taxAmount: 0,
-            totalAmount: amount,
             status: 'UNPAID',
-            dueDate: sub.currentPeriodEnd,
-            paymentMethod: 'MIDTRANS_SNAP'
+            createdAt: {
+              gte: new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000) // dalam 14 hari terakhir
+            }
           }
         });
 
-        // Buat PaymentTransaction PENDING untuk Midtrans Snap
-        await prisma.paymentTransaction.create({
-          data: {
-            tenantId: sub.tenantId,
-            invoiceId: newInvoice.id,
-            gateway: 'MIDTRANS',
-            gatewayOrderId: `SAAS-${invoiceNumber}`,
-            amount,
-            status: 'PENDING'
-          }
-        });
+        if (!existingUnpaidInvoice && sub.plan) {
+          const dateStr = now.toISOString().slice(0, 7).replace('-', '');
+          const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+          const invoiceNumber = `INV-${dateStr}-${randomSuffix}`;
+          const amount = sub.amount > 0 ? sub.amount : sub.plan.priceMonthly;
 
-        // Notifikasi via Socket.IO ke room tenant
-        emitToTenant(sub.tenantId, 'subscription:invoice_created', {
-          invoiceNumber: newInvoice.invoiceNumber,
-          dueDate: newInvoice.dueDate,
-          totalAmount: newInvoice.totalAmount,
-          planName: sub.plan.name
-        });
+          const newInvoice = await prisma.invoice.create({
+            data: {
+              invoiceNumber,
+              tenantId: sub.tenantId,
+              subscriptionId: sub.id,
+              planId: sub.planId,
+              amount,
+              taxAmount: 0,
+              totalAmount: amount,
+              status: 'UNPAID',
+              dueDate: sub.currentPeriodEnd,
+              paymentMethod: 'MIDTRANS_SNAP'
+            }
+          });
 
-        count++;
-        console.log(`[SubscriptionCron] Auto-generated invoice ${invoiceNumber} for tenant ${sub.tenant.name}`);
+          // Buat PaymentTransaction PENDING untuk Midtrans Snap
+          await prisma.paymentTransaction.create({
+            data: {
+              tenantId: sub.tenantId,
+              invoiceId: newInvoice.id,
+              gateway: 'MIDTRANS',
+              gatewayOrderId: `SAAS-${invoiceNumber}`,
+              amount,
+              status: 'PENDING'
+            }
+          });
+
+          // Notifikasi via Socket.IO ke room tenant
+          emitToTenant(sub.tenantId, 'subscription:invoice_created', {
+            invoiceNumber: newInvoice.invoiceNumber,
+            dueDate: newInvoice.dueDate,
+            totalAmount: newInvoice.totalAmount,
+            planName: sub.plan.name
+          });
+
+          count++;
+          console.log(`[SubscriptionCron] Auto-generated invoice ${invoiceNumber} for tenant ${sub.tenant.name}`);
+        }
+      } catch (tenantErr: any) {
+        console.error(`[SubscriptionCron] Gagal memproses expiring subscription untuk tenant ${sub.tenantId}:`, tenantErr?.message || tenantErr);
       }
     }
 
@@ -127,63 +132,68 @@ export class SubscriptionCronService {
     });
 
     for (const tenant of expiredTrials) {
-      await prisma.tenant.update({
-        where: { id: tenant.id },
-        data: { status: 'GRACE_PERIOD' }
-      });
+      try {
+        await prisma.tenant.update({
+          where: { id: tenant.id },
+          data: { status: 'GRACE_PERIOD' }
+        });
 
-      // Invalidate cache
-      invalidateTenantCache(tenant.id);
+        // Invalidate tenant & feature cache seketika
+        await invalidateTenantCache(tenant.id);
+        featureService.clearCache(tenant.id);
 
-      // Pastikan ada invoice untuk aktivasi jika belum pernah dibuat
-      const existingInvoice = await prisma.invoice.findFirst({
-        where: { tenantId: tenant.id, status: 'UNPAID' }
-      });
+        // Pastikan ada invoice untuk aktivasi jika belum pernah dibuat
+        const existingInvoice = await prisma.invoice.findFirst({
+          where: { tenantId: tenant.id, status: 'UNPAID' }
+        });
 
-      if (!existingInvoice) {
-        const plan = tenant.plan || await prisma.plan.findFirst({ where: { isActive: true } });
-        if (plan) {
-          const dateStr = now.toISOString().slice(0, 7).replace('-', '');
-          const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-          const invoiceNumber = `INV-${dateStr}-${randomSuffix}`;
-          const amount = plan.priceMonthly;
+        if (!existingInvoice) {
+          const plan = tenant.plan || await prisma.plan.findFirst({ where: { isActive: true } });
+          if (plan) {
+            const dateStr = now.toISOString().slice(0, 7).replace('-', '');
+            const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+            const invoiceNumber = `INV-${dateStr}-${randomSuffix}`;
+            const amount = plan.priceMonthly;
 
-          const inv = await prisma.invoice.create({
-            data: {
-              invoiceNumber,
-              tenantId: tenant.id,
-              planId: plan.id,
-              amount,
-              taxAmount: 0,
-              totalAmount: amount,
-              status: 'UNPAID',
-              dueDate: new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000), // 3 hari jatuh tempo
-              paymentMethod: 'MIDTRANS_SNAP'
-            }
-          });
+            const inv = await prisma.invoice.create({
+              data: {
+                invoiceNumber,
+                tenantId: tenant.id,
+                planId: plan.id,
+                amount,
+                taxAmount: 0,
+                totalAmount: amount,
+                status: 'UNPAID',
+                dueDate: new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000), // 3 hari jatuh tempo
+                paymentMethod: 'MIDTRANS_SNAP'
+              }
+            });
 
-          await prisma.paymentTransaction.create({
-            data: {
-              tenantId: tenant.id,
-              invoiceId: inv.id,
-              gateway: 'MIDTRANS',
-              gatewayOrderId: `SAAS-${invoiceNumber}`,
-              amount,
-              status: 'PENDING'
-            }
-          });
+            await prisma.paymentTransaction.create({
+              data: {
+                tenantId: tenant.id,
+                invoiceId: inv.id,
+                gateway: 'MIDTRANS',
+                gatewayOrderId: `SAAS-${invoiceNumber}`,
+                amount,
+                status: 'PENDING'
+              }
+            });
+          }
         }
+
+        // Notifikasi real-time
+        emitToTenant(tenant.id, 'tenant:status_changed', {
+          status: 'GRACE_PERIOD',
+          reason: 'TRIAL_EXPIRED',
+          daysLeft: 3
+        });
+
+        count++;
+        console.log(`[SubscriptionCron] Trial expired for tenant ${tenant.name} -> GRACE_PERIOD`);
+      } catch (tenantErr: any) {
+        console.error(`[SubscriptionCron] Gagal memproses expired trial untuk tenant ${tenant.id}:`, tenantErr?.message || tenantErr);
       }
-
-      // Notifikasi real-time
-      emitToTenant(tenant.id, 'tenant:status_changed', {
-        status: 'GRACE_PERIOD',
-        reason: 'TRIAL_EXPIRED',
-        daysLeft: 3
-      });
-
-      count++;
-      console.log(`[SubscriptionCron] Trial expired for tenant ${tenant.name} -> GRACE_PERIOD`);
     }
 
     return count;
@@ -210,29 +220,34 @@ export class SubscriptionCronService {
     });
 
     for (const sub of expiredSubs) {
-      await prisma.subscription.update({
-        where: { id: sub.id },
-        data: { status: 'PAST_DUE' }
-      });
-
-      // Update tenant status menjadi GRACE_PERIOD jika masih ACTIVE
-      if (sub.tenant && sub.tenant.status === 'ACTIVE') {
-        await prisma.tenant.update({
-          where: { id: sub.tenantId },
-          data: { status: 'GRACE_PERIOD' }
+      try {
+        await prisma.subscription.update({
+          where: { id: sub.id },
+          data: { status: 'PAST_DUE' }
         });
 
-        invalidateTenantCache(sub.tenantId);
+        // Update tenant status menjadi GRACE_PERIOD jika masih ACTIVE
+        if (sub.tenant && sub.tenant.status === 'ACTIVE') {
+          await prisma.tenant.update({
+            where: { id: sub.tenantId },
+            data: { status: 'GRACE_PERIOD' }
+          });
 
-        emitToTenant(sub.tenantId, 'tenant:status_changed', {
-          status: 'GRACE_PERIOD',
-          reason: 'SUBSCRIPTION_EXPIRED',
-          daysLeft: 3
-        });
+          await invalidateTenantCache(sub.tenantId);
+          featureService.clearCache(sub.tenantId);
+
+          emitToTenant(sub.tenantId, 'tenant:status_changed', {
+            status: 'GRACE_PERIOD',
+            reason: 'SUBSCRIPTION_EXPIRED',
+            daysLeft: 3
+          });
+        }
+
+        count++;
+        console.log(`[SubscriptionCron] Subscription expired for tenant ${sub.tenant?.name} -> PAST_DUE & GRACE_PERIOD`);
+      } catch (tenantErr: any) {
+        console.error(`[SubscriptionCron] Gagal memproses expired subscription untuk tenant ${sub.tenantId}:`, tenantErr?.message || tenantErr);
       }
-
-      count++;
-      console.log(`[SubscriptionCron] Subscription expired for tenant ${sub.tenant?.name} -> PAST_DUE & GRACE_PERIOD`);
     }
 
     return count;
@@ -260,49 +275,54 @@ export class SubscriptionCronService {
     });
 
     for (const tenant of graceTenants) {
-      // Tentukan waktu dasar berakhirnya akses
-      const latestSub = tenant.subscriptions[0];
-      const expiryBase = latestSub?.currentPeriodEnd || tenant.trialEndsAt || tenant.updatedAt;
+      try {
+        // Tentukan waktu dasar berakhirnya akses
+        const latestSub = tenant.subscriptions[0];
+        const expiryBase = latestSub?.currentPeriodEnd || tenant.trialEndsAt || tenant.updatedAt;
 
-      const elapsedMs = now.getTime() - expiryBase.getTime();
+        const elapsedMs = now.getTime() - expiryBase.getTime();
 
-      // Jika telah melewati grace period toleransi (3 hari)
-      if (elapsedMs >= cutoffThresholdMs) {
-        await prisma.tenant.update({
-          where: { id: tenant.id },
-          data: { status: 'SUSPENDED' }
-        });
-
-        // Set status subscription menjadi EXPIRED
-        if (latestSub && latestSub.status === 'PAST_DUE') {
-          await prisma.subscription.update({
-            where: { id: latestSub.id },
-            data: { status: 'EXPIRED' }
+        // Jika telah melewati grace period toleransi (3 hari)
+        if (elapsedMs >= cutoffThresholdMs) {
+          await prisma.tenant.update({
+            where: { id: tenant.id },
+            data: { status: 'SUSPENDED' }
           });
+
+          // Set status subscription menjadi EXPIRED
+          if (latestSub && latestSub.status === 'PAST_DUE') {
+            await prisma.subscription.update({
+              where: { id: latestSub.id },
+              data: { status: 'EXPIRED' }
+            });
+          }
+
+          // Invalidate tenant & feature cache seketika
+          await invalidateTenantCache(tenant.id);
+          featureService.clearCache(tenant.id);
+
+          // Audit log platform
+          await AuditLogger.log({
+            tenantId: null, // Platform-level
+            action: 'TENANT_AUTO_SUSPENDED',
+            resource: 'SUBSCRIPTION_CRON',
+            resourceId: tenant.id,
+            description: `Penangguhan otomatis tenant ${tenant.name} karena masa tenggang pembayaran (${graceDays} hari) habis.`,
+            severity: 'CRITICAL'
+          });
+
+          // Notifikasi pemblokiran real-time ke room tenant kasir & dashboard
+          emitToTenant(tenant.id, 'tenant:suspended', {
+            message: 'Masa tenggang langganan telah berakhir. Akses kasir dinonaktifkan sementara.',
+            tenantId: tenant.id,
+            tenantName: tenant.name
+          });
+
+          count++;
+          console.log(`[SubscriptionCron] Tenant ${tenant.name} AUTO-SUSPENDED after ${graceDays} days grace period.`);
         }
-
-        // Invalidate tenant cache seketika
-        invalidateTenantCache(tenant.id);
-
-        // Audit log platform
-        await AuditLogger.log({
-          tenantId: null, // Platform-level
-          action: 'TENANT_AUTO_SUSPENDED',
-          resource: 'SUBSCRIPTION_CRON',
-          resourceId: tenant.id,
-          description: `Penangguhan otomatis tenant ${tenant.name} karena masa tenggang pembayaran (${graceDays} hari) habis.`,
-          severity: 'CRITICAL'
-        });
-
-        // Notifikasi pemblokiran real-time ke room tenant kasir & dashboard
-        emitToTenant(tenant.id, 'tenant:suspended', {
-          message: 'Masa tenggang langganan telah berakhir. Akses kasir dinonaktifkan sementara.',
-          tenantId: tenant.id,
-          tenantName: tenant.name
-        });
-
-        count++;
-        console.log(`[SubscriptionCron] Tenant ${tenant.name} AUTO-SUSPENDED after ${graceDays} days grace period.`);
+      } catch (tenantErr: any) {
+        console.error(`[SubscriptionCron] Gagal memproses grace period cutoff untuk tenant ${tenant.id}:`, tenantErr?.message || tenantErr);
       }
     }
 

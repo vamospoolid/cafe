@@ -75,16 +75,16 @@ export class DemoSeederService {
       });
     }
 
-    // 3. Setup Layout Meja Resto
+    // 3. Setup Layout Meja Resto (Kanvas tetap 1200x720, anti-overlap per zona)
     const tablesData = [
-      { tableNo: '01', name: 'Meja Depan Kaca 1', capacity: 2, posX: 15, posY: 20, shape: 'square' },
-      { tableNo: '02', name: 'Meja Depan Kaca 2', capacity: 2, posX: 35, posY: 20, shape: 'square' },
-      { tableNo: '03', name: 'Meja Tengah Family 3', capacity: 4, posX: 60, posY: 20, shape: 'square' },
-      { tableNo: '04', name: 'Meja Tengah Family 4', capacity: 4, posX: 80, posY: 20, shape: 'square' },
-      { tableNo: '05', name: 'Booth VIP Ramen 5', capacity: 6, posX: 15, posY: 65, shape: 'square' },
-      { tableNo: '06', name: 'Booth VIP Ramen 6', capacity: 6, posX: 40, posY: 65, shape: 'square' },
-      { tableNo: 'BAR-1', name: 'Bar Counter Seat 1', capacity: 1, posX: 68, posY: 70, shape: 'circle' },
-      { tableNo: 'BAR-2', name: 'Bar Counter Seat 2', capacity: 1, posX: 82, posY: 70, shape: 'circle' }
+      { tableNo: '01', name: 'Meja Depan Kaca 1', capacity: 2, posX: 3.0, posY: 4.5, shape: 'square' },
+      { tableNo: '02', name: 'Meja Depan Kaca 2', capacity: 2, posX: 16.0, posY: 4.5, shape: 'square' },
+      { tableNo: '03', name: 'Meja Tengah Family 3', capacity: 4, posX: 29.0, posY: 4.5, shape: 'square' },
+      { tableNo: '04', name: 'Meja Tengah Family 4', capacity: 4, posX: 42.0, posY: 4.5, shape: 'square' },
+      { tableNo: '05', name: 'Booth VIP Cafe 5', capacity: 6, posX: 73.0, posY: 4.5, shape: 'square' },
+      { tableNo: '06', name: 'Booth VIP Cafe 6', capacity: 6, posX: 86.0, posY: 4.5, shape: 'square' },
+      { tableNo: 'BAR-1', name: 'Bar Counter Seat 1', capacity: 1, posX: 73.0, posY: 54.0, shape: 'circle' },
+      { tableNo: 'BAR-2', name: 'Bar Counter Seat 2', capacity: 1, posX: 86.0, posY: 54.0, shape: 'circle' }
     ];
 
     for (const tb of tablesData) {
@@ -97,7 +97,7 @@ export class DemoSeederService {
             tableNo: tb.tableNo,
             name: tb.name,
             capacity: tb.capacity,
-            status: 'Aktif',
+            status: 'AVAILABLE',
             posX: tb.posX,
             posY: tb.posY,
             shape: tb.shape

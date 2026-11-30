@@ -156,7 +156,7 @@ const LoginView = () => {
       }
 
       if (posContext) {
-        posContext.login(data.user, data.token);
+        posContext.login(data.user, data.token, data.refreshToken);
         navigate('/dashboard', { replace: true });
       }
     } catch (err: any) {

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useContext } from 'react';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 import { 
   Sparkles, 
   Check, 
@@ -233,7 +234,7 @@ export const SaaSPlanManager: React.FC = () => {
         await fetchAllData();
         setSubTab('invoices');
         if (data.snapRedirectUrl) {
-          window.open(data.snapRedirectUrl, '_blank');
+          safeOpenExternalUrl(data.snapRedirectUrl);
         }
       } else {
         toast(data.error || 'Gagal membuat invoice paket', 'error');

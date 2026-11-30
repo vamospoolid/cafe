@@ -1,6 +1,6 @@
 import { generateTrackingCode } from '../utils/tracking';
 import { Router, Request, Response } from 'express';
-import { authenticateToken } from '../middlewares/authMiddleware';
+import { authenticateToken, requirePermission } from '../middlewares/authMiddleware';
 import { io, emitToTenant } from '../index';
 import { PrinterService } from '../services/PrinterService';
 import { AuditLogger } from '../services/AuditLogger';
@@ -10,6 +10,96 @@ import prisma from '../db';
 const router = Router();
 
 import { getLocalDateRange, getCustomDateRange, getLocalOrderDatePrefix } from '../utils/dateHelper';
+import { calculateOrderTotals } from '../utils/orderPricing';
+import { verifyTableQrToken, signReceiptToken } from '../utils/publicTokens';
+
+function createHttpError(statusCode: number, message: string, code?: string): Error {
+  const err: any = new Error(message);
+  err.statusCode = statusCode;
+  if (code) err.code = code;
+  return err;
+}
+
+function hasOrderPermission(user: any, permKey: string): boolean {
+  if (!user) return false;
+  const roleUpper = String(user.role || '').toUpperCase();
+  if (user.isPlatformAdmin || roleUpper === 'SUPERADMIN' || roleUpper === 'OWNER' || roleUpper === 'ADMIN' || roleUpper === 'MANAGER') {
+    return true;
+  }
+  return Array.isArray(user.permissions) && user.permissions.includes(permKey);
+}
+
+async function validateAndApplyVoucherInTx(
+  tx: any,
+  tenantId: string | null,
+  voucherId: number,
+  subtotal: number,
+  skipIncrement: boolean = false
+): Promise<{ voucher: any; voucherDiscount: number }> {
+  const v = await tx.voucher.findFirst({
+    where: tenantId ? { id: voucherId, tenantId } : { id: voucherId }
+  });
+  if (!v) {
+    throw createHttpError(404, 'Voucher tidak ditemukan atau bukan milik tenant ini.', 'VOUCHER_NOT_FOUND');
+  }
+
+  const now = new Date();
+  if (!skipIncrement) {
+    if (v.status !== 'Aktif') {
+      throw createHttpError(400, `Voucher "${v.code}" sudah tidak aktif.`, 'VOUCHER_INACTIVE');
+    }
+    if (v.validFrom && new Date(v.validFrom) > now) {
+      throw createHttpError(400, `Voucher "${v.code}" belum berlaku.`, 'VOUCHER_NOT_STARTED');
+    }
+    if (v.validUntil && new Date(v.validUntil) < now) {
+      throw createHttpError(400, `Voucher "${v.code}" sudah kedaluwarsa.`, 'VOUCHER_EXPIRED');
+    }
+    if (v.maxUsage && v.maxUsage > 0 && v.usedCount >= v.maxUsage) {
+      throw createHttpError(400, `Kuota penggunaan voucher "${v.code}" telah habis.`, 'VOUCHER_QUOTA_EXCEEDED');
+    }
+  }
+
+  if (subtotal < (Number(v.minSpend) || 0)) {
+    throw createHttpError(
+      400,
+      `Minimal belanja untuk voucher "${v.code}" adalah Rp ${(Number(v.minSpend) || 0).toLocaleString('id-ID')}.`,
+      'VOUCHER_MIN_SPEND'
+    );
+  }
+
+  let voucherDiscount = 0;
+  if (v.type === 'PERCENT') {
+    voucherDiscount = (subtotal * Number(v.amount || 0)) / 100;
+    if (v.maxDiscount && Number(v.maxDiscount) > 0) {
+      voucherDiscount = Math.min(voucherDiscount, Number(v.maxDiscount));
+    }
+  } else {
+    voucherDiscount = Math.min(Number(v.amount || 0), subtotal);
+  }
+  voucherDiscount = Math.round(Math.max(0, Math.min(voucherDiscount, subtotal)));
+
+  if (!skipIncrement) {
+    const vUpdateWhere: any = {
+      id: v.id,
+      status: 'Aktif',
+      OR: [
+        { maxUsage: null },
+        { maxUsage: 0 },
+        { usedCount: { lt: v.maxUsage || 9999999 } }
+      ]
+    };
+    if (tenantId) vUpdateWhere.tenantId = tenantId;
+    const vUpdate = await tx.voucher.updateMany({
+      where: vUpdateWhere,
+      data: { usedCount: { increment: 1 } }
+    });
+    if (vUpdate.count === 0) {
+      throw createHttpError(400, `Kuota penggunaan voucher "${v.code}" telah habis atau sedang digunakan secara bersamaan.`, 'VOUCHER_QUOTA_EXCEEDED');
+    }
+  }
+
+  return { voucher: v, voucherDiscount };
+}
 
 // Helper: Enrich order with joined tables details for printing and display
 export const enrichOrderWithJoinedTables = async (order: any, txPrisma: any = prisma) => {
@@ -130,7 +220,8 @@ const processLoyaltyRedemption = async (tx: any, customerId: number, pointsToRed
 
 /**
  * Helper: Kurangi stok bahan baku untuk modifier / topping berbayar (BOM Addon).
- * Memvalidasi isolasi tenantId, mengecek ketersediaan stok, dan mencatat log mutasi.
+ * FASE 1: Pemotongan stok WAJIB berdasarkan relasi ID eksplisit (DrinkModifier.id atau ingredientId milik tenant).
+ * Tidak ada lagi fuzzy string matching (`contains: "Biji Kopi"`, dll).
  */
 const deductModifierIngredients = async (
   tx: any,
@@ -148,83 +239,71 @@ const deductModifierIngredients = async (
     return;
   }
 
+  const qtyMultiplier = Math.max(1, Number(item.qty) || 1);
+
   for (const addon of item.selectedAddons) {
-    const qtyMultiplier = Number(item.qty) || 1;
-    const qtyPerAddon = Number(addon.qtyUsed) || 1;
-    const totalDeduct = qtyPerAddon * qtyMultiplier;
+    let resolvedIngredientId: number | null = null;
+    let qtyPerAddon = 0;
+    let modifierLabel = addon.name || 'Modifier';
 
-    let matchedIng: any = null;
-    if (addon.ingredientId) {
-      matchedIng = await tx.ingredient.findFirst({
-        where: {
-          id: Number(addon.ingredientId),
-          deletedAt: null,
-          tenantId
-        }
+    // SECURITY: Hanya terima DrinkModifier ID valid milik tenant di database (tolak injeksi addon.ingredientId mentah dari client)
+    const rawModifierId = addon.modifierId ?? addon.id;
+    const numModifierId = Number(rawModifierId);
+    if (rawModifierId !== undefined && rawModifierId !== null && !isNaN(numModifierId) && numModifierId > 0) {
+      const dbModifier = await tx.drinkModifier.findFirst({
+        where: { id: numModifierId, tenantId, isActive: true }
       });
-    }
-
-    if (!matchedIng && addon.ingredientName) {
-      matchedIng = await tx.ingredient.findFirst({
-        where: {
-          deletedAt: null,
-          tenantId,
-          name: { contains: addon.ingredientName, mode: 'insensitive' }
-        }
-      });
-      if (!matchedIng) {
-        const cleanName = addon.ingredientName.replace(/^(Biji Kopi|Susu|Sirup|Topping|Cream)\s+/i, '').trim();
-        if (cleanName.length > 2) {
-          matchedIng = await tx.ingredient.findFirst({
-            where: {
-              deletedAt: null,
-              tenantId,
-              name: { contains: cleanName, mode: 'insensitive' }
-            }
-          });
-        }
+      if (dbModifier && dbModifier.ingredientId) {
+        resolvedIngredientId = dbModifier.ingredientId;
+        qtyPerAddon = Number(dbModifier.qtyUsed) || 0;
+        modifierLabel = dbModifier.name || modifierLabel;
       }
     }
 
-    if (!matchedIng && addon.name) {
-      const cleanAddon = addon.name.replace(/^(Extra|Upgrade|Sirup|Topping)\s+/i, '').trim();
-      matchedIng = await tx.ingredient.findFirst({
-        where: {
-          deletedAt: null,
-          tenantId,
-          name: { contains: cleanAddon, mode: 'insensitive' }
-        }
-      });
+    if (!resolvedIngredientId) {
+      continue;
     }
 
-    if (matchedIng) {
-      const updateResult = await tx.ingredient.updateMany({
-        where: {
-          id: matchedIng.id,
-          tenantId,
-          stock: { gte: totalDeduct }
-        },
-        data: {
-          stock: { decrement: totalDeduct }
-        }
-      });
+    const totalDeduct = (qtyPerAddon > 0 ? qtyPerAddon : 1) * qtyMultiplier;
 
-      if (updateResult.count === 0) {
-        throw new Error(`Stok bahan baku modifier "${matchedIng.name}" tidak mencukupi atau telah berubah (tersisa: ${matchedIng.stock}, dibutuhkan: ${totalDeduct})`);
+    const matchedIng = await tx.ingredient.findFirst({
+      where: {
+        id: resolvedIngredientId,
+        deletedAt: null,
+        tenantId
       }
+    });
 
-      await tx.ingredientLog.create({
-        data: {
-          tenantId: tenantId || null,
-          outletId: outletId || null,
-          ingredientId: matchedIng.id,
-          change: -totalDeduct,
-          type: 'Produksi',
-          description: `Order ${orderNumber} (${sourceLabel} Modifier: ${addon.name})`,
-          referenceId: orderNumber
-        }
-      });
+    if (!matchedIng) {
+      throw new Error(`Bahan baku untuk modifier "${modifierLabel}" tidak ditemukan atau bukan milik tenant ini.`);
     }
+
+    const updateResult = await tx.ingredient.updateMany({
+      where: {
+        id: matchedIng.id,
+        tenantId,
+        stock: { gte: totalDeduct }
+      },
+      data: {
+        stock: { decrement: totalDeduct }
+      }
+    });
+
+    if (updateResult.count === 0) {
+      throw new Error(`Stok bahan baku modifier "${matchedIng.name}" tidak mencukupi atau telah berubah (tersisa: ${matchedIng.stock}, dibutuhkan: ${totalDeduct})`);
+    }
+
+    await tx.ingredientLog.create({
+      data: {
+        tenantId: tenantId || null,
+        outletId: outletId || null,
+        ingredientId: matchedIng.id,
+        change: -totalDeduct,
+        type: 'Produksi',
+        description: `Order ${orderNumber} (${sourceLabel} Modifier: ${modifierLabel})`,
+        referenceId: orderNumber
+      }
+    });
   }
 };
 
@@ -488,87 +567,182 @@ router.get('/:id', authenticateToken, async (req: Request, res: Response) => {
 // POST Create Order (Dine-In Customer Self-Ordering)
 router.post('/dinein', async (req: Request, res: Response) => {
   try {
-    const { 
-      customerName, 
-      customerPhone, 
-      tableId, 
-      items, 
-      subtotal, 
-      tax, 
-      serviceCharge, 
-      total,
+    const {
+      customerName,
+      customerPhone,
+      tableId,
+      tableToken,
+      items,
       customerId
-    } = req.body;
+    } = req.body || {};
 
-    if (!items || items.length === 0) {
+    if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'Keranjang belanja kosong' });
     }
 
-    // Ambil default admin user id untuk memenuhi relasi userId yang wajib
-    const defaultUser = await prisma.user.findFirst({ where: { role: 'Admin' } }) || await prisma.user.findFirst();
-    if (!defaultUser) {
-      return res.status(500).json({ error: 'Sistem belum memiliki pengguna untuk memproses pesanan' });
+    // Validasi ketat qty integer >= 1 pada setiap item sebelum transaksi
+    for (const item of items) {
+      const parsedQty = Number(item?.qty);
+      if (!Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > 999) {
+        return res.status(400).json({ error: 'Jumlah item pesanan tidak valid (minimal 1).' });
+      }
     }
-    const userId = defaultUser.id;
 
-    // SECURITY: Ekstrak tenant context lebih awal dari headers, query, atau body
-    let tenantId = (req.headers['x-tenant-id'] as string) || (req.query.tenantId as string) || (req.body?.tenantId as string) || null;
-    const tenantSlug = (req.query?.tenantSlug as string) || (req.body?.tenantSlug as string);
+    // SECURITY: Verifikasi signed QR tableToken jika disertakan
+    const rawTableToken = (typeof tableToken === 'string' && tableToken) || (req.query.t as string) || '';
+    const verifiedToken = rawTableToken ? verifyTableQrToken(rawTableToken) : null;
+    if (rawTableToken && !verifiedToken) {
+      return res.status(401).json({ error: 'Token QR meja tidak valid. Silakan scan ulang QR di meja Anda.', code: 'INVALID_TABLE_TOKEN' });
+    }
+
+    // SECURITY: Resolusi tenant context dari signed token, header/query/body, atau domain/subdomain
+    let tenantId: string | null =
+      verifiedToken?.tenantId ||
+      (req.headers['x-tenant-id'] as string) ||
+      (req.query.tenantId as string) ||
+      (req.body?.tenantId as string) ||
+      null;
+    const tenantSlug = (req.query?.tenant as string) || (req.query?.tenantSlug as string) || (req.body?.tenantSlug as string);
     if (!tenantId && tenantSlug) {
-      const tenant = await prisma.tenant.findUnique({ where: { slug: tenantSlug } });
+      const tenant = await prisma.tenant.findUnique({ where: { slug: String(tenantSlug).trim().toLowerCase() } });
       if (tenant) tenantId = tenant.id;
+    }
+    if (!tenantId) {
+      const { resolveTenantFromRequest } = require('../middlewares/tenantResolver');
+      const resolved = await resolveTenantFromRequest(req);
+      if (resolved) tenantId = resolved.id;
     }
 
     let resolvedTableId: number | null = null;
     let outletId: string | null = null;
+    let tableExists: any = null;
 
-    if (tableId) {
-      const numId = Number(tableId);
-      let tableExists: any = null;
+    if (tableId || verifiedToken) {
+      const numId = verifiedToken?.tableId ?? Number(tableId);
+      if (verifiedToken && tableId && !isNaN(Number(tableId)) && Number(tableId) !== verifiedToken.tableId) {
+        return res.status(403).json({ error: 'Token QR tidak cocok dengan meja yang diminta.', code: 'TABLE_TOKEN_MISMATCH' });
+      }
 
-      // 1. Jika tableId berupa angka ID unik meja
-      if (!isNaN(numId)) {
+      if (!tenantId) {
+        return res.status(400).json({ error: 'Tenant context atau token QR meja wajib disertakan. Silakan scan ulang QR meja.', code: 'MISSING_TENANT_CONTEXT' });
+      }
+
+      if (!isNaN(numId) && numId > 0) {
         tableExists = await prisma.table.findFirst({
-          where: tenantId
-            ? { id: numId, tenantId, deletedAt: null }
-            : { id: numId, deletedAt: null }
+          where: { id: numId, tenantId, deletedAt: null }
         });
       }
 
-      // 2. Jika tableId berupa nomor meja (string tableNo), WAJIB discoping ke tenantId agar tidak membajak meja tenant lain
-      if (!tableExists) {
-        const tableStr = String(tableId);
-        if (tenantId) {
-          tableExists = await prisma.table.findFirst({
-            where: { tableNo: tableStr, tenantId, deletedAt: null }
-          });
-        }
+      if (!tableExists && tableId && !verifiedToken) {
+        tableExists = await prisma.table.findFirst({
+          where: { tableNo: String(tableId), tenantId, deletedAt: null }
+        });
       }
 
-      if (tableExists) {
-        resolvedTableId = tableExists.id;
-        tenantId = tenantId || tableExists.tenantId;
-        outletId = tableExists.outletId;
+      if (!tableExists) {
+        return res.status(404).json({ error: 'Meja tidak ditemukan pada restoran ini.' });
       }
+
+      resolvedTableId = tableExists.id;
+      outletId = tableExists.outletId;
     }
 
     if (!tenantId) {
       return res.status(400).json({ error: 'Tenant context tidak valid untuk Self-Order. Silakan scan ulang QR meja.', code: 'MISSING_TENANT_CONTEXT' });
     }
 
+    // Validasi status tenant (blokir SUSPENDED / INACTIVE & non-CAFE)
+    const tenantRecord = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { id: true, status: true, businessType: true }
+    });
+    if (!tenantRecord || tenantRecord.status === 'SUSPENDED' || tenantRecord.status === 'INACTIVE') {
+      return res.status(403).json({ error: 'Layanan pemesanan mandiri restoran ini sedang tidak aktif.', code: 'TENANT_UNAVAILABLE' });
+    }
+    if (tenantRecord.businessType !== 'CAFE') {
+      return res.status(403).json({ error: 'Self-Order QR meja hanya tersedia untuk bisnis Kafe / Restoran.', code: 'INVALID_VERTICAL' });
+    }
+
+    // Validasi status meja: tolak meja CLEANING atau RESERVED tanpa placeholder Check-In aktif
+    if (tableExists) {
+      const tableStatusUpper = String(tableExists.status || '').toUpperCase();
+      if (tableStatusUpper === 'CLEANING') {
+        return res.status(400).json({ error: 'Meja ini sedang dibersihkan. Silakan hubungi pelayan kami.', code: 'TABLE_CLEANING' });
+      }
+      if (tableStatusUpper === 'RESERVED') {
+        const hasCheckedInPlaceholder = await prisma.order.findFirst({
+          where: { tenantId, tableId: resolvedTableId!, status: 'Pending', reservationId: { not: null } },
+          select: { id: true }
+        });
+        if (!hasCheckedInPlaceholder) {
+          return res.status(400).json({ error: 'Meja ini sedang dipesan (Reserved). Silakan konfirmasi Check-In ke kasir/pelayan terlebih dahulu.', code: 'TABLE_RESERVED' });
+        }
+      }
+    }
+
+    // Validasi kepemilikan customerId terhadap tenantId (tolak lintas tenant)
+    let validatedCustomerId: number | null = null;
+    if (customerId !== undefined && customerId !== null && String(customerId).trim() !== '') {
+      const numCustId = Number(customerId);
+      if (isNaN(numCustId) || numCustId <= 0) {
+        return res.status(400).json({ error: 'ID pelanggan tidak valid.' });
+      }
+      const custRecord = await prisma.customer.findFirst({
+        where: { id: numCustId, tenantId },
+        select: { id: true }
+      });
+      if (!custRecord) {
+        return res.status(404).json({ error: 'Pelanggan tidak ditemukan pada restoran ini.', code: 'CUSTOMER_NOT_FOUND' });
+      }
+      validatedCustomerId = custRecord.id;
+    }
+
+    // Ambil user default STRICT MILIK TENANT INI (TIDAK PERNAH fallback ke user global milik tenant lain!)
+    const defaultUser = await prisma.user.findFirst({
+      where: {
+        status: 'Aktif',
+        OR: [
+          { tenantId },
+          { memberships: { some: { tenantId, status: 'ACTIVE' } } }
+        ]
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true }
+    });
+    if (!defaultUser) {
+      return res.status(400).json({ error: 'Restoran ini belum memiliki akun staf aktif untuk memproses pesanan.', code: 'NO_ACTIVE_TENANT_STAFF' });
+    }
+    const userId = defaultUser.id;
+
     const orderNumber = await generateOrderNumber(tenantId);
     const trackingCode = generateTrackingCode('ORD');
 
     const result = await prisma.$transaction(async (tx) => {
-      // Ambil buyPrice untuk produk agar HPP tercatat & validasi kepemilikan tenant
+      // Ambil hanya produk AKTIF & tidak terhapus milik tenant ini
       const productIds = items.map((item: any) => Number(item.productId));
+      const uniqueProductIds = Array.from(new Set(productIds));
       const products = await tx.product.findMany({
-        where: { id: { in: productIds }, tenantId }
+        where: { id: { in: uniqueProductIds }, tenantId, deletedAt: null, status: 'Aktif' },
+        include: { category: true }
       });
-      if (products.length !== new Set(productIds).size) {
-        throw new Error('Satu atau lebih menu yang dipilih tidak ditemukan pada tenant ini.');
+      if (products.length !== uniqueProductIds.length) {
+        const err: any = new Error('Satu atau lebih menu yang dipilih sedang tidak aktif atau tidak ditemukan di restoran ini.');
+        err.statusCode = 400;
+        throw err;
       }
       const buyPriceMap = new Map(products.map(p => [p.id, p.buyPrice || 0]));
+      const sellPriceMap = new Map(products.map(p => [p.id, Number(p.sellPrice ?? (p as any).price ?? 0)]));
+      const stationTargetMap = new Map(products.map(p => {
+        const rawSt = (p.category?.stationTarget || p.category?.printerTarget || 'KITCHEN').toUpperCase();
+        const st = (rawSt === 'BAR' || rawSt === 'BEVERAGE' || rawSt === 'DRINK') ? 'BAR' : (rawSt === 'NONE' ? 'NONE' : 'KITCHEN');
+        return [p.id, st];
+      }));
+
+      // Ambil daftar modifier aktif milik tenant untuk memverifikasi harga addon di server
+      const tenantModifiers = await tx.drinkModifier.findMany({
+        where: { tenantId, isActive: true }
+      });
+      const modifierById = new Map(tenantModifiers.map(m => [m.id, m]));
 
       // Kurangi Stok Produk & Bahan Baku (Advanced Mode)
       const settings = await tx.settings.findFirst({ where: { tenantId } });
@@ -576,6 +750,75 @@ router.post('/dinein', async (req: Request, res: Response) => {
       const hasTable = Boolean(resolvedTableId);
       const isKDSEnabled = settings?.enableKDS !== false;
       const shouldAutoServe = !isKDSEnabled || (!hasTable && (settings as any)?.autoCompleteKDSOnPay === true);
+
+      // FASE 1 & 2: Hitung ulang harga item, subtotal, pajak, service charge, total, serta stationTarget & kdsStatus per OrderItem
+      const verifiedOrderItems = items.map((item: any) => {
+        const prodId = Number(item.productId);
+        const qty = Math.max(1, Number(item.qty) || 1);
+        const basePrice = sellPriceMap.get(prodId) ?? Math.max(0, Number(item.price) || 0);
+        let addonsUnitPrice = 0;
+
+        if (Array.isArray(item.selectedAddons) && item.selectedAddons.length > 0) {
+          for (const addon of item.selectedAddons) {
+            const modId = Number(addon.modifierId ?? addon.id);
+            const dbMod = !isNaN(modId) ? modifierById.get(modId) : undefined;
+            if (dbMod) {
+              addonsUnitPrice += Math.max(0, Number(dbMod.price) || 0);
+            }
+          }
+        }
+
+        const unitPrice = basePrice + addonsUnitPrice;
+        const stTarget = stationTargetMap.get(prodId) || 'KITCHEN';
+        const itemKdsStatus = (shouldAutoServe || stTarget === 'NONE') ? 'Served' : 'Pending';
+        return {
+          tenantId: tenantId || null,
+          outletId: outletId || null,
+          productId: prodId,
+          qty,
+          price: unitPrice,
+          buyPrice: buyPriceMap.get(prodId) || 0,
+          subtotal: Math.round(unitPrice * qty),
+          notes: item.notes,
+          stationTarget: stTarget,
+          kdsStatus: itemKdsStatus,
+          servedAt: itemKdsStatus === 'Served' ? new Date() : null
+        };
+      });
+
+      const serverPricing = calculateOrderTotals(
+        verifiedOrderItems.map((vi: any) => ({ price: vi.price, qty: vi.qty })),
+        {
+          discount: 0,
+          taxRate: settings?.taxRate ?? 0,
+          serviceChargeRate: settings?.serviceCharge ?? 0,
+          includeTax: settings?.includeTax ?? false
+        }
+      );
+
+      // FASE 2: Jika meja memiliki order placeholder Check-In Reservasi (subtotal=0), warisi reservationId & dpApplied
+      let linkedReservationId: number | null = null;
+      let dpAppliedAmount = 0;
+      if (resolvedTableId) {
+        const placeholderOrder = await tx.order.findFirst({
+          where: {
+            tenantId,
+            tableId: resolvedTableId,
+            status: 'Pending',
+            subtotal: 0,
+            reservationId: { not: null }
+          }
+        });
+        if (placeholderOrder) {
+          linkedReservationId = placeholderOrder.reservationId;
+          dpAppliedAmount = Number(placeholderOrder.dpApplied) || 0;
+          await tx.order.delete({ where: { id: placeholderOrder.id } });
+        }
+        await tx.table.updateMany({
+          where: { id: resolvedTableId, tenantId },
+          data: { status: 'OCCUPIED' }
+        });
+      }
 
       // Buat Order Induk
       const order = await tx.order.create({
@@ -585,70 +828,79 @@ router.post('/dinein', async (req: Request, res: Response) => {
           orderNumber,
           customerName: customerName || `Pelanggan`,
           customerPhone,
-          customerId: customerId ? Number(customerId) : null,
+          customerId: validatedCustomerId,
           tableId: resolvedTableId,
+          reservationId: linkedReservationId,
+          dpApplied: dpAppliedAmount,
           userId,
-          subtotal: Number(subtotal),
-          discount: 0,
-          tax: Number(tax),
-          serviceCharge: Number(serviceCharge),
-          total: Number(total),
+          subtotal: serverPricing.subtotal,
+          discount: serverPricing.discount,
+          tax: serverPricing.tax,
+          serviceCharge: serverPricing.serviceCharge,
+          total: serverPricing.total,
+          orderType: 'Dine In',
           paymentMethod: null,
           status: 'Pending',
           kdsStatus: shouldAutoServe ? 'Served' : 'Pending',
           servedAt: shouldAutoServe ? new Date() : null,
           
           items: {
-            create: items.map((item: any) => ({
-              tenantId: tenantId || null,
-              outletId: outletId || null,
-              productId: Number(item.productId),
-              qty: Number(item.qty),
-              price: Number(item.price),
-              buyPrice: buyPriceMap.get(Number(item.productId)) || 0,
-              subtotal: Number(item.price * item.qty),
-              notes: item.notes
-            }))
+            create: verifiedOrderItems
           }
         },
         include: { items: true, table: true }
       });
 
+      const allowBufferMode = settings?.allowSaleWhenOutOfStock !== false;
       for (const item of items) {
+        const itemQty = Number(item.qty);
         // Kurangi stok bahan baku berdasarkan resep produk jika tersedia
         const recipes = await tx.recipeItem.findMany({
           where: { productId: Number(item.productId) }
         });
         const hasRecipe = recipes.length > 0;
 
-        // Hanya kurangi product.stock jika TIDAK ada resep bahan baku
-        // Jika ada resep, stok dikendalikan melalui ingredient stock (Advanced Mode)
+        // Hanya kurangi product.stock jika TIDAK ada resep bahan baku (atomic guard anti-TOCTOU)
         if (!hasRecipe) {
-          await tx.product.update({
-            where: { id: Number(item.productId) },
-            data: { stock: { decrement: Number(item.qty) } }
-          });
+          if (!allowBufferMode) {
+            const updatedProd = await tx.product.updateMany({
+              where: { id: Number(item.productId), tenantId, stock: { gte: itemQty } },
+              data: { stock: { decrement: itemQty } }
+            });
+            if (updatedProd.count === 0) {
+              throw createHttpError(400, 'Stok menu tidak mencukupi untuk pesanan ini.', 'INSUFFICIENT_STOCK');
+            }
+          } else {
+            await tx.product.updateMany({
+              where: { id: Number(item.productId), tenantId },
+              data: { stock: { decrement: itemQty } }
+            });
+          }
         }
 
         for (const recipe of recipes) {
-          const used = recipe.qtyPerServing * Number(item.qty);
-          // Validasi kepemilikan tenant & ketersediaan stok bahan baku
+          const used = recipe.qtyPerServing * itemQty;
           const currentIng = await tx.ingredient.findFirst({
             where: { id: recipe.ingredientId, tenantId, deletedAt: null },
             select: { id: true, stock: true, name: true }
           });
           if (!currentIng) {
-            throw new Error(`Bahan baku resep tidak ditemukan atau bukan milik tenant ini.`);
+            throw createHttpError(404, 'Bahan baku resep tidak ditemukan atau bukan milik tenant ini.');
           }
-          const dineinSettings = await tx.settings.findFirst({ where: tenantId ? { tenantId } : undefined });
-          const allowBufferMode = dineinSettings?.allowSaleWhenOutOfStock !== false;
-          if (!allowBufferMode && currentIng.stock < used) {
-            throw new Error(`Stok bahan baku "${currentIng.name}" tidak mencukupi (sisa: ${currentIng.stock}, dibutuhkan: ${used})`);
+          if (!allowBufferMode) {
+            const updatedIng = await tx.ingredient.updateMany({
+              where: { id: recipe.ingredientId, tenantId, stock: { gte: used } },
+              data: { stock: { decrement: used } }
+            });
+            if (updatedIng.count === 0) {
+              throw createHttpError(400, `Stok bahan baku "${currentIng.name}" tidak mencukupi (sisa: ${currentIng.stock}, dibutuhkan: ${used})`, 'INSUFFICIENT_STOCK');
+            }
+          } else {
+            await tx.ingredient.updateMany({
+              where: { id: recipe.ingredientId, tenantId },
+              data: { stock: { decrement: used } }
+            });
           }
-          await tx.ingredient.update({
-            where: { id: recipe.ingredientId },
-            data: { stock: { decrement: used } }
-          });
           await tx.ingredientLog.create({
             data: {
               tenantId,
@@ -694,15 +946,52 @@ router.post('/dinein', async (req: Request, res: Response) => {
       });
     }
 
-    res.status(201).json({ message: 'Pesanan Dine-In berhasil dibuat', order: result });
-  } catch (error) {
+    // Sanitasi response publik: JANGAN pernah membocorkan buyPrice, tenantId, atau userId internal ke browser tamu
+    const safePublicOrder = {
+      id: result.id,
+      orderNumber: result.orderNumber,
+      trackingCode: result.trackingCode,
+      customerName: result.customerName,
+      customerPhone: result.customerPhone,
+      tableId: result.tableId,
+      table: (result as any).table ? {
+        id: (result as any).table.id,
+        tableNo: (result as any).table.tableNo,
+        name: (result as any).table.name
+      } : null,
+      subtotal: result.subtotal,
+      discount: result.discount,
+      tax: result.tax,
+      serviceCharge: result.serviceCharge,
+      total: result.total,
+      dpApplied: result.dpApplied,
+      orderType: result.orderType,
+      status: result.status,
+      kdsStatus: result.kdsStatus,
+      createdAt: result.createdAt,
+      receiptToken: signReceiptToken(tenantId, result.orderNumber),
+      items: ((result as any).items || []).map((it: any) => ({
+        id: it.id,
+        productId: it.productId,
+        qty: it.qty,
+        price: it.price,
+        subtotal: it.subtotal,
+        notes: it.notes,
+        stationTarget: it.stationTarget,
+        kdsStatus: it.kdsStatus
+      }))
+    };
+
+    res.status(201).json({ message: 'Pesanan Dine-In berhasil dibuat', order: safePublicOrder });
+  } catch (error: any) {
     console.error('Dine-In Order Error:', error);
-    res.status(500).json({ error: 'Terjadi kesalahan saat memproses pesanan mandiri' });
+    const statusCode = error?.statusCode || 500;
+    res.status(statusCode).json({ error: error?.statusCode ? error.message : 'Terjadi kesalahan saat memproses pesanan mandiri' });
   }
 });
 
 // POST Sync Offline Orders
-router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
+router.post('/sync', authenticateToken, requirePermission('pos.create'), async (req: Request, res: Response) => {
   try {
     const { orders } = req.body;
     if (!orders || !Array.isArray(orders)) {
@@ -711,7 +1000,10 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
 
     const user = (req as any).user;
     const userId = user.id;
-    const tenantId = user.tenantId || (req.headers['x-tenant-id'] as string) || null;
+    const tenantId = user.tenantId || (req as any).tenantId || (req.headers['x-tenant-id'] as string) || null;
+    if (!tenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia untuk sinkronisasi offline.', code: 'MISSING_TENANT_CONTEXT' });
+    }
     let outletId = user.outletId || null;
     if (!outletId && tenantId) {
       const firstOutlet = await prisma.outlet.findFirst({
@@ -720,7 +1012,10 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
       });
       outletId = firstOutlet?.id || null;
     }
-    const syncedOrders = [];
+    const syncedOrders: any[] = [];
+    const syncConflicts: any[] = [];
+    const rejectedOrders: any[] = [];
+    let skippedDuplicateCount = 0;
 
     for (const orderData of orders) {
       const { 
@@ -744,7 +1039,7 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
 
       if (!offlineId) continue;
 
-      // 1. Cek apakah sudah disinkronisasikan sebelumnya
+      // 1. Cek Idempotensi: apakah offlineId sudah disinkronisasikan sebelumnya pada tenant ini
       const existing = await prisma.order.findFirst({
         where: tenantId
           ? { offlineId, tenantId }
@@ -753,27 +1048,74 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
       });
 
       if (existing) {
+        skippedDuplicateCount++;
         syncedOrders.push(existing);
         continue;
       }
 
-      if (!items || items.length === 0) continue;
+      if (!Array.isArray(items) || items.length === 0) continue;
+
+      // Validasi qty integer >= 1 pada setiap item sync offline
+      const hasInvalidSyncQty = items.some((it: any) => {
+        const q = Number(it?.qty);
+        return !Number.isInteger(q) || q < 1 || q > 9999;
+      });
+      if (hasInvalidSyncQty) {
+        rejectedOrders.push({ offlineId, error: 'Qty item tidak valid (harus bilangan bulat >= 1).' });
+        continue;
+      }
 
       const orderNumber = await generateOrderNumber(tenantId);
 
-      const result = await prisma.$transaction(async (tx) => {
-        // Ambil buyPrice untuk semua produk dengan validasi tenant
-        const productIds = items.map((item: any) => Number(item.productId)).filter(Boolean);
-        const products = await tx.product.findMany({
-          where: {
-            id: { in: productIds },
-            ...(tenantId ? { tenantId } : {})
+      let result: any;
+      try {
+        result = await prisma.$transaction(async (tx) => {
+          // Ambil buyPrice & sellPrice untuk semua produk dengan validasi tenant
+          const productIds = items.map((item: any) => Number(item.productId)).filter(Boolean);
+          const products = await tx.product.findMany({
+            where: {
+              id: { in: productIds },
+              tenantId
+            }
+          });
+          if (tenantId && products.length !== new Set(productIds).size) {
+            throw new Error('Satu atau lebih produk offline sync tidak ditemukan atau bukan milik tenant ini.');
           }
-        });
-        if (tenantId && products.length !== new Set(productIds).size) {
-          throw new Error('Satu atau lebih produk offline sync tidak ditemukan atau bukan milik tenant ini.');
-        }
-        const buyPriceMap = new Map(products.map(p => [p.id, p.buyPrice || 0]));
+          const buyPriceMap = new Map(products.map(p => [p.id, p.buyPrice || 0]));
+          const productMap = new Map(products.map(p => [p.id, p]));
+
+          // Deteksi konflik harga / stok selama mode offline (tetap terima transaksi kasir yang sudah dibayar, namun catat konflik untuk audit)
+          for (const item of items) {
+            const serverProd = productMap.get(Number(item.productId));
+            if (serverProd) {
+              const offlineUnitPrice = Number(item.price || 0);
+              const currentServerPrice = Number(serverProd.sellPrice || 0);
+              if (offlineUnitPrice > 0 && currentServerPrice > 0 && offlineUnitPrice !== currentServerPrice) {
+                syncConflicts.push({
+                  offlineId,
+                  orderNumber,
+                  type: 'PRICE_CHANGED_DURING_OFFLINE',
+                  productId: serverProd.id,
+                  productName: serverProd.name,
+                  offlinePrice: offlineUnitPrice,
+                  serverPrice: currentServerPrice,
+                  resolution: 'HONOR_OFFLINE_PAID_PRICE'
+                });
+              }
+              if (Number(serverProd.stock || 0) < Number(item.qty || 0)) {
+                syncConflicts.push({
+                  offlineId,
+                  orderNumber,
+                  type: 'STOCK_DEFICIT_BUFFER_APPLIED',
+                  productId: serverProd.id,
+                  productName: serverProd.name,
+                  availableStockBeforeSync: serverProd.stock,
+                  offlineQtySold: Number(item.qty || 0),
+                  resolution: 'ALLOW_NEGATIVE_BUFFER_FOR_OFFLINE_SALE'
+                });
+              }
+            }
+          }
 
         let finalCustomerId = customerId ? Number(customerId) : null;
         if (!finalCustomerId && customerPhone) {
@@ -817,6 +1159,43 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
         const hasTable = Boolean(tableId);
         const shouldAutoServe = !hasTable && (!settings || (settings as any).autoCompleteKDSOnPay || (settings as any).enableKDS === false);
 
+        // Validasi kepemilikan tableId & customerId bila disertakan
+        let validatedSyncTableId: number | null = null;
+        if (tableId) {
+          const tb = await tx.table.findFirst({ where: { id: Number(tableId), tenantId, deletedAt: null }, select: { id: true } });
+          if (!tb) throw new Error('Meja offline sync tidak ditemukan pada tenant ini.');
+          validatedSyncTableId = tb.id;
+        }
+        if (finalCustomerId) {
+          const cs = await tx.customer.findFirst({ where: { id: finalCustomerId, tenantId }, select: { id: true } });
+          if (!cs) throw new Error('Pelanggan offline sync tidak ditemukan pada tenant ini.');
+        }
+
+        // Hitung ulang total secara otoritatif di server (abaikan manipulasi harga negatif/nol)
+        const syncPricingItems = items.map((item: any) => {
+          const serverProd = productMap.get(Number(item.productId));
+          const serverPrice = Number(serverProd?.sellPrice || 0);
+          const rawOfflinePrice = Number(item.price || 0);
+          const effectiveUnitPrice = rawOfflinePrice > 0 ? rawOfflinePrice : serverPrice;
+          return {
+            productId: Number(item.productId),
+            qty: Number(item.qty),
+            price: effectiveUnitPrice,
+            buyPrice: buyPriceMap.get(Number(item.productId)) || 0,
+            subtotal: Math.round(effectiveUnitPrice * Number(item.qty)),
+            notes: item.notes
+          };
+        });
+        const syncServerPricing = calculateOrderTotals(
+          syncPricingItems.map((si: any) => ({ price: si.price, qty: si.qty })),
+          {
+            discount: Math.max(0, Number(discount) || 0),
+            taxRate: settings?.taxRate ?? 0,
+            serviceChargeRate: settings?.serviceCharge ?? 0,
+            includeTax: settings?.includeTax ?? false
+          }
+        );
+
         // Buat Order Induk
         const createdOrder = await tx.order.create({
           data: {
@@ -827,13 +1206,13 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
             customerName: customerName || 'Pelanggan',
             customerPhone,
             customerId: finalCustomerId,
-            tableId: tableId ? Number(tableId) : null,
+            tableId: validatedSyncTableId,
             userId,
-            subtotal: Number(subtotal),
-            discount: Number(discount) || 0,
-            tax: Number(tax),
-            serviceCharge: Number(serviceCharge),
-            total: Number(total),
+            subtotal: syncServerPricing.subtotal,
+            discount: syncServerPricing.discount,
+            tax: syncServerPricing.tax,
+            serviceCharge: syncServerPricing.serviceCharge,
+            total: syncServerPricing.total,
             paymentMethod: isPaid ? paymentMethod : null,
             status: isPaid ? 'Paid' : 'Pending',
             kdsStatus: (isPaid && shouldAutoServe) ? 'Served' : 'Pending',
@@ -842,15 +1221,15 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
             paidAt: datePaid,
             
             items: {
-              create: items.map((item: any) => ({
+              create: syncPricingItems.map((si: any) => ({
                 tenantId: tenantId || null,
                 outletId: outletId || null,
-                productId: Number(item.productId),
-                qty: Number(item.qty),
-                price: Number(item.price),
-                buyPrice: buyPriceMap.get(Number(item.productId)) || 0,
-                subtotal: Number(item.price * item.qty),
-                notes: item.notes
+                productId: si.productId,
+                qty: si.qty,
+                price: si.price,
+                buyPrice: si.buyPrice,
+                subtotal: si.subtotal,
+                notes: si.notes
               }))
             }
           },
@@ -869,7 +1248,7 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
             await tx.product.updateMany({
               where: {
                 id: Number(item.productId),
-                ...(tenantId ? { tenantId } : {})
+                tenantId
               },
               data: { stock: { decrement: Number(item.qty) } }
             });
@@ -898,12 +1277,12 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
           await deductModifierIngredients(tx, item, tenantId, outletId, orderNumber, 'Sync Offline');
         }
 
-        // Poin Loyalitas
+        // Poin Loyalitas (gunakan createdOrder.total hasil perhitungan server)
         if (finalCustomerId && isPaid) {
           if (pointsUsed && pointsUsed > 0) {
             await processLoyaltyRedemption(tx, finalCustomerId, Number(pointsUsed), orderNumber, tenantId);
           }
-          await processLoyaltyEarnings(tx, finalCustomerId, Number(total), orderNumber, tenantId);
+          await processLoyaltyEarnings(tx, finalCustomerId, Number(createdOrder.total), orderNumber, tenantId);
         }
 
         // Piutang
@@ -916,8 +1295,8 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
               tenantId: tenantId || null,
               customerId: finalCustomerId,
               orderId: createdOrder.id,
-              amount: Number(total),
-              remaining: Number(total),
+              amount: Number(createdOrder.total),
+              remaining: Number(createdOrder.total),
               status: 'Belum Lunas',
               dueDate: orderData.dueDate ? new Date(orderData.dueDate) : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
               notes: orderData.debtNotes || null
@@ -983,14 +1362,17 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
             const cashSalesIncome = shiftOrders.reduce((sum: number, o: any) => sum + getCashPortion(o.paymentMethod, o.total), 0);
             const nonCashSalesIncome = shiftOrders.reduce((sum: number, o: any) => sum + getNonCashPortion(o.paymentMethod, o.total), 0);
 
+            const targetShiftTenantId = closedShift.tenantId || tenantId;
             const cashFlows = await tx.cashFlow.findMany({
               where: {
+                tenantId: targetShiftTenantId,
                 date: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! }
               }
             });
 
             const debtPayments = await tx.debtPayment.findMany({
               where: {
+                tenantId: targetShiftTenantId,
                 createdAt: { gte: closedShift.waktuBuka, lte: closedShift.waktuTutup! }
               }
             });
@@ -1025,6 +1407,18 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
 
         return createdOrder;
       });
+      } catch (orderSyncErr: any) {
+        rejectedOrders.push({
+          offlineId,
+          reason: orderSyncErr?.message || 'Gagal memproses item transaksi offline'
+        });
+        syncConflicts.push({
+          offlineId,
+          type: 'ORDER_SYNC_REJECTED',
+          reason: orderSyncErr?.message || 'Gagal memproses item transaksi offline'
+        });
+        continue;
+      }
 
       // Emit event socket untuk KDS/real-time updates â€” hanya ke tenant terkait
       if (result.tenantId) {
@@ -1064,7 +1458,13 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
       syncedOrders.push(result);
     }
 
-    res.json({ message: 'Sinkronisasi berhasil', orders: syncedOrders });
+    res.json({
+      message: 'Sinkronisasi berhasil',
+      orders: syncedOrders,
+      skippedDuplicateCount,
+      conflicts: syncConflicts,
+      rejectedOrders
+    });
   } catch (error) {
     console.error('Sync Orders Error:', error);
     res.status(500).json({ error: 'Gagal menyinkronisasikan transaksi offline' });
@@ -1072,7 +1472,7 @@ router.post('/sync', authenticateToken, async (req: Request, res: Response) => {
 });
 
 // POST Create Order (POS Checkout)
-router.post('/', authenticateToken, async (req: Request, res: Response) => {
+router.post('/', authenticateToken, requirePermission('pos.create'), async (req: Request, res: Response) => {
   try {
     const { 
       customerName, 
@@ -1080,10 +1480,6 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
       tableId, 
       joinedTableIds,
       items, 
-      subtotal, 
-      tax, 
-      serviceCharge, 
-      total,
       discount,
       customerId,
       voucherId,
@@ -1101,9 +1497,19 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
     }
     let outletId = user?.outletId || null;
 
-    if (!items || items.length === 0) {
+    if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'Keranjang belanja kosong' });
     }
+
+    // Validasi ketat setiap item.qty adalah integer >= 1 (tolak qty <= 0 / NaN)
+    for (const item of items) {
+      const parsedQty = Number(item?.qty);
+      if (!Number.isInteger(parsedQty) || parsedQty < 1 || parsedQty > 9999) {
+        return res.status(400).json({ error: 'Kuantitas item pesanan tidak valid (harus bilangan bulat minimal 1).', code: 'INVALID_ITEM_QTY' });
+      }
+    }
+
+    const canApplyDiscount = hasOrderPermission(user, 'pos.discount');
 
     // Proteksi Shift Kasir Wajib Aktif untuk transaksi langsung POS yang berstatus Lunas
     if (isPaid) {
@@ -1123,10 +1529,16 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
     const orderNumber = await generateOrderNumber(tenantId);
 
     let formattedJoinedTableIds: string | null = null;
+    let parsedJoinedTableIds: number[] = [];
     if (joinedTableIds) {
       if (Array.isArray(joinedTableIds) && joinedTableIds.length > 0) {
-        formattedJoinedTableIds = JSON.stringify(joinedTableIds.map(Number));
+        parsedJoinedTableIds = joinedTableIds.map(Number).filter(n => Number.isInteger(n) && n > 0);
+        formattedJoinedTableIds = parsedJoinedTableIds.length > 0 ? JSON.stringify(parsedJoinedTableIds) : null;
       } else if (typeof joinedTableIds === 'string' && joinedTableIds.trim().length > 0) {
+        try {
+          const parsed = JSON.parse(joinedTableIds);
+          if (Array.isArray(parsed)) parsedJoinedTableIds = parsed.map(Number).filter(n => Number.isInteger(n) && n > 0);
+        } catch {}
         formattedJoinedTableIds = joinedTableIds;
       }
     }
@@ -1142,17 +1554,112 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
         outletId = firstOutlet?.id || null;
       }
 
-      // 0. Ambil buyPrice untuk semua product & validasi kepemilikan tenant
-      const productIds = items.map((item: any) => Number(item.productId));
-      const products = await tx.product.findMany({
-        where: tenantId
-          ? { id: { in: productIds }, tenantId }
-          : { id: { in: productIds } }
-      });
-      if (tenantId && products.length !== new Set(productIds).size) {
-        throw new Error('Satu atau lebih produk tidak ditemukan atau bukan milik tenant ini.');
+      // 0. Validasi kepemilikan tableId & joinedTableIds sebelum create (Anti-IDOR)
+      let validatedTableId: number | null = null;
+      if (tableId !== undefined && tableId !== null && String(tableId).trim() !== '') {
+        const numTableId = Number(tableId);
+        const tbCheck = await tx.table.findFirst({
+          where: tenantId ? { id: numTableId, tenantId, deletedAt: null } : { id: numTableId, deletedAt: null },
+          select: { id: true }
+        });
+        if (!tbCheck) {
+          throw createHttpError(404, 'Meja tidak ditemukan atau bukan milik tenant ini.', 'TABLE_NOT_FOUND');
+        }
+        validatedTableId = tbCheck.id;
       }
+      if (parsedJoinedTableIds.length > 0 && tenantId) {
+        const validJoined = await tx.table.count({
+          where: { id: { in: parsedJoinedTableIds }, tenantId, deletedAt: null }
+        });
+        if (validJoined !== new Set(parsedJoinedTableIds).size) {
+          throw createHttpError(404, 'Salah satu meja gabungan tidak ditemukan atau bukan milik tenant ini.', 'TABLE_NOT_FOUND');
+        }
+      }
+
+      // 0.1. Ambil produk + harga otoritatif DB (sellPrice, productUoms, priceTiers) & DrinkModifier aktif milik tenant
+      const productIds = items.map((item: any) => Number(item.productId));
+      const uniqueProductIds = Array.from(new Set(productIds));
+      const [products, tenantModifiers] = await Promise.all([
+        tx.product.findMany({
+          where: tenantId
+            ? { id: { in: uniqueProductIds }, tenantId, deletedAt: null }
+            : { id: { in: uniqueProductIds }, deletedAt: null },
+          include: {
+            category: true,
+            productUoms: true,
+            priceTiers: true
+          }
+        }),
+        tenantId
+          ? tx.drinkModifier.findMany({ where: { tenantId, isActive: true } })
+          : Promise.resolve([])
+      ]);
+      if (tenantId && products.length !== uniqueProductIds.length) {
+        throw createHttpError(404, 'Satu atau lebih produk tidak ditemukan atau bukan milik tenant ini.', 'PRODUCT_NOT_FOUND');
+      }
+      const productMap = new Map(products.map(p => [p.id, p]));
+      const modifierById = new Map(tenantModifiers.map(m => [m.id, m]));
       const buyPriceMap = new Map(products.map(p => [p.id, p.buyPrice || 0]));
+      const stationTargetMap = new Map(products.map(p => {
+        const rawSt = (p.category?.stationTarget || p.category?.printerTarget || 'KITCHEN').toUpperCase();
+        const st = (rawSt === 'BAR' || rawSt === 'BEVERAGE' || rawSt === 'DRINK') ? 'BAR' : (rawSt === 'NONE' ? 'NONE' : 'KITCHEN');
+        return [p.id, st];
+      }));
+
+      // 0.2. Hitung harga satuan otoritatif dari DB (Product.sellPrice / UOM / PriceTier + DrinkModifier.price)
+      const resolvedOrderItems = items.map((item: any) => {
+        const pId = Number(item.productId);
+        const qty = Number(item.qty);
+        const dbProd = productMap.get(pId)!;
+        let basePrice = Math.max(0, Number(dbProd.sellPrice || 0));
+
+        // Dukungan sah Retail Multi-UOM / Price Tier berdasarkan data DB
+        if (item.uomName && Array.isArray((dbProd as any).productUoms)) {
+          const matchedUom = (dbProd as any).productUoms.find((u: any) => u.uomName === item.uomName);
+          if (matchedUom && Number(matchedUom.sellPrice) > 0) {
+            basePrice = Number(matchedUom.sellPrice);
+          }
+        }
+        if (item.priceTierName && Array.isArray((dbProd as any).priceTiers)) {
+          const matchedTier = (dbProd as any).priceTiers.find((t: any) => t.tierName === item.priceTierName && qty >= Number(t.minQty || 1));
+          if (matchedTier && Number(matchedTier.price) > 0) {
+            basePrice = Number(matchedTier.price);
+          }
+        }
+        // Dukungan harga Mitra / Grosir jika diset pada produk
+        if (item.priceTierName === 'MITRA' && Number(dbProd.sellPriceMitra) > 0) {
+          basePrice = Number(dbProd.sellPriceMitra);
+        } else if (item.priceTierName === 'GROSIR' && Number(dbProd.sellPriceGrosir) > 0) {
+          basePrice = Number(dbProd.sellPriceGrosir);
+        }
+
+        // Override harga manual HANYA diizinkan bila eksplisit `priceOverride: true` oleh role berizin `pos.discount`
+        if (item.priceOverride === true && canApplyDiscount && item.price !== undefined && Number(item.price) >= 0) {
+          basePrice = Number(item.price);
+        }
+
+        let addonsUnitPrice = 0;
+        if (Array.isArray(item.selectedAddons) && item.selectedAddons.length > 0) {
+          for (const addon of item.selectedAddons) {
+            const modId = Number(addon?.modifierId ?? addon?.id);
+            const dbMod = !isNaN(modId) ? modifierById.get(modId) : undefined;
+            if (dbMod) {
+              addonsUnitPrice += Math.max(0, Number(dbMod.price) || 0);
+            }
+          }
+        }
+
+        const unitPrice = basePrice + addonsUnitPrice;
+        return {
+          rawItem: item,
+          productId: pId,
+          qty,
+          unitPrice,
+          buyPrice: buyPriceMap.get(pId) || 0,
+          subtotal: Math.round(unitPrice * qty),
+          stationTarget: stationTargetMap.get(pId) || 'KITCHEN'
+        };
+      });
 
       // 0.5. Cari/Registrasi Customer jika ada phone
       let finalCustomerId = customerId ? Number(customerId) : null;
@@ -1161,7 +1668,7 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
           where: { id: finalCustomerId, tenantId }
         });
         if (!custCheck) {
-          throw new Error('Pelanggan tidak ditemukan atau bukan milik tenant ini.');
+          throw createHttpError(404, 'Pelanggan tidak ditemukan atau bukan milik tenant ini.', 'CUSTOMER_NOT_FOUND');
         }
       } else if (customerPhone) {
         let cust = await tx.customer.findFirst({ where: { phone: customerPhone, tenantId } });
@@ -1181,7 +1688,6 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
               }
             });
           } catch (createErr: any) {
-            // P2002: race condition â€” customer sudah ada, fetch ulang
             if (createErr.code === 'P2002') {
               cust = await tx.customer.findFirst({ where: { phone: customerPhone, tenantId } });
             } else {
@@ -1196,18 +1702,105 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
 
       // Cek settings toko
       const settings = tenantId ? await tx.settings.findFirst({ where: { tenantId } }) : null;
-      const hasTable = Boolean(tableId);
+      const hasTable = Boolean(validatedTableId);
       const isKDSEnabled = settings?.enableKDS !== false;
       const shouldAutoServe = !isKDSEnabled || (!hasTable && (settings as any)?.autoCompleteKDSOnPay === true);
       const isActuallyPaid = Boolean(isPaid);
       const nowPaid = isActuallyPaid ? new Date() : null;
 
-      // 1. Buat Order Induk
-      const numSubtotal = Math.max(0, Number(subtotal) || 0);
-      const safeDiscount = Math.max(0, Math.min(Number(discount) || 0, numSubtotal));
-      const numTax = Math.max(0, Number(tax) || 0);
-      const numService = Math.max(0, Number(serviceCharge) || 0);
-      const safeTotal = Math.max(0, Number(total) || (numSubtotal - safeDiscount + numTax + numService));
+      // 0.8. Hitung subtotal mentah, validasi Voucher & Poin Loyalitas & Diskon Manual
+      const rawSubtotal = resolvedOrderItems.reduce((sum, ri) => sum + ri.subtotal, 0);
+
+      let validatedVoucherId: number | null = null;
+      let serverVoucherDiscount = 0;
+      if (voucherId !== undefined && voucherId !== null && String(voucherId).trim() !== '') {
+        const vResult = await validateAndApplyVoucherInTx(tx, tenantId, Number(voucherId), rawSubtotal, false);
+        validatedVoucherId = vResult.voucher.id;
+        serverVoucherDiscount = vResult.voucherDiscount;
+      }
+
+      const ptsUsed = Math.max(0, Math.floor(Number(pointsUsed) || 0));
+      const pointValue = Number(settings?.loyaltyPointValue || 0);
+      const loyaltyPointsDiscount = finalCustomerId && ptsUsed > 0 && pointValue > 0 ? Math.round(ptsUsed * pointValue) : 0;
+
+      const requestedDiscount = Math.max(0, Number(discount) || 0);
+      const automaticDiscount = serverVoucherDiscount + loyaltyPointsDiscount;
+      const manualExtraDiscount = Math.max(0, requestedDiscount - automaticDiscount);
+      if (manualExtraDiscount > 0 && !canApplyDiscount) {
+        throw createHttpError(403, 'Akses Ditolak: Anda tidak memiliki izin memberikan diskon manual (pos.discount).', 'FORBIDDEN_DISCOUNT');
+      }
+      const authoritativeDiscount = Math.min(rawSubtotal, automaticDiscount + manualExtraDiscount);
+
+      // 1. Hitung ulang subtotal, pajak, service charge, dan total secara otoritatif di server
+      const serverPricing = calculateOrderTotals(
+        resolvedOrderItems.map((ri) => ({ price: ri.unitPrice, qty: ri.qty })),
+        {
+          discount: authoritativeDiscount,
+          taxRate: settings?.taxRate ?? 0,
+          serviceChargeRate: settings?.serviceCharge ?? 0,
+          includeTax: settings?.includeTax ?? false,
+          deliveryFee: Math.max(0, Number((req.body as any)?.deliveryFee) || 0)
+        }
+      );
+      const numSubtotal = serverPricing.subtotal;
+      const safeDiscount = serverPricing.discount;
+      const numTax = serverPricing.tax;
+      const numService = serverPricing.serviceCharge;
+      const safeTotal = serverPricing.total;
+
+      // FASE 2 + TAHAP 3: Validasi ketat Reservation & dpApplied — JANGAN PERNAH percaya req.body.dpApplied!
+      let linkedReservationId: number | null = (req.body as any)?.reservationId ? Number((req.body as any).reservationId) : null;
+      let dpAppliedAmount = 0;
+
+      if (validatedTableId && tenantId) {
+        const placeholderOrder = await tx.order.findFirst({
+          where: {
+            tenantId,
+            tableId: validatedTableId,
+            status: 'Pending',
+            subtotal: 0,
+            reservationId: { not: null }
+          }
+        });
+        if (placeholderOrder) {
+          linkedReservationId = linkedReservationId || placeholderOrder.reservationId;
+          dpAppliedAmount = Math.max(0, Number(placeholderOrder.dpApplied) || 0);
+          await tx.order.delete({ where: { id: placeholderOrder.id } });
+        }
+      }
+
+      if (linkedReservationId && tenantId) {
+        const resCheck = await tx.reservation.findFirst({
+          where: { id: linkedReservationId, tenantId }
+        });
+        if (!resCheck) {
+          throw createHttpError(404, 'Reservasi tidak ditemukan atau bukan milik tenant ini.', 'RESERVATION_NOT_FOUND');
+        }
+        if (resCheck.dpRefundStatus === 'REFUNDED' || resCheck.dpRefundStatus === 'FORFEITED') {
+          dpAppliedAmount = 0;
+        } else if (resCheck.dpRefundStatus === 'NONE') {
+          dpAppliedAmount = Math.max(0, Number(resCheck.dpAmount) || 0);
+        } else if (resCheck.dpRefundStatus === 'CREDITED_TO_ORDER') {
+          // Hanya warisi DP bila memang berasal dari placeholder check-in yang baru dilebur di atas
+          dpAppliedAmount = Math.min(dpAppliedAmount, Math.max(0, Number(resCheck.dpAmount) || 0));
+        }
+
+        await tx.reservation.update({
+          where: { id: resCheck.id },
+          data: {
+            status: isActuallyPaid ? 'Lunas' : 'Checked-In',
+            checkedInAt: resCheck.checkedInAt || new Date(),
+            dpRefundStatus: dpAppliedAmount > 0 ? 'CREDITED_TO_ORDER' : resCheck.dpRefundStatus
+          }
+        });
+      }
+
+      if (validatedTableId && tenantId) {
+        await tx.table.updateMany({
+          where: { id: validatedTableId, tenantId },
+          data: { status: isActuallyPaid ? 'AVAILABLE' : 'OCCUPIED' }
+        });
+      }
 
       let order: any = null;
       let currentOrderNumber = orderNumber;
@@ -1221,16 +1814,19 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
               customerName: customerName || 'Pelanggan',
               customerPhone,
               customerId: finalCustomerId,
-              tableId: tableId ? Number(tableId) : null,
+              tableId: validatedTableId,
               joinedTableIds: formattedJoinedTableIds,
-              voucherId: voucherId ? Number(voucherId) : null,
-              pointsUsed: Number(pointsUsed) || 0,
+              reservationId: linkedReservationId,
+              dpApplied: dpAppliedAmount,
+              voucherId: validatedVoucherId,
+              pointsUsed: ptsUsed,
               userId,
               subtotal: numSubtotal,
               discount: safeDiscount,
               tax: numTax,
               serviceCharge: numService,
               total: safeTotal,
+              orderType: hasTable ? 'Dine In' : ((req.body as any)?.orderType || 'Take Away'),
               paymentMethod: isActuallyPaid ? paymentMethod : null,
               status: isActuallyPaid ? 'Paid' : 'Pending',
               kdsStatus: (isActuallyPaid && shouldAutoServe) ? 'Served' : 'Pending',
@@ -1238,19 +1834,26 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
               paidAt: nowPaid,
               
               items: {
-                create: items.map((item: any) => ({
-                  tenantId,
-                  outletId,
-                  productId: Number(item.productId),
-                  qty: Number(item.qty),
-                  price: Number(item.price),
-                  buyPrice: buyPriceMap.get(Number(item.productId)) || 0,
-                  subtotal: Number(item.price * item.qty),
-                  notes: item.notes,
-                  uomName: item.uomName || null,
-                  uomRatio: item.uomRatio ? Number(item.uomRatio) : null,
-                  priceTierName: item.priceTierName || null
-                }))
+                create: resolvedOrderItems.map((ri) => {
+                  const item = ri.rawItem;
+                  const itemKds = ((isActuallyPaid && shouldAutoServe) || ri.stationTarget === 'NONE') ? 'Served' : 'Pending';
+                  return {
+                    tenantId,
+                    outletId,
+                    productId: ri.productId,
+                    qty: ri.qty,
+                    price: ri.unitPrice,
+                    buyPrice: ri.buyPrice,
+                    subtotal: ri.subtotal,
+                    notes: item.notes,
+                    stationTarget: ri.stationTarget,
+                    kdsStatus: itemKds,
+                    servedAt: itemKds === 'Served' ? (nowPaid || new Date()) : null,
+                    uomName: item.uomName || null,
+                    uomRatio: item.uomRatio ? Number(item.uomRatio) : null,
+                    priceTierName: item.priceTierName || null
+                  };
+                })
               }
             },
             include: { items: true, table: true, voucher: true }
@@ -1266,53 +1869,57 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
         }
       }
 
-      // 2. Kurangi Stok â€” Advanced Mode: jika produk punya resep, gunakan ingredient stock
-      // Simple Mode: jika tidak ada resep, kurangi product.stock langsung
-      const isAdvancedMode = settings?.ingredientTrackingEnabled ?? false;
+      // 2. Kurangi Stok secara Atomik (anti-TOCTOU) menggunakan currentOrderNumber yang pasti sah
+      const allowBufferMode = settings?.allowSaleWhenOutOfStock !== false;
 
-      for (const item of items) {
-        // Ambil resep terlebih dahulu untuk menentukan mode
+      for (const ri of resolvedOrderItems) {
+        const item = ri.rawItem;
         const recipes = await tx.recipeItem.findMany({
-          where: { productId: Number(item.productId) }
+          where: { productId: ri.productId }
         });
         const hasRecipe = recipes.length > 0;
 
         if (!hasRecipe) {
-          // Simple Mode: tidak ada resep â†’ kurangi product.stock langsung
-          const product = await tx.product.findFirst({
-            where: tenantId
-              ? { id: Number(item.productId), tenantId }
-              : { id: Number(item.productId) }
-          });
-          const orderSettings = await tx.settings.findFirst({ where: tenantId ? { tenantId } : undefined });
-          const allowBufferMode = orderSettings?.allowSaleWhenOutOfStock !== false;
-          if (!allowBufferMode && product && product.stock < Number(item.qty)) {
-            throw new Error(`Stok produk "${product.name}" tidak mencukupi (tersisa: ${product.stock}, dibutuhkan: ${item.qty})`);
-          }
-          await tx.product.update({
-            where: { id: Number(item.productId) },
-            data: { stock: { decrement: Number(item.qty) } }
-          });
-        } else {
-          // Advanced Mode: ada resep â†’ kurangi bahan baku, JANGAN kurangi product.stock
-          for (const recipe of recipes) {
-            const used = recipe.qtyPerServing * Number(item.qty);
-            // Atomic check: pastikan stok bahan baku mencukupi (cegah stok negatif)
-            const currentIng = await tx.ingredient.findFirst({
+          if (!allowBufferMode) {
+            const prodUpd = await tx.product.updateMany({
               where: tenantId
-                ? { id: recipe.ingredientId, tenantId }
-                : { id: recipe.ingredientId },
-              select: { stock: true, name: true }
+                ? { id: ri.productId, tenantId, stock: { gte: ri.qty } }
+                : { id: ri.productId, stock: { gte: ri.qty } },
+              data: { stock: { decrement: ri.qty } }
             });
-            const orderSettings = await tx.settings.findFirst({ where: tenantId ? { tenantId } : undefined });
-            const allowBufferMode = orderSettings?.allowSaleWhenOutOfStock !== false;
-            if (!allowBufferMode && currentIng && currentIng.stock < used) {
-              throw new Error(`Stok bahan baku "${currentIng.name}" tidak mencukupi (sisa: ${currentIng.stock}, dibutuhkan: ${used})`);
+            if (prodUpd.count === 0) {
+              const dbProd = productMap.get(ri.productId);
+              throw createHttpError(400, `Stok produk "${dbProd?.name || ri.productId}" tidak mencukupi (tersisa: ${dbProd?.stock ?? 0}, dibutuhkan: ${ri.qty})`, 'INSUFFICIENT_STOCK');
             }
-            await tx.ingredient.update({
-              where: { id: recipe.ingredientId },
-              data: { stock: { decrement: used } }
+          } else {
+            await tx.product.updateMany({
+              where: tenantId ? { id: ri.productId, tenantId } : { id: ri.productId },
+              data: { stock: { decrement: ri.qty } }
             });
+          }
+        } else {
+          for (const recipe of recipes) {
+            const used = recipe.qtyPerServing * ri.qty;
+            if (!allowBufferMode) {
+              const ingUpd = await tx.ingredient.updateMany({
+                where: tenantId
+                  ? { id: recipe.ingredientId, tenantId, stock: { gte: used } }
+                  : { id: recipe.ingredientId, stock: { gte: used } },
+                data: { stock: { decrement: used } }
+              });
+              if (ingUpd.count === 0) {
+                const currentIng = await tx.ingredient.findFirst({
+                  where: tenantId ? { id: recipe.ingredientId, tenantId } : { id: recipe.ingredientId },
+                  select: { stock: true, name: true }
+                });
+                throw createHttpError(400, `Stok bahan baku "${currentIng?.name || recipe.ingredientId}" tidak mencukupi (sisa: ${currentIng?.stock ?? 0}, dibutuhkan: ${used})`, 'INSUFFICIENT_STOCK');
+              }
+            } else {
+              await tx.ingredient.updateMany({
+                where: tenantId ? { id: recipe.ingredientId, tenantId } : { id: recipe.ingredientId },
+                data: { stock: { decrement: used } }
+              });
+            }
             await tx.ingredientLog.create({
               data: {
                 tenantId: tenantId || null,
@@ -1320,72 +1927,42 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
                 ingredientId: recipe.ingredientId,
                 change: -used,
                 type: 'Produksi',
-                description: `Order ${orderNumber}`,
-                referenceId: orderNumber
+                description: `Order ${currentOrderNumber}`,
+                referenceId: currentOrderNumber
               }
             });
           }
         }
 
         // Kurangi stok bahan baku modifier/addon berbayar jika ada
-        await deductModifierIngredients(tx, item, tenantId, outletId, orderNumber, 'POS');
+        await deductModifierIngredients(tx, item, tenantId, outletId, currentOrderNumber, 'POS');
       }
 
-      // 3. Loyalty Points
+      // 3. Loyalty Points (menggunakan safeTotal dan currentOrderNumber)
       if (finalCustomerId) {
-        const ptsUsed = Number(pointsUsed) || 0;
         if (ptsUsed > 0) {
-          await processLoyaltyRedemption(tx, finalCustomerId, ptsUsed, orderNumber, tenantId);
+          await processLoyaltyRedemption(tx, finalCustomerId, ptsUsed, currentOrderNumber, tenantId);
         }
 
-        if (isPaid) {
-          await processLoyaltyEarnings(tx, finalCustomerId, Number(total), orderNumber, tenantId);
-        }
-      }
-
-      // 4. Voucher Usage Tracking (Catat penggunaan voucher promo secara atomik)
-      if (voucherId) {
-        const v = await tx.voucher.findFirst({
-          where: tenantId
-            ? { id: Number(voucherId), tenantId }
-            : { id: Number(voucherId) }
-        });
-        if (v && v.status === 'Aktif') {
-          if (v.maxUsage && v.usedCount >= v.maxUsage) {
-            throw new Error('Kuota penggunaan voucher telah habis');
-          }
-          const vUpdate = await tx.voucher.updateMany({
-            where: {
-              id: v.id,
-              ...(tenantId ? { tenantId } : {}),
-              OR: [
-                { maxUsage: null },
-                { maxUsage: 0 },
-                { usedCount: { lt: v.maxUsage || 9999999 } }
-              ]
-            },
-            data: { usedCount: { increment: 1 } }
-          });
-          if (vUpdate.count === 0) {
-            throw new Error('Kuota penggunaan voucher telah habis atau sedang digunakan secara bersamaan');
-          }
+        if (isActuallyPaid) {
+          await processLoyaltyEarnings(tx, finalCustomerId, safeTotal, currentOrderNumber, tenantId);
         }
       }
 
-      // Piutang
-      if (isPaid && paymentMethod === 'Piutang') {
+      // 4. Piutang (gunakan net tagihan = safeTotal - dpAppliedAmount)
+      if (isActuallyPaid && paymentMethod === 'Piutang') {
         if (!finalCustomerId) {
-          throw new Error('Pelanggan (Member) wajib dipilih untuk transaksi Piutang');
+          throw createHttpError(400, 'Pelanggan (Member) wajib dipilih untuk transaksi Piutang');
         }
+        const netDebtAmount = Math.max(0, safeTotal - dpAppliedAmount);
         await tx.debt.create({
           data: {
             tenantId: tenantId || null,
-            outletId: outletId || null,
             customerId: finalCustomerId,
             orderId: order.id,
-            amount: Number(total),
-            remaining: Number(total),
-            status: 'Belum Lunas',
+            amount: netDebtAmount,
+            remaining: netDebtAmount,
+            status: netDebtAmount === 0 ? 'Lunas' : 'Belum Lunas',
             dueDate: req.body.dueDate ? new Date(req.body.dueDate) : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
             notes: req.body.debtNotes || null
           }
@@ -1433,20 +2010,24 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
     }
 
     res.status(201).json({ message: 'Order berhasil dibuat', order: result });
-  } catch (error) {
+  } catch (error: any) {
     console.error('Create Order Error:', error);
-    res.status(500).json({ error: 'Terjadi kesalahan saat memproses pesanan' });
+    const statusCode = error?.statusCode || 500;
+    res.status(statusCode).json({
+      error: error?.statusCode ? error.message : 'Terjadi kesalahan saat memproses pesanan',
+      ...(error?.code ? { code: error.code } : {})
+    });
   }
 });
 
 // PATCH Payment (Membayar order yang pending, mendukung satu atau beberapa ID dipisah koma)
-router.patch('/:id/payment', authenticateToken, async (req: Request, res: Response) => {
+router.patch('/:id/payment', authenticateToken, requirePermission('pos.create'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { paymentMethod, discount, total } = req.body;
+    const { paymentMethod, discount } = req.body;
 
     const idStr = typeof id === 'string' ? id : '';
-    const ids = idStr.split(',').map((item: string) => Number(item.trim())).filter((num: number) => !isNaN(num));
+    const ids = Array.from(new Set(idStr.split(',').map((item: string) => Number(item.trim())).filter((num: number) => Number.isInteger(num) && num > 0)));
 
     if (ids.length === 0) {
       return res.status(400).json({ error: 'ID order tidak valid' });
@@ -1458,6 +2039,8 @@ router.patch('/:id/payment', authenticateToken, async (req: Request, res: Respon
     if (!tenantId) {
       return res.status(400).json({ error: 'Tenant context tidak tersedia.', code: 'MISSING_TENANT_CONTEXT' });
     }
+
+    const canApplyDiscount = hasOrderPermission(user, 'pos.discount');
 
     // Proteksi Shift Kasir Wajib Aktif untuk pelunasan pembayaran tagihan
     const activeShift = await prisma.shift.findFirst({
@@ -1473,12 +2056,10 @@ router.patch('/:id/payment', authenticateToken, async (req: Request, res: Respon
       });
     }
 
-    const passedTotal = total !== undefined ? Number(total) : undefined;
-    const passedDiscount = discount !== undefined ? Number(discount) : 0;
+    const requestedDiscount = discount !== undefined ? Math.max(0, Number(discount) || 0) : undefined;
 
     // Jalankan dalam $transaction agar konsisten (atomic)
     const result = await prisma.$transaction(async (tx) => {
-      // Resolve default outlet jika belum ada
       if (!outletId && tenantId) {
         const firstOutlet = await tx.outlet.findFirst({
           where: { tenantId, status: 'ACTIVE' },
@@ -1487,37 +2068,47 @@ router.patch('/:id/payment', authenticateToken, async (req: Request, res: Respon
         outletId = firstOutlet?.id || null;
       }
 
-      // Ambil data semua order untuk kalkulasi total awal
+      // Ambil data semua order milik tenant & pastikan SEMUA berstatus Pending
       const orders = await tx.order.findMany({
         where: {
           id: { in: ids },
           tenantId
-        }
+        },
+        include: { items: true }
       });
 
-      if (orders.length === 0) {
-        throw new Error('Order tidak ditemukan');
+      if (orders.length !== ids.length) {
+        throw createHttpError(404, 'Satu atau lebih order tidak ditemukan pada tenant ini.', 'ORDER_NOT_FOUND');
+      }
+
+      const nonPending = orders.find((o) => o.status !== 'Pending');
+      if (nonPending) {
+        throw createHttpError(400, `Pesanan #${nonPending.orderNumber} tidak dapat dilunasi karena berstatus "${nonPending.status}" (wajib Pending).`, 'ORDER_NOT_PENDING');
       }
 
       const updatedOrders = [];
-      const paidNow = new Date(); // Fix #1: timestamp tunggal untuk semua order yang dibayar bersamaan
+      const paidNow = new Date();
       const effectiveTenantId = orders[0]?.tenantId || tenantId;
       const settings = effectiveTenantId ? await tx.settings.findFirst({ where: { tenantId: effectiveTenantId } }) : null;
       const hasAnyTable = orders.some(o => Boolean(o.tableId));
       const shouldAutoServe = !hasAnyTable && (!settings || (settings as any).autoCompleteKDSOnPay || (settings as any).enableKDS === false);
       
-      // Resolusikan Customer jika customerPhone disediakan
+      // Validasi kepemilikan Customer jika disertakan
       let finalCustomerId = req.body.customerId ? Number(req.body.customerId) : (orders[0]?.customerId || null);
-
-      if (!finalCustomerId && req.body.customerPhone) {
+      if (finalCustomerId) {
+        const custCheck = await tx.customer.findFirst({ where: { id: finalCustomerId, tenantId: effectiveTenantId } });
+        if (!custCheck) {
+          throw createHttpError(404, 'Pelanggan tidak ditemukan pada tenant ini.', 'CUSTOMER_NOT_FOUND');
+        }
+      } else if (req.body.customerPhone) {
         const cleanPhone = String(req.body.customerPhone).trim();
         let cust = await tx.customer.findFirst({
-          where: tenantId ? { phone: cleanPhone, tenantId } : { phone: cleanPhone }
+          where: { phone: cleanPhone, tenantId: effectiveTenantId }
         });
         if (!cust && req.body.customerName) {
           cust = await tx.customer.create({
             data: {
-              tenantId,
+              tenantId: effectiveTenantId,
               name: String(req.body.customerName).trim(),
               phone: cleanPhone,
               points: 0,
@@ -1531,91 +2122,117 @@ router.patch('/:id/payment', authenticateToken, async (req: Request, res: Respon
         }
       }
 
+      // Hitung total subtotal gabungan semua order yang dibayar
+      const combinedSubtotal = orders.reduce((sum, o) => sum + Number(o.subtotal || 0), 0);
+
+      // Validasi & terapkan voucher secara ketat (anti-reuse pada multi-order batch!)
       let resolvedVoucherId: number | null = null;
+      let serverVoucherDiscount = 0;
       const vId = req.body.voucherId ? Number(req.body.voucherId) : null;
       if (vId) {
-        const v = await tx.voucher.findFirst({
-          where: tenantId ? { id: vId, tenantId } : { id: vId }
-        });
-        const alreadyUsedInThisOrder = orders.some((o: any) => o.voucherId === vId);
-        if (v && (v.status === 'Aktif' || alreadyUsedInThisOrder)) {
-          if (!v.maxUsage || v.usedCount < v.maxUsage || alreadyUsedInThisOrder) {
-            resolvedVoucherId = v.id;
-            if (!alreadyUsedInThisOrder) {
-              const vUpdate = await tx.voucher.updateMany({
-                where: {
-                  id: v.id,
-                  ...(tenantId ? { tenantId } : {}),
-                  OR: [
-                    { maxUsage: null },
-                    { maxUsage: 0 },
-                    { usedCount: { lt: v.maxUsage || 9999999 } }
-                  ]
-                },
-                data: { usedCount: { increment: 1 } }
-              });
-              if (vUpdate.count === 0) {
-                throw new Error('Kuota penggunaan voucher telah habis atau sedang digunakan');
-              }
-            }
-          }
-        }
+        // Hanya lewati increment bila ini single-order payment dan voucher memang sudah terikat pada order tsb
+        const skipInc = orders.length === 1 && orders[0].voucherId === vId;
+        const vResult = await validateAndApplyVoucherInTx(tx, effectiveTenantId, vId, combinedSubtotal, skipInc);
+        resolvedVoucherId = vResult.voucher.id;
+        serverVoucherDiscount = vResult.voucherDiscount;
       }
 
-      if (ids.length === 1) {
-        const order = orders[0];
-        const ptsUsed = Number(req.body.pointsUsed) || Number(req.body.pointsRedeemed) || 0;
+      const ptsUsed = Math.max(0, Math.floor(Number(req.body.pointsUsed) || Number(req.body.pointsRedeemed) || 0));
+      const pointValue = Number(settings?.loyaltyPointValue || 0);
+      const loyaltyPointsDiscount = finalCustomerId && ptsUsed > 0 && pointValue > 0 ? Math.round(ptsUsed * pointValue) : 0;
 
-        // Jika hanya 1 order, update langsung total & discount
+      // Hitung diskon otoritatif (cek izin pos.discount untuk tambahan diskon manual baru)
+      const existingOrderDiscountSum = orders.reduce((sum, o) => sum + Number(o.discount || 0), 0);
+      const automaticDiscount = serverVoucherDiscount + loyaltyPointsDiscount;
+      let totalValidatedDiscount: number;
+      if (requestedDiscount !== undefined) {
+        const extraManual = Math.max(0, requestedDiscount - Math.max(automaticDiscount, existingOrderDiscountSum));
+        if (extraManual > 0 && !canApplyDiscount) {
+          throw createHttpError(403, 'Akses Ditolak: Anda tidak memiliki izin memberikan diskon manual (pos.discount).', 'FORBIDDEN_DISCOUNT');
+        }
+        totalValidatedDiscount = Math.min(combinedSubtotal, Math.max(automaticDiscount, requestedDiscount));
+      } else {
+        totalValidatedDiscount = Math.min(combinedSubtotal, Math.max(existingOrderDiscountSum, automaticDiscount));
+      }
+
+      if (finalCustomerId && ptsUsed > 0) {
+        await processLoyaltyRedemption(tx, finalCustomerId, ptsUsed, orders[0].orderNumber, effectiveTenantId);
+      }
+
+      let remainingDiscount = totalValidatedDiscount;
+
+      for (let i = 0; i < orders.length; i++) {
+        const o = orders[i];
+        const oSub = Number(o.subtotal || 0);
+
+        let orderDiscount = 0;
+        if (orders.length === 1) {
+          orderDiscount = totalValidatedDiscount;
+        } else if (combinedSubtotal > 0 && totalValidatedDiscount > 0) {
+          orderDiscount = i < orders.length - 1
+            ? Math.floor(totalValidatedDiscount * (oSub / combinedSubtotal))
+            : remainingDiscount;
+        }
+        remainingDiscount = Math.max(0, remainingDiscount - orderDiscount);
+
+        // Hitung ulang total secara OTORITATIF di server (abaikan req.body.total dari client!)
+        const recalculated = calculateOrderTotals(
+          [{ price: oSub, qty: 1 }],
+          {
+            discount: orderDiscount,
+            taxRate: settings?.taxRate ?? 0,
+            serviceChargeRate: settings?.serviceCharge ?? 0,
+            includeTax: settings?.includeTax ?? false
+          }
+        );
+
         const updateData: any = {
           status: 'Paid',
           paymentMethod,
-          paidAt: paidNow // Fix #1: rekam waktu bayar
+          paidAt: paidNow,
+          discount: recalculated.discount,
+          tax: recalculated.tax,
+          serviceCharge: recalculated.serviceCharge,
+          total: recalculated.total
         };
-        if (resolvedVoucherId) {
+        if (resolvedVoucherId && i === 0) {
           updateData.voucherId = resolvedVoucherId;
         }
-        if (ptsUsed > 0) {
+        if (ptsUsed > 0 && i === 0) {
           updateData.pointsUsed = ptsUsed;
         }
         if (shouldAutoServe) {
           updateData.kdsStatus = 'Served';
           updateData.servedAt = paidNow;
         }
-        if (passedDiscount !== undefined) {
-          const safePassedDiscount = Math.max(0, Math.min(passedDiscount, order.subtotal || order.total));
-          updateData.discount = safePassedDiscount;
-        }
-        if (passedTotal !== undefined) {
-          updateData.total = Math.max(0, passedTotal);
-        }
         if (finalCustomerId) updateData.customerId = finalCustomerId;
 
-        const updated = await tx.order.update({
-          where: { id: ids[0] },
+        // Atomic conditional updateMany (anti concurrent double-payment)
+        const claimed = await tx.order.updateMany({
+          where: { id: o.id, tenantId: effectiveTenantId, status: 'Pending' },
           data: updateData
         });
-
-        // Proses poin loyalitas
-        if (finalCustomerId) {
-          if (ptsUsed > 0) {
-            await processLoyaltyRedemption(tx, finalCustomerId, ptsUsed, updated.orderNumber, effectiveTenantId);
-          }
-          await processLoyaltyEarnings(tx, finalCustomerId, updated.total, updated.orderNumber, effectiveTenantId);
+        if (claimed.count === 0) {
+          throw createHttpError(409, `Pesanan #${o.orderNumber} sudah diproses oleh sesi lain secara bersamaan.`, 'ORDER_ALREADY_PAID');
         }
 
-        // Piutang
+        const updated = await tx.order.findFirst({ where: { id: o.id, tenantId: effectiveTenantId } });
+        if (!updated) throw createHttpError(404, 'Order tidak ditemukan setelah update.');
+
+        // Piutang (net setelah dikurangi dpApplied terverifikasi)
         if (paymentMethod === 'Piutang') {
           if (!finalCustomerId) {
-            throw new Error('Pelanggan (Member) wajib dipilih untuk transaksi Piutang');
+            throw createHttpError(400, 'Pelanggan (Member) wajib dipilih untuk transaksi Piutang');
           }
+          const netDebt = Math.max(0, Number(updated.total) - Number(updated.dpApplied || 0));
           await tx.debt.create({
             data: {
+              tenantId: effectiveTenantId,
               customerId: finalCustomerId,
               orderId: updated.id,
-              amount: Number(updated.total),
-              remaining: Number(updated.total),
-              status: 'Belum Lunas',
+              amount: netDebt,
+              remaining: netDebt,
+              status: netDebt === 0 ? 'Lunas' : 'Belum Lunas',
               dueDate: req.body.dueDate ? new Date(req.body.dueDate) : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
               notes: req.body.debtNotes || null
             }
@@ -1623,102 +2240,34 @@ router.patch('/:id/payment', authenticateToken, async (req: Request, res: Respon
         }
 
         updatedOrders.push(updated);
-      } else {
-        // Fix #2: Distribusi diskon PROPORSIONAL ke setiap order berdasarkan ratio subtotal
-        const originalTotalSum = orders.reduce((sum, o) => sum + o.total, 0);
-        const totalDiscountApplied = passedDiscount > 0 ? passedDiscount
-          : (passedTotal !== undefined ? Math.max(0, originalTotalSum - passedTotal) : 0);
 
-        const ptsUsed = Number(req.body.pointsUsed) || Number(req.body.pointsRedeemed) || 0;
-
-        if (finalCustomerId && ptsUsed > 0) {
-          await processLoyaltyRedemption(tx, finalCustomerId, ptsUsed, orders[0].orderNumber);
-        }
-
-        let totalCombinedPaid = 0;
-        let remainingDiscount = totalDiscountApplied; // sisa diskon agar total tetap presisi
-
-        for (let i = 0; i < orders.length; i++) {
-          const o = orders[i];
-          const updateData: any = {
-            status: 'Paid',
-            paymentMethod,
-            paidAt: paidNow // Fix #1: rekam waktu bayar
-          };
-          if (resolvedVoucherId && i === 0) {
-            updateData.voucherId = resolvedVoucherId;
-          }
-          if (ptsUsed > 0 && i === 0) {
-            updateData.pointsUsed = ptsUsed;
-          }
-          if (shouldAutoServe) {
-            updateData.kdsStatus = 'Served';
-            updateData.servedAt = paidNow;
-          }
-          if (finalCustomerId) updateData.customerId = finalCustomerId;
-
-          // Fix #2: Hitung porsi diskon proporsional per order
-          let proportionalDiscount = 0;
-          if (originalTotalSum > 0 && totalDiscountApplied > 0) {
-            if (i < orders.length - 1) {
-              // Pembulatan ke bawah untuk semua kecuali order terakhir
-              proportionalDiscount = Math.floor(totalDiscountApplied * (o.total / originalTotalSum));
-            } else {
-              // Order terakhir menanggung sisa pembulatan agar total diskon tepat
-              proportionalDiscount = remainingDiscount;
-            }
-          }
-          remainingDiscount -= proportionalDiscount;
-          updateData.discount = (o.discount || 0) + proportionalDiscount;
-          updateData.total = Math.max(0, o.total - proportionalDiscount);
-
-          const updated = await tx.order.update({
-            where: { id: o.id },
-            data: updateData
-          });
-          totalCombinedPaid += updated.total;
-
-          // Piutang
-          if (paymentMethod === 'Piutang') {
-            if (!finalCustomerId) {
-              throw new Error('Pelanggan (Member) wajib dipilih untuk transaksi Piutang');
-            }
-            await tx.debt.create({
-              data: {
-                customerId: finalCustomerId,
-                orderId: updated.id,
-                amount: Number(updated.total),
-                remaining: Number(updated.total),
-                status: 'Belum Lunas',
-                dueDate: req.body.dueDate ? new Date(req.body.dueDate) : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
-                notes: req.body.debtNotes || null
-              }
-            });
-          }
-
-          updatedOrders.push(updated);
-
-          // Poin loyalitas dicatat per masing-masing order agar sinkron saat void sebagian
-          if (finalCustomerId) {
-            await processLoyaltyEarnings(tx, finalCustomerId, updated.total, updated.orderNumber, effectiveTenantId);
-          }
+        // Poin loyalitas dicatat per masing-masing order berdasarkan total otoritatif server
+        if (finalCustomerId) {
+          await processLoyaltyEarnings(tx, finalCustomerId, updated.total, updated.orderNumber, effectiveTenantId);
         }
       }
 
-      // Auto-release table status if no other active pending orders exist
+      // Auto-release table status (AVAILABLE) & tandai reservasi Lunas jika order terkait reservasi
       for (const ord of updatedOrders) {
+        if (ord.reservationId) {
+          await tx.reservation.updateMany({
+            where: { id: ord.reservationId, tenantId: effectiveTenantId },
+            data: { status: 'Lunas', dpRefundStatus: ord.dpApplied > 0 ? 'CREDITED_TO_ORDER' : undefined }
+          });
+        }
         if (ord.tableId) {
           const remainingActive = await tx.order.count({
             where: {
+              tenantId: effectiveTenantId,
               tableId: ord.tableId,
               status: 'Pending',
               id: { notIn: updatedOrders.map((u: any) => u.id) }
             }
           });
           if (remainingActive === 0) {
-            await tx.table.update({
-              where: { id: ord.tableId },
-              data: { status: 'Kosong' }
+            await tx.table.updateMany({
+              where: { id: ord.tableId, tenantId: effectiveTenantId },
+              data: { status: 'AVAILABLE' }
             });
           }
         }
@@ -1763,219 +2312,277 @@ router.patch('/:id/payment', authenticateToken, async (req: Request, res: Respon
     res.json({ message: 'Pembayaran berhasil dikonfirmasi', orders: result });
   } catch (error: any) {
     console.error('Payment Error:', error);
-    res.status(500).json({ error: error.message || 'Gagal memproses pembayaran' });
+    const statusCode = error?.statusCode || 500;
+    res.status(statusCode).json({
+      error: error.message || 'Gagal memproses pembayaran',
+      ...(error?.code ? { code: error.code } : {})
+    });
   }
 });
 
-// PATCH Void Order (Membatalkan pesanan dan mengembalikan stok)
-router.patch('/:id/void', authenticateToken, async (req: Request, res: Response) => {
+// PATCH Void Order (Membatalkan pesanan dan mengembalikan stok secara ATOMIK anti-TOCTOU)
+router.patch('/:id/void', authenticateToken, requirePermission('pos.void'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const orderId = Number(id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({ error: 'ID pesanan tidak valid.', code: 'INVALID_ORDER_ID' });
+    }
     const user = (req as any).user;
     const tenantId = (req as any).tenantId || user?.tenantId || (req.headers['x-tenant-id'] as string) || null;
     if (!tenantId && !user?.isPlatformAdmin) {
       return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     }
-    
-    const orderData = await prisma.order.findFirst({
-      where: tenantId ? { id: Number(id), tenantId } : { id: Number(id) },
-      include: { items: true }
-    });
 
-    if (!orderData) return res.status(404).json({ error: 'Order tidak ditemukan' });
-    if (orderData.status === 'Void') return res.status(400).json({ error: 'Order ini sudah dibatalkan sebelumnya' });
+    // Pindahkan pengecekan & klaim status Void KE DALAM $transaction (Anti-TOCTOU double restock!)
+    const orderData = await prisma.$transaction(async (tx) => {
+      const existingOrder = await tx.order.findFirst({
+        where: tenantId ? { id: orderId, tenantId } : { id: orderId },
+        include: { items: true }
+      });
+      if (!existingOrder) {
+        throw createHttpError(404, 'Order tidak ditemukan', 'ORDER_NOT_FOUND');
+      }
 
-    // Gunakan transaksi untuk update status dan kembalikan stok
-    await prisma.$transaction(async (tx) => {
-      // 1. Void Order
-      await tx.order.update({
-        where: { id: Number(id) },
+      const voidTenantId = existingOrder.tenantId || tenantId;
+
+      // 1. Atomic conditional claim: hanya 1 request yang dapat mengubah status menjadi Void
+      const claimed = await tx.order.updateMany({
+        where: voidTenantId
+          ? { id: orderId, tenantId: voidTenantId, status: { not: 'Void' } }
+          : { id: orderId, status: { not: 'Void' } },
         data: { status: 'Void', kdsStatus: 'Cancelled' }
       });
 
-      // 2. Kembalikan stok: Jika produk memiliki resep BOM (Advanced Mode), kembalikan bahan baku.
-      // Jika TIDAK memiliki resep (Simple Mode), kembalikan stok produk langsung.
-      // Hal ini mencegah penggandaan stok siluman (phantom stock) pada produk berbahan baku.
-      for (const item of orderData.items) {
+      if (claimed.count === 0) {
+        throw createHttpError(400, 'Order ini sudah dibatalkan sebelumnya', 'ORDER_ALREADY_VOID');
+      }
+
+      await tx.orderItem.updateMany({
+        where: { orderId },
+        data: { kdsStatus: 'Cancelled' }
+      });
+
+      // 2. Kembalikan stok bahan baku berdasarkan catatan aktual IngredientLog (snapshot produksi) jika ada,
+      //    agar perubahan resep setelah order dibuat tidak menyebabkan drift stok!
+      const prodLogWhere: any = {
+        referenceId: existingOrder.orderNumber,
+        type: 'Produksi'
+      };
+      if (voidTenantId) prodLogWhere.tenantId = voidTenantId;
+      const recordedProdLogs = await tx.ingredientLog.findMany({ where: prodLogWhere });
+
+      const recipeProdLogs = recordedProdLogs.filter(l => !(l.description || '').includes('Modifier:'));
+      const modifierProdLogs = recordedProdLogs.filter(l => (l.description || '').includes('Modifier:'));
+
+      // Kembalikan stok produk Simple Mode (yang tidak memiliki resep)
+      for (const item of existingOrder.items) {
         const recipes = await tx.recipeItem.findMany({ where: { productId: item.productId } });
         const hasRecipe = recipes.length > 0;
 
         if (!hasRecipe) {
-          // Simple Mode: kembalikan stok produk jadi
-          await tx.product.update({
-            where: { id: item.productId },
+          await tx.product.updateMany({
+            where: voidTenantId ? { id: item.productId, tenantId: voidTenantId } : { id: item.productId },
             data: { stock: { increment: item.qty } }
           });
-        } else {
-          // Advanced Mode: kembalikan stok bahan baku pembentuk resep
+        } else if (recipeProdLogs.length === 0) {
+          // Fallback bila order lama tidak memiliki log Produksi
           for (const recipe of recipes) {
             const restored = recipe.qtyPerServing * item.qty;
-            await tx.ingredient.update({
-              where: { id: recipe.ingredientId },
+            await tx.ingredient.updateMany({
+              where: voidTenantId ? { id: recipe.ingredientId, tenantId: voidTenantId } : { id: recipe.ingredientId },
               data: { stock: { increment: restored } }
             });
             await tx.ingredientLog.create({
               data: {
-                tenantId: orderData.tenantId || null,
-                outletId: orderData.outletId || null,
+                tenantId: existingOrder.tenantId || null,
+                outletId: existingOrder.outletId || null,
                 ingredientId: recipe.ingredientId,
                 change: restored,
                 type: 'Void',
-                description: `Void Order #${orderData.orderNumber}`,
-                referenceId: orderData.orderNumber
+                description: `Void Order #${existingOrder.orderNumber}`,
+                referenceId: existingOrder.orderNumber
               }
             });
           }
         }
       }
 
-      // Kembalikan juga stok bahan baku modifier/addon berbayar yang dicatat di ingredientLog
-      const modifierLogs = await tx.ingredientLog.findMany({
-        where: {
-          referenceId: orderData.orderNumber,
-          type: 'Produksi',
-          description: { contains: 'Modifier:' }
-        }
-      });
-      for (const mLog of modifierLogs) {
-        const restoreAmount = Math.abs(mLog.change);
-        await tx.ingredient.update({
-          where: { id: mLog.ingredientId },
+      // Kembalikan bahan baku resep dari snapshot IngredientLog aktual
+      for (const pLog of recipeProdLogs) {
+        const restoreAmount = Math.abs(pLog.change);
+        if (restoreAmount <= 0) continue;
+        await tx.ingredient.updateMany({
+          where: voidTenantId ? { id: pLog.ingredientId, tenantId: voidTenantId } : { id: pLog.ingredientId },
           data: { stock: { increment: restoreAmount } }
         });
         await tx.ingredientLog.create({
           data: {
-            tenantId: orderData.tenantId || null,
-            outletId: orderData.outletId || null,
-            ingredientId: mLog.ingredientId,
+            tenantId: existingOrder.tenantId || null,
+            outletId: existingOrder.outletId || null,
+            ingredientId: pLog.ingredientId,
             change: restoreAmount,
             type: 'Void',
-            description: `Void Modifier #${orderData.orderNumber}`,
-            referenceId: orderData.orderNumber
+            description: `Void Order #${existingOrder.orderNumber}`,
+            referenceId: existingOrder.orderNumber
           }
         });
       }
 
-      // 3. Batalkan Poin Loyalitas
-      if (orderData.customerId) {
-        const settings = await tx.settings.findFirst({ where: orderData.tenantId ? { tenantId: orderData.tenantId } : undefined });
+      // Kembalikan bahan baku modifier/addon berbayar dari IngredientLog aktual
+      for (const mLog of modifierProdLogs) {
+        const restoreAmount = Math.abs(mLog.change);
+        if (restoreAmount <= 0) continue;
+        await tx.ingredient.updateMany({
+          where: voidTenantId ? { id: mLog.ingredientId, tenantId: voidTenantId } : { id: mLog.ingredientId },
+          data: { stock: { increment: restoreAmount } }
+        });
+        await tx.ingredientLog.create({
+          data: {
+            tenantId: existingOrder.tenantId || null,
+            outletId: existingOrder.outletId || null,
+            ingredientId: mLog.ingredientId,
+            change: restoreAmount,
+            type: 'Void',
+            description: `Void Modifier #${existingOrder.orderNumber}`,
+            referenceId: existingOrder.orderNumber
+          }
+        });
+      }
+
+      // 3. Kembalikan kuota Voucher jika order memakai voucher
+      if (existingOrder.voucherId) {
+        await tx.voucher.updateMany({
+          where: voidTenantId
+            ? { id: existingOrder.voucherId, tenantId: voidTenantId, usedCount: { gt: 0 } }
+            : { id: existingOrder.voucherId, usedCount: { gt: 0 } },
+          data: { usedCount: { decrement: 1 } }
+        });
+      }
+
+      // 4. Batalkan Piutang (Debt) terkait order ini jika ada
+      await tx.debt.updateMany({
+        where: voidTenantId
+          ? { orderId: existingOrder.id, tenantId: voidTenantId, status: { not: 'Dibatalkan' } }
+          : { orderId: existingOrder.id, status: { not: 'Dibatalkan' } },
+        data: { status: 'Dibatalkan', remaining: 0 }
+      });
+
+      // 5. Pulihkan status Reservasi & kredit DP jika order terkait reservasi
+      if (existingOrder.reservationId && voidTenantId) {
+        const linkedResv = await tx.reservation.findFirst({
+          where: { id: existingOrder.reservationId, tenantId: voidTenantId }
+        });
+        if (linkedResv) {
+          const restoredResvStatus = Number(linkedResv.dpAmount || 0) > 0 ? 'DP Dibayar' : 'Confirmed';
+          await tx.reservation.updateMany({
+            where: { id: linkedResv.id, tenantId: voidTenantId },
+            data: {
+              status: restoredResvStatus,
+              dpRefundStatus: linkedResv.dpRefundStatus === 'CREDITED_TO_ORDER' ? 'NONE' : linkedResv.dpRefundStatus
+            }
+          });
+        }
+      }
+
+      // 6. Batalkan Poin Loyalitas
+      if (existingOrder.customerId) {
+        const settings = voidTenantId ? await tx.settings.findFirst({ where: { tenantId: voidTenantId } }) : null;
         const silverThreshold = settings ? settings.loyaltySilverThreshold : 1000000;
         const goldThreshold = settings ? settings.loyaltyGoldThreshold : 3000000;
 
-        // Cari log penambahan poin (Earn) untuk order ini
+        const custScopeWhere: any = { id: existingOrder.customerId };
+        if (voidTenantId) custScopeWhere.tenantId = voidTenantId;
+
         const earnLog = await tx.pointLog.findFirst({
           where: {
-            customerId: orderData.customerId,
+            customerId: existingOrder.customerId,
             type: 'Earn',
-            description: { contains: `Order #${orderData.orderNumber}` }
+            description: { contains: `Order #${existingOrder.orderNumber}` }
           }
         });
 
         if (earnLog) {
-          const cust = await tx.customer.findFirst({
-            where: {
-              id: orderData.customerId,
-              ...(orderData.tenantId ? { tenantId: orderData.tenantId } : {})
-            }
-          });
+          const cust = await tx.customer.findFirst({ where: custScopeWhere });
           if (cust) {
-            // Fix #4: Hapus Math.max(0,...) agar poin bisa negatif – mencegah points-farming fraud
-            // Jika pelanggan menebus poin SEBELUM void, saldo poin akan negatif dan harus "dilunasi" di belanja berikutnya
             const newPoints = cust.points - earnLog.points;
-            const newTotalSpent = Math.max(0, cust.totalSpent - orderData.total);
+            const newTotalSpent = Math.max(0, cust.totalSpent - existingOrder.total);
 
-            // Hitung ulang tier jika turun
             let newTier = 'Bronze';
-            if (newTotalSpent >= goldThreshold) {
-              newTier = 'Gold';
-            } else if (newTotalSpent >= silverThreshold) {
-              newTier = 'Silver';
-            }
+            if (newTotalSpent >= goldThreshold) newTier = 'Gold';
+            else if (newTotalSpent >= silverThreshold) newTier = 'Silver';
 
             await tx.customer.updateMany({
-              where: {
-                id: orderData.customerId,
-                ...(orderData.tenantId ? { tenantId: orderData.tenantId } : {})
-              },
-              data: {
-                points: newPoints,
-                totalSpent: newTotalSpent,
-                tier: newTier
-              }
+              where: custScopeWhere,
+              data: { points: newPoints, totalSpent: newTotalSpent, tier: newTier }
             });
 
             await tx.pointLog.create({
               data: {
-                customerId: orderData.customerId,
+                tenantId: voidTenantId || null,
+                customerId: existingOrder.customerId,
                 points: -earnLog.points,
                 type: 'Refund',
-                description: `Void Order #${orderData.orderNumber}: Penarikan poin belanja`
+                description: `Void Order #${existingOrder.orderNumber}: Penarikan poin belanja`
               }
             });
           }
         }
 
-        // Cari log penukaran poin (Redeem) untuk order ini
         const redeemLog = await tx.pointLog.findFirst({
           where: {
-            customerId: orderData.customerId,
+            customerId: existingOrder.customerId,
             type: 'Redeem',
-            description: { contains: `Order #${orderData.orderNumber}` }
+            description: { contains: `Order #${existingOrder.orderNumber}` }
           }
         });
 
         if (redeemLog) {
-          const cust = await tx.customer.findFirst({
-            where: {
-              id: orderData.customerId,
-              ...(orderData.tenantId ? { tenantId: orderData.tenantId } : {})
-            }
-          });
+          const cust = await tx.customer.findFirst({ where: custScopeWhere });
           if (cust) {
             const refundPoints = Math.abs(redeemLog.points);
             await tx.customer.updateMany({
-              where: {
-                id: orderData.customerId,
-                ...(orderData.tenantId ? { tenantId: orderData.tenantId } : {})
-              },
-              data: {
-                points: cust.points + refundPoints
-              }
+              where: custScopeWhere,
+              data: { points: cust.points + refundPoints }
             });
 
             await tx.pointLog.create({
               data: {
-                customerId: orderData.customerId,
+                tenantId: voidTenantId || null,
+                customerId: existingOrder.customerId,
                 points: refundPoints,
                 type: 'Refund',
-                description: `Void Order #${orderData.orderNumber}: Pengembalian poin diskon`
+                description: `Void Order #${existingOrder.orderNumber}: Pengembalian poin diskon`
               }
             });
           }
         }
       }
 
-      // 4. Auto-release status Meja jika tidak ada order aktif lain
-      if (orderData.tableId) {
+      // 7. Auto-release status Meja jika tidak ada order aktif lain
+      if (existingOrder.tableId) {
         const otherActiveOrders = await tx.order.count({
           where: {
-            tableId: orderData.tableId,
+            ...(voidTenantId ? { tenantId: voidTenantId } : {}),
+            tableId: existingOrder.tableId,
             status: 'Pending',
-            id: { not: Number(id) }
+            id: { not: orderId }
           }
         });
         if (otherActiveOrders === 0) {
-          await tx.table.update({
-            where: { id: orderData.tableId },
-            data: { status: 'Kosong' }
+          await tx.table.updateMany({
+            where: voidTenantId ? { id: existingOrder.tableId, tenantId: voidTenantId } : { id: existingOrder.tableId },
+            data: { status: 'AVAILABLE' }
           });
         }
       }
+
+      return existingOrder;
     });
 
-    // Emit hanya ke tenant terkait â€” tidak global
+    // Emit hanya ke tenant terkait
     if (orderData.tenantId) {
-      emitToTenant(orderData.tenantId, 'order:void', { orderId: Number(id), orderNumber: orderData.orderNumber });
+      emitToTenant(orderData.tenantId, 'order:void', { orderId, orderNumber: orderData.orderNumber });
     }
     if (orderData.tableId && orderData.tenantId) {
       emitToTenant(orderData.tenantId, 'table:update', { tableId: orderData.tableId });
@@ -1993,49 +2600,64 @@ router.patch('/:id/void', authenticateToken, async (req: Request, res: Response)
     }, req);
 
     res.json({ message: 'Order berhasil dibatalkan dan stok telah dikembalikan' });
-  } catch (error) {
+  } catch (error: any) {
     console.error('Void Error:', error);
-    res.status(500).json({ error: 'Gagal membatalkan pesanan' });
+    const statusCode = error?.statusCode || 500;
+    res.status(statusCode).json({
+      error: error?.statusCode ? error.message : 'Gagal membatalkan pesanan',
+      ...(error?.code ? { code: error.code } : {})
+    });
   }
 });
 
 // POST Split Order (Pecah bill meja)
-router.post('/split', authenticateToken, async (req: Request, res: Response) => {
+router.post('/split', authenticateToken, requirePermission('pos.create'), async (req: Request, res: Response) => {
   try {
     const { tableId, splitItems } = req.body;
     const userId = (req as any).user.id;
+    const numTableId = Number(tableId);
 
-    if (!tableId || !splitItems || !Array.isArray(splitItems) || splitItems.length === 0) {
+    if (!Number.isInteger(numTableId) || numTableId <= 0 || !splitItems || !Array.isArray(splitItems) || splitItems.length === 0) {
       return res.status(400).json({ error: 'Parameter tableId dan splitItems tidak valid' });
     }
 
-    // Ambil setting pajak dan service charge
-    const tenantIdForSplit = (req as any).user?.tenantId || null;
-    const settings = await prisma.settings.findFirst({ where: tenantIdForSplit ? { tenantId: tenantIdForSplit } : undefined });
-    const taxRate = settings?.taxRate || 0;
-    const serviceChargeRate = settings?.serviceCharge || 0;
+    // Validasi qtyToMove > 0 & deduplikasi berdasarkan orderItemId agar tidak bisa split ganda
+    const dedupMap = new Map<number, number>();
+    for (const entry of splitItems) {
+      const oiId = Number(entry?.orderItemId);
+      const qMove = Number(entry?.qtyToMove);
+      if (!Number.isInteger(oiId) || oiId <= 0 || !Number.isInteger(qMove) || qMove < 1) {
+        return res.status(400).json({ error: 'orderItemId dan qtyToMove harus bilangan bulat positif (>= 1).', code: 'INVALID_SPLIT_QTY' });
+      }
+      dedupMap.set(oiId, (dedupMap.get(oiId) || 0) + qMove);
+    }
+
+    const user = (req as any).user;
+    const tenantIdForSplit = user?.tenantId || (req as any).tenantId || null;
+    if (!tenantIdForSplit) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    }
+    const settings = await prisma.settings.findFirst({ where: { tenantId: tenantIdForSplit } });
+    const taxRate = settings?.taxRate ?? 0;
+    const serviceChargeRate = settings?.serviceCharge ?? 0;
+    const includeTax = settings?.includeTax ?? false;
 
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Buat order baru untuk split bill
-      const tenantIdForSplit = (req as any).user?.tenantId || null;
       const orderNumber = await generateOrderNumber(tenantIdForSplit);
       
-      // Ambil detail customer dari order pertama di meja ini (terisolasi per tenant)
       const firstActiveOrder = await tx.order.findFirst({
         where: { 
-          tableId: Number(tableId), 
+          tableId: numTableId, 
           status: 'Pending',
-          ...(tenantIdForSplit ? { tenantId: tenantIdForSplit } : {})
+          tenantId: tenantIdForSplit
         },
         orderBy: { id: 'asc' }
       });
 
       if (!firstActiveOrder) {
-        throw new Error('Tidak ada pesanan aktif di meja ini');
+        throw createHttpError(404, 'Tidak ada pesanan aktif di meja ini');
       }
 
-      // Buat newOrder penampung split
-      // Fix #3: Warisi kdsStatus dari order asal agar KDS dapur tidak kehilangan pesanan yang masih dimasak
       const newOrder = await tx.order.create({
         data: {
           tenantId: firstActiveOrder.tenantId || null,
@@ -2044,7 +2666,7 @@ router.post('/split', authenticateToken, async (req: Request, res: Response) => 
           customerName: firstActiveOrder.customerName || 'Pelanggan Split',
           customerPhone: firstActiveOrder.customerPhone,
           customerId: firstActiveOrder.customerId,
-          tableId: Number(tableId),
+          tableId: numTableId,
           userId,
           subtotal: 0,
           discount: 0,
@@ -2052,32 +2674,34 @@ router.post('/split', authenticateToken, async (req: Request, res: Response) => 
           serviceCharge: 0,
           total: 0,
           status: 'Pending',
-          kdsStatus: firstActiveOrder.kdsStatus // Fix #3: Warisi status masak dari order asal
+          kdsStatus: firstActiveOrder.kdsStatus
         }
       });
 
       let newSubtotal = 0;
-
       const originalParentDiscounts = new Map<number, number>();
 
-      // 2. Proses memindahkan item
-      for (const splitItem of splitItems) {
-        const { orderItemId, qtyToMove } = splitItem;
-        const item = await tx.orderItem.findUnique({
-          where: { id: Number(orderItemId) },
+      // 2. Pindahkan item (terdeduplikasi, validasi kepemilikan tenant & asal meja!)
+      for (const [orderItemId, qtyToMove] of dedupMap.entries()) {
+        const item = await tx.orderItem.findFirst({
+          where: {
+            id: orderItemId,
+            order: { tenantId: tenantIdForSplit }
+          },
           include: { order: true }
         });
 
-        if (!item) {
-          throw new Error(`Item dengan ID ${orderItemId} tidak ditemukan`);
+        if (!item || item.order.tenantId !== tenantIdForSplit) {
+          throw createHttpError(404, `Item dengan ID ${orderItemId} tidak ditemukan atau bukan milik tenant ini`);
         }
-
+        if (item.order.tableId !== numTableId) {
+          throw createHttpError(400, `Item dengan ID ${orderItemId} tidak berasal dari meja yang diminta.`);
+        }
         if (item.order.status !== 'Pending') {
-          throw new Error(`Order ${item.order.orderNumber} tidak aktif (Pending)`);
+          throw createHttpError(400, `Order ${item.order.orderNumber} tidak aktif (Pending)`);
         }
-
         if (qtyToMove > item.qty) {
-          throw new Error(`Kuantitas split (${qtyToMove}) melebihi kuantitas item (${item.qty})`);
+          throw createHttpError(400, `Kuantitas split (${qtyToMove}) melebihi kuantitas item (${item.qty})`);
         }
 
         if (!originalParentDiscounts.has(item.orderId)) {
@@ -2087,15 +2711,11 @@ router.post('/split', authenticateToken, async (req: Request, res: Response) => 
         newSubtotal += item.price * qtyToMove;
 
         if (qtyToMove === item.qty) {
-          // Pindahkan langsung
           await tx.orderItem.update({
             where: { id: item.id },
-            data: { 
-              orderId: newOrder.id 
-            }
+            data: { orderId: newOrder.id }
           });
         } else {
-          // Kurangi kuantitas item lama
           await tx.orderItem.update({
             where: { id: item.id },
             data: {
@@ -2104,7 +2724,7 @@ router.post('/split', authenticateToken, async (req: Request, res: Response) => 
             }
           });
 
-          // Buat item baru di order baru
+          // Salin metadata KDS (stationTarget, kdsStatus, servedAt) & UOM/tier ke item pecahan baru
           await tx.orderItem.create({
             data: {
               tenantId: firstActiveOrder.tenantId || null,
@@ -2115,76 +2735,83 @@ router.post('/split', authenticateToken, async (req: Request, res: Response) => 
               price: item.price,
               buyPrice: item.buyPrice,
               subtotal: item.price * qtyToMove,
-              notes: item.notes
+              notes: item.notes,
+              stationTarget: item.stationTarget,
+              kdsStatus: item.kdsStatus,
+              servedAt: item.servedAt,
+              uomName: item.uomName,
+              uomRatio: item.uomRatio,
+              priceTierName: item.priceTierName
             }
           });
         }
       }
 
-      // 3. Hitung porsi pajak dan service untuk newOrder
-      const newTax = newSubtotal * (taxRate / 100);
-      const newService = newSubtotal * (serviceChargeRate / 100);
-
-      // 4. Hitung ulang total untuk order-order asal
+      // 3. Hitung ulang total untuk order-order asal (hormati includeTax & wariskan reservationId/dpApplied bila parent kosong)
       const allParentOrders = await tx.order.findMany({
-        where: { tableId: Number(tableId), status: 'Pending', id: { not: newOrder.id } },
+        where: { tableId: numTableId, tenantId: tenantIdForSplit, status: 'Pending', id: { not: newOrder.id } },
         include: { items: true }
       });
 
       let totalDiscountTransferred = 0;
+      let transferredReservationId: number | null = null;
+      let transferredDpApplied = 0;
 
       for (const parent of allParentOrders) {
         const originalDiscount = originalParentDiscounts.get(parent.id) || 0;
 
         if (parent.items.length === 0) {
-          // Seluruh item dipindahkan, transfer semua diskon asal
           totalDiscountTransferred += originalDiscount;
-          
-          await tx.order.delete({
-            where: { id: parent.id }
-          });
+          if (parent.reservationId && !transferredReservationId) {
+            transferredReservationId = parent.reservationId;
+          }
+          if (Number(parent.dpApplied || 0) > 0) {
+            transferredDpApplied += Number(parent.dpApplied);
+          }
+          await tx.order.delete({ where: { id: parent.id } });
         } else {
-          // Hitung ulang subtotal dan diskon proporsional
           const sub = parent.items.reduce((sum, i) => sum + i.subtotal, 0);
-          const t = sub * (taxRate / 100);
-          const s = sub * (serviceChargeRate / 100);
-          
-          // Hitung proporsional diskon berdasarkan porsi nilai yang tersisa
           const originalSub = parent.subtotal > 0 ? parent.subtotal : sub;
           const proportionalDiscount = originalSub > 0
             ? Math.floor(originalDiscount * (sub / originalSub))
             : originalDiscount;
-          
-          const tot = Math.max(0, sub - proportionalDiscount + t + s);
+
+          const parentPricing = calculateOrderTotals(
+            [{ price: sub, qty: 1 }],
+            { discount: proportionalDiscount, taxRate, serviceChargeRate, includeTax }
+          );
 
           await tx.order.update({
             where: { id: parent.id },
             data: {
-              subtotal: sub,
-              discount: proportionalDiscount,
-              tax: t,
-              serviceCharge: s,
-              total: tot
+              subtotal: parentPricing.subtotal,
+              discount: parentPricing.discount,
+              tax: parentPricing.tax,
+              serviceCharge: parentPricing.serviceCharge,
+              total: parentPricing.total
             }
           });
 
-          // Porsi diskon yang berkurang ditransfer ke order baru
           totalDiscountTransferred += Math.max(0, originalDiscount - proportionalDiscount);
         }
       }
 
-      // 5. Update total dan diskon akhir untuk newOrder
-      const finalDiscount = totalDiscountTransferred;
-      const finalTotalForNewOrder = Math.max(0, newSubtotal - finalDiscount + newTax + newService);
+      // 4. Hitung total akhir newOrder menggunakan calculateOrderTotals (menghormati includeTax)
+      const newOrderPricing = calculateOrderTotals(
+        [{ price: newSubtotal, qty: 1 }],
+        { discount: totalDiscountTransferred, taxRate, serviceChargeRate, includeTax }
+      );
 
       const finalNewOrder = await tx.order.update({
         where: { id: newOrder.id },
         data: {
-          subtotal: newSubtotal,
-          discount: finalDiscount,
-          tax: newTax,
-          serviceCharge: newService,
-          total: finalTotalForNewOrder
+          subtotal: newOrderPricing.subtotal,
+          discount: newOrderPricing.discount,
+          tax: newOrderPricing.tax,
+          serviceCharge: newOrderPricing.serviceCharge,
+          total: newOrderPricing.total,
+          ...(transferredReservationId ? { reservationId: transferredReservationId } : {}),
+          ...(transferredDpApplied > 0 ? { dpApplied: transferredDpApplied } : {})
         },
         include: { items: true }
       });
@@ -2195,12 +2822,13 @@ router.post('/split', authenticateToken, async (req: Request, res: Response) => 
     res.status(201).json(result);
   } catch (error: any) {
     console.error('Split Order Error:', error);
-    res.status(500).json({ error: error.message || 'Gagal membagi pesanan' });
+    const statusCode = error?.statusCode || 500;
+    res.status(statusCode).json({ error: error.message || 'Gagal membagi pesanan' });
   }
 });
 
 // POST Move Table (Pindah Meja)
-router.post('/move-table', authenticateToken, async (req: Request, res: Response) => {
+router.post('/move-table', authenticateToken, requirePermission('pos.create'), async (req: Request, res: Response) => {
   try {
     const { sourceTableId, targetTableId } = req.body;
     if (!sourceTableId || !targetTableId) {
@@ -2277,26 +2905,32 @@ router.post('/move-table', authenticateToken, async (req: Request, res: Response
       return res.status(400).json({ error: 'Tidak ada pesanan aktif di meja asal' });
     }
 
-    // 3. Pindahkan order ke meja tujuan
-    for (const o of sourceActiveOrders) {
-      if (o.tableId === sId) {
-        await prisma.order.update({
-          where: { id: o.id },
-          data: { tableId: tId }
-        });
-      } else if (o.joinedTableIds) {
-        try {
-          let ids = typeof o.joinedTableIds === 'string' ? JSON.parse(o.joinedTableIds) : o.joinedTableIds;
-          if (Array.isArray(ids)) {
-            ids = ids.map((id: any) => Number(id) === sId ? tId : Number(id));
-            await prisma.order.update({
-              where: { id: o.id },
-              data: { joinedTableIds: JSON.stringify(ids) }
-            });
-          }
-        } catch (e) {}
+    // 3. Pindahkan order ke meja tujuan & sinkronkan Table.status secara atomik
+    await prisma.$transaction(async (tx) => {
+      for (const o of sourceActiveOrders) {
+        if (o.tableId === sId) {
+          await tx.order.update({
+            where: { id: o.id },
+            data: { tableId: tId }
+          });
+        } else if (o.joinedTableIds) {
+          try {
+            let ids = typeof o.joinedTableIds === 'string' ? JSON.parse(o.joinedTableIds) : o.joinedTableIds;
+            if (Array.isArray(ids)) {
+              ids = ids.map((id: any) => Number(id) === sId ? tId : Number(id));
+              await tx.order.update({
+                where: { id: o.id },
+                data: { joinedTableIds: JSON.stringify(ids) }
+              });
+            }
+          } catch (e) {}
+        }
       }
-    }
+      if (moveTenantId) {
+        await tx.table.updateMany({ where: { id: sId, tenantId: moveTenantId }, data: { status: 'AVAILABLE' } });
+        await tx.table.updateMany({ where: { id: tId, tenantId: moveTenantId }, data: { status: 'OCCUPIED' } });
+      }
+    });
 
     // Emit hanya ke tenant terkait
     if (moveTenantId) {
@@ -2313,7 +2947,7 @@ router.post('/move-table', authenticateToken, async (req: Request, res: Response
 });
 
 // POST Merge Table (Gabung Meja)
-router.post('/merge-table', authenticateToken, async (req: Request, res: Response) => {
+router.post('/merge-table', authenticateToken, requirePermission('pos.create'), async (req: Request, res: Response) => {
   try {
     const { sourceTableId, targetTableId } = req.body;
     if (!sourceTableId || !targetTableId) {
@@ -2398,15 +3032,22 @@ router.post('/merge-table', authenticateToken, async (req: Request, res: Respons
             });
           }
         }
+        if (mergeTenantId) {
+          await tx.table.updateMany({ where: { id: sId, tenantId: mergeTenantId }, data: { status: 'AVAILABLE' } });
+          await tx.table.updateMany({ where: { id: tId, tenantId: mergeTenantId }, data: { status: 'OCCUPIED' } });
+        }
         return { type: 'move', count: sourceActiveOrders.length };
       }
 
-      // Jika meja tujuan juga ada pesanan, gabungkan: tambahkan sourceTableId ke target order's joinedTableIds dan pindahkan items/orders
-      // Update tableId source order ke targetTableId
+      // Jika meja tujuan juga ada pesanan, gabungkan & sinkronkan status meja
       await tx.order.updateMany({
         where: { id: { in: sourceActiveOrders.map(o => o.id) } },
         data: { tableId: tId }
       });
+      if (mergeTenantId) {
+        await tx.table.updateMany({ where: { id: sId, tenantId: mergeTenantId }, data: { status: 'AVAILABLE' } });
+        await tx.table.updateMany({ where: { id: tId, tenantId: mergeTenantId }, data: { status: 'OCCUPIED' } });
+      }
 
       return { type: 'merge', count: sourceActiveOrders.length };
     });
@@ -2433,12 +3074,15 @@ router.post('/merge-table', authenticateToken, async (req: Request, res: Respons
 router.patch('/:id/delivery-status', authenticateToken, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
-    const tenantId = (req as any).tenantId || user?.tenantId;
+    const tenantId = user?.tenantId || (req as any).tenantId;
+    if (!tenantId && !user?.isPlatformAdmin) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    }
     const orderId = Number(req.params.id);
     const { deliveryStatus, courierName, courierPhone } = req.body;
 
     const existing = await prisma.order.findFirst({
-      where: { id: orderId, ...(tenantId ? { tenantId } : {}) }
+      where: tenantId ? { id: orderId, tenantId } : { id: orderId }
     });
 
     if (!existing) {

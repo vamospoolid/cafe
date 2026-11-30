@@ -1,13 +1,9 @@
+const { getVpsSshConfig } = require('../scripts/vpsConfig');
 const { Client } = require('ssh2');
 const fs = require('fs');
 const path = require('path');
 
-const config = {
-    host: '173.212.243.240',
-    port: 22,
-    username: 'root',
-    password: 'Ahmad_dcc07'
-};
+const config = getVpsSshConfig();
 
 const filesToUpload = [
     {

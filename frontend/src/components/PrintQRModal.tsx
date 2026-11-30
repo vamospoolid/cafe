@@ -2,6 +2,7 @@ import React, { useContext, useRef } from 'react';
 import { X, Printer, Download, Sparkles } from 'lucide-react';
 import { POSContext } from '../context/POSContext';
 import { toast } from '../utils/alert';
+import { LocalQRCode, downloadLocalQrPng } from './LocalQRCode';
 
 interface PrintQRModalProps {
   isOpen: boolean;
@@ -16,7 +17,6 @@ const PrintQRModal: React.FC<PrintQRModalProps> = ({ isOpen, onClose, tableData 
   if (!isOpen || !tableData) return null;
 
   const storeName = posContext?.settings?.storeName || posContext?.user?.memberships?.[0]?.tenantName || 'Kafe & Resto';
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent(tableData.url)}`;
 
   const handlePrint = () => {
     window.print();
@@ -25,16 +25,7 @@ const PrintQRModal: React.FC<PrintQRModalProps> = ({ isOpen, onClose, tableData 
   const handleDownload = async () => {
     try {
       toast(`Mengunduh Stand QR ${tableData.no}...`, 'info');
-      const response = await fetch(qrUrl);
-      const blob = await response.blob();
-      const blobUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = blobUrl;
-      link.download = `Stand-QR-${tableData.no.replace(/\s+/g, '-')}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(blobUrl);
+      await downloadLocalQrPng(tableData.url, `Stand-QR-${tableData.no.replace(/\s+/g, '-')}.png`, 500);
       toast('Stand QR berhasil diunduh!', 'success');
     } catch (e) {
       console.error(e);
@@ -81,9 +72,10 @@ const PrintQRModal: React.FC<PrintQRModalProps> = ({ isOpen, onClose, tableData 
 
             {/* QR Code */}
             <div className="my-4 p-2 bg-white rounded-xl border border-slate-100 shadow-2xs">
-              <img 
-                src={qrUrl}
-                alt={`QR Code ${tableData.no}`} 
+              <LocalQRCode
+                value={tableData.url}
+                size={400}
+                alt={`QR Code ${tableData.no}`}
                 className="w-44 h-44 object-contain"
               />
             </div>

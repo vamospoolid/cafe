@@ -1,6 +1,7 @@
 import { offlineDb, type PendingOrder, type PendingAttendance } from '../db/offlineDb';
 import { seedLocalCatalogCache } from '../utils/catalogCacheSeeder';
 import { toast } from '../utils/alert';
+import { getAuthToken } from '../utils/authToken';
 
 const API = import.meta.env.VITE_API_URL || '/api';
 
@@ -35,7 +36,7 @@ class SyncEngineService {
    * Synchronize pending offline orders to backend
    */
   async syncPendingOrders(token?: string): Promise<{ syncedCount: number; errors: string[] }> {
-    const authToken = token || localStorage.getItem('pos_token') || localStorage.getItem('token') || localStorage.getItem('staff_token');
+    const authToken = token || getAuthToken();
     if (!authToken) {
       return { syncedCount: 0, errors: ['No auth token available for sync'] };
     }
@@ -49,13 +50,37 @@ class SyncEngineService {
     await offlineDb.markOrderSyncing(offlineIds);
 
     try {
-      const res = await fetch(`${API}/orders/sync-offline`, {
+      // Normalisasi format order agar cocok 100% dengan POST /api/orders/sync
+      const normalizedOrders = pendingOrders.map((o) => ({
+        offlineId: o.offlineId,
+        customerName: o.customerName || 'Pelanggan Umum',
+        customerPhone: o.customerPhone,
+        tableId: o.tableId ?? null,
+        items: (o.items || []).map((it: any) => ({
+          productId: it.productId,
+          qty: Number(it.quantity ?? it.qty ?? 1),
+          price: Number(it.price ?? 0),
+          notes: it.notes || '',
+          selectedAddons: it.selectedVariants || it.selectedAddons || []
+        })),
+        subtotal: o.subtotal,
+        discount: o.discount || 0,
+        tax: o.tax || 0,
+        serviceCharge: o.service || 0,
+        total: o.total,
+        paymentMethod: o.paymentMethod === 'CASH' ? 'Tunai' : o.paymentMethod,
+        isPaid: true,
+        createdAt: o.clientTimestamp,
+        paidAt: o.clientTimestamp
+      }));
+
+      const res = await fetch(`${API}/orders/sync`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ orders: pendingOrders }),
+        body: JSON.stringify({ orders: normalizedOrders }),
       });
 
       const data = await res.json();
@@ -65,15 +90,18 @@ class SyncEngineService {
           await offlineDb.markOrderSynced(ord.offlineId);
         }
 
+        const syncedTotal = Number(data.syncedCount ?? data.orders?.length ?? pendingOrders.length);
+        const skippedTotal = Number(data.skippedDuplicateCount ?? data.skippedCount ?? 0);
+
         await offlineDb.logSync({
           timestamp: new Date().toISOString(),
           type: 'ORDER_SYNC',
-          count: data.syncedCount || pendingOrders.length,
+          count: syncedTotal,
           status: 'SUCCESS',
-          details: `Synced ${data.syncedCount} offline orders (${data.skippedCount || 0} duplicates skipped)`,
+          details: `Synced ${syncedTotal} offline orders (${skippedTotal} duplicates skipped)`,
         });
 
-        return { syncedCount: data.syncedCount || pendingOrders.length, errors: data.errors || [] };
+        return { syncedCount: syncedTotal, errors: data.errors || [] };
       } else {
         for (const ord of pendingOrders) {
           await offlineDb.markOrderFailed(ord.offlineId, data.error || 'Server rejected batch sync');
@@ -92,7 +120,7 @@ class SyncEngineService {
    * Synchronize pending offline staff attendances
    */
   async syncPendingAttendances(token?: string): Promise<{ syncedCount: number; errors: string[] }> {
-    const authToken = token || localStorage.getItem('pos_token') || localStorage.getItem('staff_token') || localStorage.getItem('token');
+    const authToken = token || getAuthToken();
     if (!authToken) {
       return { syncedCount: 0, errors: ['No auth token available'] };
     }

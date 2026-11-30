@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useContext } from 'react';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 import { 
   Building2, 
   Users, 
@@ -364,7 +365,7 @@ export const SaaSPlatformAdminView: React.FC = () => {
       return;
     }
     const url = `https://wa.me/${selectedTenantForWA.waNumber}?text=${encodeURIComponent(waCustomMessage)}`;
-    window.open(url, '_blank');
+    safeOpenExternalUrl(url);
     setSelectedTenantForWA(null);
   };
 

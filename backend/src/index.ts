@@ -18,11 +18,14 @@ import prisma from './db';
 import { tenantResolverMiddleware } from './middlewares/tenantResolver';
 import { securitySanitizerMiddleware } from './middlewares/securitySanitizer';
 import { requireActiveTenant } from './middlewares/authMiddleware';
+import { getJwtSecret, isTokenRevoked } from './utils/jwtSecret';
+import { verifyTableQrToken } from './utils/publicTokens';
+import { requestCorrelationMiddleware } from './utils/structuredLogger';
 import authRoutes from './routes/auth';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_pooos_key';
+const JWT_SECRET = getJwtSecret();
 
 // ─── Trust Proxy: Izinkan Express membaca IP asli klien dari header Nginx ────
 // WAJIB disetel jika berjalan di belakang Nginx / load balancer reverse proxy.
@@ -75,9 +78,15 @@ app.use(helmet({
     includeSubDomains: true,
     preload: true
   },
+  frameguard: { action: 'sameorigin' },
   noSniff: true,
   referrerPolicy: { policy: 'strict-origin-when-cross-origin' }
 }));
+
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+  next();
+});
 
 // ─── Zero-Latency POS CORS Policy ───────────────────────────────────────────
 const extraAllowedOrigins = (process.env.ALLOWED_ORIGINS || '')
@@ -85,29 +94,50 @@ const extraAllowedOrigins = (process.env.ALLOWED_ORIGINS || '')
   .map(o => o.trim().toLowerCase())
   .filter(Boolean);
 
+export function isAllowedProductionOrigin(origin: string): boolean {
+  try {
+    const parsedOrigin = new URL(origin);
+    const protocol = parsedOrigin.protocol.toLowerCase();
+    const hostname = parsedOrigin.hostname.toLowerCase();
+
+    if (hostname === 'localhost' || hostname === '127.0.0.1') {
+      return protocol === 'http:' || protocol === 'https:';
+    }
+
+    if (protocol !== 'https:') {
+      return extraAllowedOrigins.includes(origin.trim().toLowerCase());
+    }
+
+    return Boolean(
+      hostname === 'codenusa.id' ||
+      hostname.endsWith('.codenusa.id') ||
+      hostname === 'vamospool.id' ||
+      hostname.endsWith('.vamospool.id') ||
+      extraAllowedOrigins.some(allowed => hostname === allowed || origin.trim().toLowerCase() === allowed)
+    );
+  } catch {
+    return false;
+  }
+}
+
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
-    // Selalu izinkan request lokal, app PWA, mobile tablet, dan domain terpercaya (0ms latency, no DB query)
+    // Izinkan non-browser client / mobile app native (no Origin header)
     if (!origin) return callback(null, true);
 
-    try {
-      const parsedOrigin = new URL(origin);
-      const hostname = parsedOrigin.hostname.toLowerCase();
-
-      if (
-        hostname === 'localhost' ||
-        hostname === '127.0.0.1' ||
-        hostname.endsWith('codenusa.id') ||
-        hostname.endsWith('vamospool.id') ||
-        extraAllowedOrigins.some(allowed => hostname === allowed) ||
-        process.env.NODE_ENV !== 'production'
-      ) {
-        return callback(null, true);
-      }
-      return callback(null, true);
-    } catch {
+    if (
+      origin.startsWith('capacitor://localhost') ||
+      origin.startsWith('ionic://localhost') ||
+      origin === 'http://localhost' ||
+      process.env.NODE_ENV !== 'production'
+    ) {
       return callback(null, true);
     }
+
+    if (isAllowedProductionOrigin(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Origin '${origin}' tidak diizinkan oleh kebijakan CORS produksi.`), false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -119,6 +149,9 @@ app.use(cors(corsOptions));
 // ─── Standard Body Parser (Ultra-Lightweight) ──────────────────────────────
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+
+// ─── Structured Request Logger & Correlation ID ─────────────────────────────
+app.use(requestCorrelationMiddleware);
 
 // ─── Input Sanitization Middleware (Anti-XSS & Prototype Pollution) ─────────
 app.use(securitySanitizerMiddleware);
@@ -153,10 +186,39 @@ const analyticsLimiter = rateLimit({
   message: { error: 'Terlalu banyak request analisis data. Silakan tunggu beberapa saat.' }
 });
 
+const publicDineInLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 180,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak request ke layanan mandiri meja. Silakan coba lagi setelah beberapa saat.' }
+});
+
+const uploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak permintaan unggah berkas. Silakan coba lagi setelah beberapa saat.' }
+});
+
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/switch-pin', authLimiter);
+app.use('/api/auth/qr-login', authLimiter);
+app.use('/api/auth/request-otp', authLimiter);
+app.use('/api/auth/verify-otp', authLimiter);
+app.use('/api/auth/register-tenant', authLimiter);
+app.use('/api/auth/refresh', authLimiter);
+app.use('/api/users/accept-invite', authLimiter);
+app.use('/api/attendance/clock', authLimiter);
+app.use('/api/upload', uploadLimiter);
 app.use('/api/payments/pos/charge-order', paymentLimiter);
 app.use('/api/analytics', analyticsLimiter);
+app.use('/api/orders/dinein', publicDineInLimiter);
+app.use('/api/tables/public', publicDineInLimiter);
+app.use('/api/products/public', publicDineInLimiter);
+app.use('/api/public/invoice', publicDineInLimiter);
+app.use('/api/payments/public/charge-dinein', paymentLimiter);
 
 const uploadDir = path.resolve(process.cwd(), 'uploads');
 if (!fs.existsSync(uploadDir)) {
@@ -171,9 +233,9 @@ app.use('/uploads', (req: Request, res: Response, next: NextFunction) => {
   if (normalizedPath.includes('..') || normalizedPath.includes('\0')) {
     return res.status(400).json({ error: 'Invalid file path.' });
   }
-  // Blokir ekstensi berbahaya (script, executable, dll)
+  // Blokir ekstensi berbahaya (script, executable, HTML/SVG/XML anti stored-XSS)
   const ext = path.extname(normalizedPath).toLowerCase();
-  const BLOCKED_EXTENSIONS = ['.exe', '.sh', '.bat', '.cmd', '.php', '.py', '.rb', '.js', '.ts', '.env', '.sql'];
+  const BLOCKED_EXTENSIONS = ['.exe', '.sh', '.bat', '.cmd', '.php', '.py', '.rb', '.js', '.ts', '.env', '.sql', '.svg', '.html', '.htm', '.xhtml', '.xml'];
   if (BLOCKED_EXTENSIONS.includes(ext)) {
     return res.status(403).json({ error: 'Akses file ini tidak diizinkan.' });
   }
@@ -262,6 +324,26 @@ app.use('/api/sync', syncRoutes);
 app.use('/api/public/invoice', publicInvoiceRoutes);
 app.use('/api/invoice', publicInvoiceRoutes);
 app.use('/api/health', healthRoutes);
+app.get('/api/public/legal/privacy', (_req: Request, res: Response) => {
+  res.json({
+    title: 'Kebijakan Privasi & Pelindungan Data Pribadi (UU PDP No. 27 Tahun 2022)',
+    effectiveDate: '2026-11-18',
+    controller: 'PT Codenusa Digital Platform (Penyedia Layanan SaaS POS)',
+    tenantRole: 'Setiap Kafe/UMKM bertindak sebagai Pengendali Data Pelanggan masing-masing dengan isolasi data per tenant.',
+    dataCollected: [
+      'Identitas bisnis & akun pengelola (nama usaha, slug, nomor WhatsApp/email, role staf).',
+      'Data operasional kafe (menu, stok bahan baku, meja, reservasi, transaksi kasir, absensi staf).',
+      'Log audit aktivitas sensitif (login/logout, void, refund, ubah harga, tutup shift) dengan sensor otomatis data kredensial.'
+    ],
+    dataSubjectRights: [
+      'Hak akses & portabilitas: Tenant dapat mengekspor seluruh datanya (CSV/JSON) melalui GET /api/tenant-reset/export.',
+      'Hak penghapusan (Right to Erasure): Tenant Owner dapat menghapus seluruh data bisnisnya secara mandiri melalui POST /api/tenant-reset/delete-account.'
+    ],
+    securityMeasures: [
+      'Enkripsi password satu arah (bcrypt), pemisahan sesi JWT + token revocation saat logout, rate-limiting anti-brute force, HTTPS/HSTS, serta backup harian terenkripsi AES-256.'
+    ]
+  });
+});
 app.use('/api/public-branding', publicBrandingRoutes);
 app.use('/api/outlets', outletsRoutes);
 app.use('/api/bengkel', bengkelRoutes);
@@ -289,7 +371,6 @@ app.get('/api/app/version', (_req, res) => {
 });
 app.use('/api', manifestRoutes);
 app.use('/api/auth', authRoutes);
-app.use('/api/outlets', outletsRoutes);
 app.use('/api/tenants', tenantsRoutes);
 app.use('/api/features', featureRoutes);
 app.use('/api/payments', paymentRoutes);
@@ -384,36 +465,83 @@ registerSyncWorker();
 registerWhatsAppWorker();
 registerReportWorker();
 
-io.on('connection', (socket) => {
-  let socketTenantId: string | null = null;
-  let socketOutletId: string | null = null;
+export interface SocketAuthResult {
+  authenticated: boolean;
+  tenantId: string | null;
+  outletId: string | null;
+  reason?: string;
+}
 
-  // Coba verifikasi token dari handshake auth jika ada
-  const authToken = socket.handshake.auth?.token || socket.handshake.query?.token;
-  if (authToken && typeof authToken === 'string') {
-    try {
-      const decoded: any = jwt.verify(authToken, JWT_SECRET);
-      if (decoded.tenantId) socketTenantId = decoded.tenantId;
-      if (decoded.outletId) socketOutletId = decoded.outletId;
-    } catch (e) {}
-  } else if (socket.handshake.query?.tenantId) {
-    socketTenantId = String(socket.handshake.query.tenantId);
-    if (socket.handshake.query?.outletId) {
-      socketOutletId = String(socket.handshake.query.outletId);
-    }
+/**
+ * Verifies a Socket.IO handshake JWT: rejects revoked tokens, rejects REFRESH tokens,
+ * and ensures the tenant is not SUSPENDED or INACTIVE.
+ */
+export async function authenticateSocketToken(authToken?: string | null): Promise<SocketAuthResult> {
+  if (!authToken || typeof authToken !== 'string') {
+    return { authenticated: false, tenantId: null, outletId: null, reason: 'NO_TOKEN' };
   }
-
-  // Hanya bergabung ke room tenant jika terbukti memiliki identitas tenant valid
-  if (socketTenantId) {
-    socket.join(`tenant:${socketTenantId}`);
-    if (socketOutletId) {
-      socket.join(`outlet:${socketOutletId}`);
+  try {
+    if (await isTokenRevoked(authToken)) {
+      return { authenticated: false, tenantId: null, outletId: null, reason: 'TOKEN_REVOKED' };
     }
-    console.log(`[Socket.IO] Client connected: ${socket.id} -> Room: tenant:${socketTenantId}, outlet:${socketOutletId || 'all'}`);
+    const decoded: any = jwt.verify(authToken, JWT_SECRET);
+    if (!decoded || decoded.tokenType === 'REFRESH') {
+      return { authenticated: false, tenantId: null, outletId: null, reason: 'INVALID_TOKEN_TYPE' };
+    }
+
+    const isSuper = Boolean(decoded.isPlatformAdmin || String(decoded.role || '').toUpperCase() === 'SUPERADMIN');
+    const tenantId: string | null = decoded.tenantId || null;
+    const outletId: string | null = decoded.outletId || null;
+
+    if (tenantId && !isSuper) {
+      const tenant = await prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: { status: true }
+      });
+      if (!tenant || tenant.status === 'SUSPENDED' || tenant.status === 'INACTIVE') {
+        return { authenticated: false, tenantId: null, outletId: null, reason: 'TENANT_BLOCKED' };
+      }
+    }
+
+    return { authenticated: Boolean(tenantId || isSuper), tenantId, outletId };
+  } catch {
+    return { authenticated: false, tenantId: null, outletId: null, reason: 'INVALID_TOKEN' };
+  }
+}
+
+io.on('connection', async (socket) => {
+  // Hanya bergabung ke room tenant jika Access Token JWT valid, belum dicabut, bukan Refresh Token, dan tenant aktif
+  const rawToken = socket.handshake.auth?.token || socket.handshake.query?.token;
+  const authToken = typeof rawToken === 'string' ? rawToken : null;
+  const authResult = await authenticateSocketToken(authToken);
+
+  if (authResult.authenticated && authResult.tenantId) {
+    socket.join(`tenant:${authResult.tenantId}`);
+    if (authResult.outletId) {
+      socket.join(`outlet:${authResult.outletId}`);
+    }
+    console.log(`[Socket.IO] Client connected: ${socket.id} -> Room: tenant:${authResult.tenantId}, outlet:${authResult.outletId || 'all'}`);
   } else {
     socket.join('unauthenticated');
-    console.log(`[Socket.IO] Unauthenticated Client connected: ${socket.id} -> Room: unauthenticated`);
+    if (authResult.reason === 'TOKEN_REVOKED' || authResult.reason === 'TENANT_BLOCKED') {
+      socket.emit('auth:rejected', { code: authResult.reason });
+    }
+    console.log(`[Socket.IO] Unauthenticated Client connected: ${socket.id} -> Room: unauthenticated (${authResult.reason || 'GUEST'})`);
   }
+
+  // Room publik meja QR terverifikasi (HMAC signed tableToken) agar pelanggan Dine-In menerima stock sync & order:paid real-time
+  socket.on('join:dinein', (payload: any) => {
+    const tokenStr = typeof payload === 'string' ? payload : payload?.tableToken;
+    if (!tokenStr || typeof tokenStr !== 'string') return;
+    const verified = verifyTableQrToken(tokenStr);
+    if (!verified) {
+      socket.emit('dinein:error', { code: 'INVALID_TABLE_TOKEN', error: 'Token QR meja tidak valid.' });
+      return;
+    }
+    socket.join(`dinein:${verified.tenantId}`);
+    socket.join(`dinein:${verified.tenantId}:table:${verified.tableId}`);
+    socket.emit('dinein:joined', { tableId: verified.tableId });
+  });
 
   socket.on('join:tracking', (trackingCode: string) => {
     if (typeof trackingCode === 'string' && trackingCode.trim().length >= 6) {
@@ -439,6 +567,18 @@ export function emitToTracking(trackingCode: string, event: string, data: any) {
 
 export function emitToTenant(tenantId: string, event: string, data: any) {
   io.to(`tenant:${tenantId}`).emit(event, data);
+
+  // Teruskan event publik aman ke room meja Dine-In terverifikasi (tanpa membocorkan data internal kasir/finansial)
+  if (event === 'menu:stock_sync' || event === 'product:sold_out') {
+    io.to(`dinein:${tenantId}`).emit(event, data);
+  } else if (event === 'order:paid' && data?.tableId) {
+    io.to(`dinein:${tenantId}:table:${data.tableId}`).emit('order:paid', {
+      orderId: data.orderId,
+      orderNumber: data.orderNumber,
+      tableId: data.tableId,
+      status: 'Paid'
+    });
+  }
 }
 
 /**

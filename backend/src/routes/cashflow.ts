@@ -1,10 +1,18 @@
 import { Router, Request, Response } from 'express';
-import { authenticateToken } from '../middlewares/authMiddleware';
+import { authenticateToken, requirePermission } from '../middlewares/authMiddleware';
 import { getCustomDateRange } from '../utils/dateHelper';
 import { emitToTenant } from '../index';
 import prisma from '../db';
 
 const router = Router();
+
+const isCashFlowSupervisor = (user: any): boolean => {
+  if (!user) return false;
+  const roleUpper = String(user.role || '').toUpperCase();
+  return Boolean(
+    user.isPlatformAdmin || ['SUPERADMIN', 'OWNER', 'ADMIN', 'MANAGER', 'MANAJER'].includes(roleUpper)
+  );
+};
 
 // Helper untuk mengekstrak porsi pembayaran tunai dari Order
 const getOrderCashPortion = (paymentMethod: string | null, total: number): number => {
@@ -19,7 +27,7 @@ const getOrderCashPortion = (paymentMethod: string | null, total: number): numbe
 };
 
 // GET /api/cashflow/summary - Agregasi Metrik Kas Operasional, Laci Kasir, Approval, dan Burn Rate
-router.get('/summary', authenticateToken, async (req: Request, res: Response) => {
+router.get('/summary', authenticateToken, requirePermission('cashflow.view'), async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId || (req as any).user?.tenantId || (req.headers['x-tenant-id'] as string);
     if (!tenantId) {
@@ -59,10 +67,14 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
       };
       const activeOrders = await prisma.order.findMany({
         where: orderWhere,
-        select: { paymentMethod: true, total: true }
+        select: { paymentMethod: true, total: true, dpApplied: true }
       });
 
-      const cashSalesIncome = activeOrders.reduce((sum, o) => sum + getOrderCashPortion(o.paymentMethod, o.total), 0);
+      // Kurangi dpApplied agar DP reservasi yang sudah dicatat di CashFlow saat booking tidak dihitung ganda
+      const cashSalesIncome = activeOrders.reduce(
+        (sum, o) => sum + getOrderCashPortion(o.paymentMethod, Math.max(0, Number(o.total || 0) - Number(o.dpApplied || 0))),
+        0
+      );
 
       // Pelunasan piutang tunai selama shift aktif
       const debtWhere: any = { createdAt: { gte: activeShift.waktuBuka } };
@@ -151,7 +163,7 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
 });
 
 // GET /api/cashflow - List arus kas dengan filter lengkap
-router.get('/', authenticateToken, async (req: Request, res: Response) => {
+router.get('/', authenticateToken, requirePermission('cashflow.view'), async (req: Request, res: Response) => {
   try {
     const { type, pocket, status, search, startDate, endDate, tzOffset } = req.query;
     const tenantId = (req as any).tenantId || (req as any).user?.tenantId || (req.headers['x-tenant-id'] as string);
@@ -233,7 +245,7 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
 });
 
 // POST /api/cashflow - Catat pengajuan atau transaksi kas
-router.post('/', authenticateToken, async (req: Request, res: Response) => {
+router.post('/', authenticateToken, requirePermission('cashflow.manage'), async (req: Request, res: Response) => {
   try {
     const { 
       type, 
@@ -256,19 +268,47 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     }
 
-    if (!type || !category || !amount || !description) {
+    if (!type || !category || amount === undefined || amount === null || !description) {
       return res.status(400).json({ error: 'Tipe, kategori, nominal, dan keterangan wajib diisi' });
     }
 
-    // Role-based status determination
-    const isAdminOrOwner = user.role === 'Admin' || user.role === 'Owner' || user.isPlatformAdmin;
+    if (type !== 'Pemasukan' && type !== 'Pengeluaran') {
+      return res.status(400).json({ error: 'Tipe transaksi kas tidak valid. Gunakan "Pemasukan" atau "Pengeluaran".', code: 'INVALID_CASHFLOW_TYPE' });
+    }
+
+    const parsedAmount = Number(amount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return res.status(400).json({ error: 'Nominal transaksi (amount) harus lebih besar dari 0.', code: 'INVALID_AMOUNT' });
+    }
+
+    let validIngredientId: number | null = null;
+    let parsedIngredientQty: number | null = null;
+    if (ingredientId) {
+      const ingIdNum = Number(ingredientId);
+      const qtyNum = Number(ingredientQty);
+      if (!Number.isInteger(ingIdNum) || ingIdNum <= 0 || !Number.isFinite(qtyNum) || qtyNum <= 0) {
+        return res.status(400).json({ error: 'ID bahan baku dan jumlah restock harus bernilai positif.' });
+      }
+      const validIng = await prisma.ingredient.findFirst({
+        where: { id: ingIdNum, tenantId, deletedAt: null },
+        select: { id: true }
+      });
+      if (!validIng) {
+        return res.status(404).json({ error: 'Bahan baku terkait tidak ditemukan pada tenant ini.', code: 'INVALID_INGREDIENT_OWNERSHIP' });
+      }
+      validIngredientId = validIng.id;
+      parsedIngredientQty = qtyNum;
+    }
+
+    // Role-based status determination (case-insensitive OWNER/ADMIN/MANAGER)
+    const isAdminOrOwner = isCashFlowSupervisor(user);
     let finalStatus = 'APPROVED';
 
     if (!isAdminOrOwner && type === 'Pengeluaran') {
       // Kasir selalu mengajukan pengeluaran sebagai PENDING approval
       finalStatus = 'PENDING';
-    } else if (isAdminOrOwner && requestedStatus) {
-      finalStatus = requestedStatus;
+    } else if (isAdminOrOwner && requestedStatus && ['PENDING', 'APPROVED', 'REJECTED'].includes(String(requestedStatus).toUpperCase())) {
+      finalStatus = String(requestedStatus).toUpperCase();
     } else if (type === 'Pemasukan') {
       // Pemasukan kas selalu langsung APPROVED
       finalStatus = 'APPROVED';
@@ -277,57 +317,52 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
     const pocketUpper = String(pocket || 'OPERATIONAL').toUpperCase();
     const mappedCashPocket = (pocketUpper === 'DRAWER' || pocketUpper === 'LACI_KASIR') ? 'LACI_KASIR' : 'KAS_OPERASIONAL';
 
-    const cashflow = await prisma.cashFlow.create({
-      data: {
-        tenantId,
-        cashPocket: mappedCashPocket,
-        type,
-        category,
-        amount: Number(amount),
-        description,
-        receiptImage: receiptUrl || null,
-        status: finalStatus,
-        userId: user.id,
-        approvedBy: finalStatus === 'APPROVED' ? user.id : null,
-        approvedAt: finalStatus === 'APPROVED' ? new Date() : null,
-        linkedIngredientId: ingredientId ? Number(ingredientId) : null,
-        restockQty: ingredientId ? (Number(ingredientQty) || 1) : null
-      },
-      include: {
-        user: { select: { id: true, name: true, role: true } }
-      }
-    });
+    // Non-supervisor tidak pernah boleh langsung memicu autoStock saat POST (eksekusi stok dilakukan saat Supervisor menyetujui)
+    const canExecuteAutoStockNow = Boolean(isAdminOrOwner && finalStatus === 'APPROVED' && autoStock && validIngredientId && parsedIngredientQty && tenantId);
 
-    // Jika langsung approved dan autoStock aktif (dengan anti-IDOR validation)
-    if (finalStatus === 'APPROVED' && autoStock && ingredientId && tenantId) {
-      try {
-        const qtyNum = Number(ingredientQty) || 1;
-        const validIngredient = await prisma.ingredient.findFirst({
-          where: { id: Number(ingredientId), tenantId }
-        });
-        if (validIngredient) {
-          await prisma.ingredient.update({
-            where: { id: validIngredient.id },
-            data: { stock: { increment: qtyNum } }
-          });
-          await prisma.ingredientLog.create({
-            data: {
-              tenantId,
-              ingredientId: validIngredient.id,
-              change: qtyNum,
-              cost: Number(amount),
-              type: 'Restock',
-              reason: `Petty Cash Restock: ${description}`,
-              userId: user.id
-            }
-          });
-        } else {
-          console.warn(`[CashFlow IDOR Block] Ingredient ${ingredientId} tidak ditemukan untuk tenant ${tenantId}`);
+    const cashflow = await prisma.$transaction(async (tx) => {
+      const created = await tx.cashFlow.create({
+        data: {
+          tenantId,
+          cashPocket: mappedCashPocket,
+          type,
+          category,
+          amount: parsedAmount,
+          description,
+          receiptImage: receiptUrl || null,
+          status: finalStatus,
+          userId: user.id,
+          approvedBy: finalStatus === 'APPROVED' ? user.id : null,
+          approvedAt: finalStatus === 'APPROVED' ? new Date() : null,
+          linkedIngredientId: validIngredientId,
+          restockQty: parsedIngredientQty
+        },
+        include: {
+          user: { select: { id: true, name: true, role: true } }
         }
-      } catch (stkErr) {
-        console.warn('[CashFlow] Failed to auto-increment stock:', stkErr);
+      });
+
+      if (canExecuteAutoStockNow && validIngredientId && parsedIngredientQty) {
+        await tx.ingredient.update({
+          where: { id: validIngredientId },
+          data: { stock: { increment: parsedIngredientQty } }
+        });
+        await tx.ingredientLog.create({
+          data: {
+            tenantId,
+            ingredientId: validIngredientId,
+            change: parsedIngredientQty,
+            cost: parsedAmount,
+            type: 'Restock',
+            reason: `Petty Cash Restock: ${description}`,
+            referenceId: `CF-${created.id}`,
+            userId: user.id
+          }
+        });
       }
-    }
+
+      return created;
+    });
 
     // Socket Notification â€” hanya ke tenant terkait
     const cashflowTenantId = tenantId || (req as any).user?.tenantId;
@@ -352,17 +387,16 @@ router.post('/', authenticateToken, async (req: Request, res: Response) => {
   }
 });
 
-// PATCH /api/cashflow/:id/approve - Persetujuan oleh Owner / Admin
-router.patch('/:id/approve', authenticateToken, async (req: Request, res: Response) => {
+// PATCH /api/cashflow/:id/approve - Persetujuan oleh Owner / Admin / Manager (Atomik + Auto-Restock jika terkait bahan baku)
+router.patch('/:id/approve', authenticateToken, requirePermission('cashflow.manage'), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
-    const isAdminOrOwner = user.role === 'Admin' || user.role === 'Owner' || user.isPlatformAdmin;
-
-    if (!isAdminOrOwner) {
-      return res.status(403).json({ error: 'Hanya Owner atau Admin yang dapat menyetujui pengeluaran' });
+    if (!isCashFlowSupervisor(user)) {
+      return res.status(403).json({ error: 'Hanya Owner, Admin, atau Manager yang dapat menyetujui pengeluaran' });
     }
 
     const { id } = req.params;
+    const cfId = Number(id);
     const tenantId = (req as any).tenantId || (req as any).user?.tenantId || (req.headers['x-tenant-id'] as string);
     if (!tenantId) {
       return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
@@ -370,31 +404,71 @@ router.patch('/:id/approve', authenticateToken, async (req: Request, res: Respon
 
     // IDOR Guard: verifikasi kepemilikan tenant sebelum approve
     const existing = await prisma.cashFlow.findFirst({
-      where: { id: Number(id), tenantId }
+      where: { id: cfId, tenantId }
     });
     if (!existing) {
       return res.status(404).json({ error: 'Transaksi tidak ditemukan atau bukan milik tenant ini' });
     }
 
-    // Idempotent protection: jika sudah disetujui, return langsung
-    if (existing.status === 'APPROVED') {
-      return res.json(existing);
+    if (existing.status !== 'PENDING') {
+      return res.status(409).json({
+        error: `Transaksi berstatus "${existing.status}" tidak dapat disetujui lagi.`,
+        code: 'CASHFLOW_NOT_PENDING'
+      });
     }
 
-    const updated = await prisma.cashFlow.update({
-      where: { id: existing.id },
-      data: {
-        status: 'APPROVED',
-        approvedBy: user.id,
-        approvedAt: new Date(),
-        rejectionReason: null
-      },
-      include: {
-        user: { select: { id: true, name: true, role: true } }
+    const updated = await prisma.$transaction(async (tx) => {
+      // Atomic claim: pastikan hanya 1 request yang mengubah status PENDING -> APPROVED (mencegah double restock!)
+      const claimed = await tx.cashFlow.updateMany({
+        where: { id: existing.id, tenantId, status: 'PENDING' },
+        data: {
+          status: 'APPROVED',
+          approvedBy: user.id,
+          approvedAt: new Date(),
+          rejectionReason: null
+        }
+      });
+      if (claimed.count === 0) {
+        const err: any = new Error('Transaksi sudah diproses sebelumnya.');
+        err.statusCode = 409;
+        err.code = 'CASHFLOW_ALREADY_PROCESSED';
+        throw err;
       }
+
+      // Jalankan auto-restock bahan baku secara atomik saat pengajuan PENDING disetujui
+      if (existing.linkedIngredientId && existing.restockQty && existing.restockQty > 0) {
+        const validIng = await tx.ingredient.findFirst({
+          where: { id: existing.linkedIngredientId, tenantId, deletedAt: null }
+        });
+        if (validIng) {
+          await tx.ingredient.update({
+            where: { id: validIng.id },
+            data: { stock: { increment: existing.restockQty } }
+          });
+          await tx.ingredientLog.create({
+            data: {
+              tenantId,
+              ingredientId: validIng.id,
+              change: existing.restockQty,
+              cost: existing.amount,
+              type: 'Restock',
+              reason: `Approved Petty Cash Restock: ${existing.description}`,
+              referenceId: `CF-${existing.id}`,
+              userId: user.id
+            }
+          });
+        }
+      }
+
+      return tx.cashFlow.findFirst({
+        where: { id: existing.id, tenantId },
+        include: {
+          user: { select: { id: true, name: true, role: true } }
+        }
+      });
     });
 
-    if (tenantId) {
+    if (tenantId && updated) {
       emitToTenant(tenantId, 'cashflow:approved', updated);
       emitToTenant(tenantId, 'notification:new', {
         title: 'Pengeluaran Disetujui',
@@ -404,23 +478,25 @@ router.patch('/:id/approve', authenticateToken, async (req: Request, res: Respon
     }
 
     res.json(updated);
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.statusCode) {
+      return res.status(error.statusCode).json({ error: error.message, ...(error.code ? { code: error.code } : {}) });
+    }
     console.error('Error approving cashflow:', error);
     res.status(500).json({ error: 'Gagal menyetujui pengeluaran' });
   }
 });
 
-// PATCH /api/cashflow/:id/reject - Penolakan oleh Owner / Admin
-router.patch('/:id/reject', authenticateToken, async (req: Request, res: Response) => {
+// PATCH /api/cashflow/:id/reject - Penolakan oleh Owner / Admin / Manager
+router.patch('/:id/reject', authenticateToken, requirePermission('cashflow.manage'), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
-    const isAdminOrOwner = user.role === 'Admin' || user.role === 'Owner' || user.isPlatformAdmin;
-
-    if (!isAdminOrOwner) {
-      return res.status(403).json({ error: 'Hanya Owner atau Admin yang dapat menolak pengeluaran' });
+    if (!isCashFlowSupervisor(user)) {
+      return res.status(403).json({ error: 'Hanya Owner, Admin, atau Manager yang dapat menolak pengeluaran' });
     }
 
     const { id } = req.params;
+    const cfId = Number(id);
     const { reason } = req.body;
     const tenantId = (req as any).tenantId || (req as any).user?.tenantId || (req.headers['x-tenant-id'] as string);
     if (!tenantId) {
@@ -429,26 +505,41 @@ router.patch('/:id/reject', authenticateToken, async (req: Request, res: Respons
 
     // IDOR Guard: verifikasi kepemilikan tenant
     const existing = await prisma.cashFlow.findFirst({
-      where: { id: Number(id), tenantId }
+      where: { id: cfId, tenantId }
     });
     if (!existing) {
       return res.status(404).json({ error: 'Transaksi tidak ditemukan atau bukan milik tenant ini' });
     }
 
-    const updated = await prisma.cashFlow.update({
-      where: { id: existing.id },
+    if (existing.status !== 'PENDING') {
+      return res.status(409).json({
+        error: `Hanya pengajuan berstatus PENDING yang dapat ditolak (status saat ini: ${existing.status}).`,
+        code: 'CASHFLOW_NOT_PENDING'
+      });
+    }
+
+    const claimed = await prisma.cashFlow.updateMany({
+      where: { id: existing.id, tenantId, status: 'PENDING' },
       data: {
         status: 'REJECTED',
-        rejectionReason: reason || 'Ditolak oleh Owner',
+        rejectionReason: reason || 'Ditolak oleh Supervisor',
         approvedBy: user.id,
         approvedAt: new Date()
-      },
+      }
+    });
+
+    if (claimed.count === 0) {
+      return res.status(409).json({ error: 'Transaksi sudah diproses sebelumnya.', code: 'CASHFLOW_ALREADY_PROCESSED' });
+    }
+
+    const updated = await prisma.cashFlow.findFirst({
+      where: { id: existing.id, tenantId },
       include: {
         user: { select: { id: true, name: true, role: true } }
       }
     });
 
-    if (tenantId) {
+    if (tenantId && updated) {
       emitToTenant(tenantId, 'cashflow:rejected', updated);
       emitToTenant(tenantId, 'notification:new', {
         title: 'Pengeluaran Ditolak',
@@ -465,7 +556,7 @@ router.patch('/:id/reject', authenticateToken, async (req: Request, res: Respons
 });
 
 // DELETE /api/cashflow/:id - Hapus transaksi
-router.delete('/:id', authenticateToken, async (req: Request, res: Response) => {
+router.delete('/:id', authenticateToken, requirePermission('cashflow.manage'), async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { id } = req.params;
@@ -483,7 +574,7 @@ router.delete('/:id', authenticateToken, async (req: Request, res: Response) => 
       return res.status(404).json({ error: 'Transaksi tidak ditemukan atau bukan milik tenant ini' });
     }
 
-    const isAdminOrOwner = user.role === 'Admin' || user.role === 'Owner' || user.isPlatformAdmin;
+    const isAdminOrOwner = isCashFlowSupervisor(user);
     const isOwnerOfRecord = existing.userId === user.id && existing.status === 'PENDING';
 
     if (!isAdminOrOwner && !isOwnerOfRecord) {

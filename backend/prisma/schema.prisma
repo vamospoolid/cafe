@@ -71,6 +71,7 @@ model Tenant {
   auditLogs             AuditLog[]
   wasteLogs             WasteLog[]
   vouchers              Voucher[]
+  drinkModifiers        DrinkModifier[]
 
   // W1-A-4: Bengkel Vertical Relations
   workOrders              WorkOrder[]
@@ -586,7 +587,7 @@ model Table {
   tableNo   String
   name      String? // Keterangan Lokasi
   capacity  Int       @default(2)
-  status    String    @default("Aktif") // Aktif, Perbaikan
+  status    String    @default("AVAILABLE") // AVAILABLE, OCCUPIED, RESERVED, CLEANING
   qrUrl     String?
   deletedAt DateTime?
 
@@ -617,9 +618,15 @@ model Reservation {
   table        Table   @relation(fields: [tableId], references: [id])
   tableId      Int
   guests       Int
-  dpAmount     Float   @default(0)
-  status       String  @default("Booking") // Booking, DP Dibayar, Lunas
-  notes        String?
+  dpAmount       Float     @default(0)
+  paymentMethod  String?   @default("Transfer") // Tunai | Transfer | QRIS
+  status         String    @default("Booking") // Booking, DP Dibayar, Checked-In, Lunas, Cancelled, No-Show
+  dpRefundStatus String    @default("NONE") // NONE, CREDITED_TO_ORDER, FORFEITED, REFUNDED
+  checkedInAt    DateTime?
+  cancelledAt    DateTime?
+  notes          String?
+
+  orders Order[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -704,9 +711,12 @@ model Order {
   customer   Customer? @relation(fields: [customerId], references: [id])
   customerId Int?
 
-  table          Table?  @relation(fields: [tableId], references: [id])
+  table          Table?       @relation(fields: [tableId], references: [id])
   tableId        Int?
   joinedTableIds String? // JSON stringified array of table IDs [2, 3]
+  reservation    Reservation? @relation(fields: [reservationId], references: [id])
+  reservationId  Int?
+  dpApplied      Float        @default(0) // Nominal DP reservasi yang dikreditkan ke tagihan order ini
 
   user   User @relation(fields: [userId], references: [id])
   userId Int
@@ -758,23 +768,27 @@ model Order {
   @@index([tenantId, outletId])
   @@index([userId])
   @@index([tableId])
+  @@index([reservationId])
   @@index([customerId])
   @@index([voucherId])
 }
 
 model OrderItem {
-  id        Int     @id @default(autoincrement())
-  tenantId  String?
-  outletId  String?
-  order     Order   @relation(fields: [orderId], references: [id])
-  orderId   Int
-  product   Product @relation(fields: [productId], references: [id])
-  productId Int
-  qty       Int
-  price     Float
-  buyPrice  Float   @default(0)
-  subtotal  Float
-  notes     String?
+  id            Int       @id @default(autoincrement())
+  tenantId      String?
+  outletId      String?
+  order         Order     @relation(fields: [orderId], references: [id])
+  orderId       Int
+  product       Product   @relation(fields: [productId], references: [id])
+  productId     Int
+  qty           Int
+  price         Float
+  buyPrice      Float     @default(0)
+  subtotal      Float
+  notes         String?
+  kdsStatus     String    @default("Pending") // Pending, Cooking, Ready, Served, Cancelled
+  stationTarget String    @default("KITCHEN") // KITCHEN, BAR, NONE
+  servedAt      DateTime?
 
   // Retail UOM & Pricing Tier snapshot
   uomName       String? // DUS, KARTON, BAL, SAK, PCS
@@ -840,10 +854,13 @@ model Attendance {
   longitudeOut   Float?
   distanceIn     Float? // Jarak dalam meter dari toko saat clock in
   isWithinRadius Boolean   @default(true)
-  status         String    @default("Hadir") // Hadir, Terlambat, Di Luar Radius
-  lateMinutes    Int       @default(0) // Jumlah menit keterlambatan
-  offlineId      String? // Client-generated UUID untuk idempotency saat sync offline
-  notes          String?
+  status            String    @default("Hadir") // Hadir, Terlambat, Di Luar Radius
+  lateMinutes       Int       @default(0) // Jumlah menit keterlambatan
+  breakStart        DateTime?
+  breakEnd          DateTime?
+  totalBreakMinutes Int       @default(0)
+  offlineId         String? // Client-generated UUID untuk idempotency saat sync offline
+  notes             String?
 
   @@unique([tenantId, offlineId])
   @@index([tenantId])
@@ -858,7 +875,7 @@ model Settings {
   tenant                   Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   outletId                 String?
   outlet                   Outlet? @relation(fields: [outletId], references: [id], onDelete: Cascade)
-  storeName                String  @default("DEMO CAFE")
+  storeName                String  @default("Kafe & Resto")
   phone                    String  @default("")
   address                  String  @default("")
   logoUrl                  String  @default("")
@@ -943,15 +960,22 @@ model Settings {
   warehouseMarkupPercent   Float  @default(0)
 
   // Bagi Hasil (Profit Sharing)
-  enableProfitSharing       Boolean @default(true)
+  enableProfitSharing       Boolean @default(false)
   profitSharingOwnerPercent Float   @default(80)
   profitSharingRamenPercent Float   @default(20)
   profitSharingDrinkPercent Float   @default(20)
   profitSharingOpexMode     String  @default("BEFORE_SPLIT")
 
   // Bonus Harian Omzet Karyawan Full Time
-  enableDailyOmzetBonus Boolean @default(true)
+  enableDailyOmzetBonus Boolean @default(false)
   dailyOmzetTiers       String?
+
+  // Checklist SOP Operasional Kafe/Barista & Zona Waktu per Tenant
+  sopChecklistConfig       String? // JSON: { opening: string[], closing: string[], stock_check: string[] }
+  timezone                 String  @default("Asia/Jakarta")
+  currency                 String  @default("IDR")
+  reservationDpPolicy      String  @default("FORFEIT_ON_NOSHOW") // FORFEIT_ON_NOSHOW | REFUNDABLE
+  reservationWindowMinutes Int     @default(120) // Jendela waktu otomatis status meja RESERVED sebelum kedatangan
 
   // Manajemen Jam Operasional Outlet & Kontrol Shift Kasir
   operatingHours         String? // JSON array jadwal hari: [{ day: 0..6, dayName: "Senin", isOpen: true, openTime: "08:00", closeTime: "22:00" }]
@@ -1065,6 +1089,7 @@ model Ingredient {
   warehouseRequisitionItems WarehouseRequisitionItem[]
   warehouseSaleItems        WarehouseSaleItem[]
   wasteLogs                 WasteLog[]
+  drinkModifiers            DrinkModifier[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1086,6 +1111,28 @@ model RecipeItem {
 
   @@unique([productId, ingredientId])
   @@index([tenantId])
+}
+
+model DrinkModifier {
+  id           Int         @id @default(autoincrement())
+  tenantId     String
+  tenant       Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name         String
+  category     String      @default("TOPPING") // TOPPING, MILK, COFFEE, SYRUP
+  price        Float       @default(0)
+  emoji        String      @default("☕")
+  ingredientId Int?
+  ingredient   Ingredient? @relation(fields: [ingredientId], references: [id], onDelete: SetNull)
+  qtyUsed      Float       @default(0)
+  unit         String      @default("gram")
+  isActive     Boolean     @default(true)
+  sortOrder    Int         @default(0)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([tenantId])
+  @@index([tenantId, isActive])
+  @@index([ingredientId])
 }
 
 model IngredientLog {

@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import { exportAoaSheetsToXlsx, type WorksheetAoaSpec } from './safeWorkbook';
 
 // Helper formatting currency as number for clean spreadsheet calculations
 const formatNumber = (val: number | null | undefined): number => Number(val || 0);
@@ -19,18 +19,6 @@ const formatDateIndo = (dateStr: string): string => {
   }
 };
 
-// Helper auto-calculate column widths
-function autoFitColumns(ws: XLSX.WorkSheet, data: any[][], minWidth = 14) {
-  const colWidths: number[] = [];
-  data.forEach(row => {
-    row.forEach((val, colIdx) => {
-      const len = val !== null && val !== undefined ? String(val).length : 0;
-      colWidths[colIdx] = Math.max(colWidths[colIdx] || minWidth, len + 3);
-    });
-  });
-  ws['!cols'] = colWidths.map(w => ({ wch: Math.min(w, 55) }));
-}
-
 /**
  * Generator Laporan Spreadsheet Resmi Retail / Grosir (.xlsx)
  * Menghasilkan workbook multi-sheet profesional berstandar retail grosir & distribusi
@@ -42,7 +30,7 @@ export function exportRetailReportExcel(
   endDate: string,
   printedBy?: string
 ) {
-  const wb = XLSX.utils.book_new();
+  const sheets: WorksheetAoaSpec[] = [];
   const storeName = settings?.storeName || 'TOKO GROSIR & SEMBAKO';
   const address = settings?.address || 'Jl. Perdagangan Niaga';
   const phone = settings?.phone || '-';
@@ -87,9 +75,7 @@ export function exportRetailReportExcel(
     ['   Jumlah Faktur Belum Lunas', arAgeing.debts?.length || 0, 'Faktur Bon Tempo']
   ];
 
-  const wsPnl = XLSX.utils.aoa_to_sheet(pnlRows);
-  autoFitColumns(wsPnl, pnlRows);
-  XLSX.utils.book_append_sheet(wb, wsPnl, 'Laba Rugi (P&L)');
+  sheets.push({ name: 'Laba Rugi (P&L)', rows: pnlRows, minWidth: 14 });
 
   // ── SHEET 2: ANALISIS PENJUALAN 3-TIER PRICE ──
   const tierRows: any[][] = [
@@ -107,9 +93,7 @@ export function exportRetailReportExcel(
     ])
   ];
 
-  const wsTier = XLSX.utils.aoa_to_sheet(tierRows);
-  autoFitColumns(wsTier, tierRows);
-  XLSX.utils.book_append_sheet(wb, wsTier, 'Penjualan 3-Tier');
+  sheets.push({ name: 'Penjualan 3-Tier', rows: tierRows, minWidth: 14 });
 
   // ── SHEET 3: FAST & SLOW MOVING STOCK ──
   const velocityRows: any[][] = [
@@ -146,9 +130,7 @@ export function exportRetailReportExcel(
     ]))
   ];
 
-  const wsVelocity = XLSX.utils.aoa_to_sheet(velocityRows);
-  autoFitColumns(wsVelocity, velocityRows);
-  XLSX.utils.book_append_sheet(wb, wsVelocity, 'Stok Fast, Slow & Dead');
+  sheets.push({ name: 'Stok Fast, Slow & Dead', rows: velocityRows, minWidth: 14 });
 
   // ── SHEET 4: BUKU PIUTANG BON TEMPO (AR AGEING) ──
   const arRows: any[][] = [
@@ -167,9 +149,7 @@ export function exportRetailReportExcel(
     ]))
   ];
 
-  const wsAr = XLSX.utils.aoa_to_sheet(arRows);
-  autoFitColumns(wsAr, arRows);
-  XLSX.utils.book_append_sheet(wb, wsAr, 'Piutang Bon Tempo');
+  sheets.push({ name: 'Piutang Bon Tempo', rows: arRows, minWidth: 14 });
 
   // ── SHEET 5: SURAT JALAN & PENGIRIMAN ──
   const deliveryRows: any[][] = [
@@ -183,12 +163,10 @@ export function exportRetailReportExcel(
     ['Terkirim & Diterima Pelanggan', deliverySummary.delivered || 0, 'Selesai']
   ];
 
-  const wsDelivery = XLSX.utils.aoa_to_sheet(deliveryRows);
-  autoFitColumns(wsDelivery, deliveryRows);
-  XLSX.utils.book_append_sheet(wb, wsDelivery, 'Surat Jalan DO');
+  sheets.push({ name: 'Surat Jalan DO', rows: deliveryRows, minWidth: 14 });
 
   // Generate & Download File
   const filePeriod = `${startDate.replace(/-/g, '')}_${endDate.replace(/-/g, '')}`;
   const fileName = `Laporan_Retail_${filePeriod}.xlsx`;
-  XLSX.writeFile(wb, fileName);
+  void exportAoaSheetsToXlsx(sheets, fileName);
 }

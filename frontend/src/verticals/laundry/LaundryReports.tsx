@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 import {
   BarChart3,
   TrendingUp,
@@ -136,7 +137,7 @@ export const LaundryReports: React.FC = () => {
       `Mohon dapat diambil pada jam operasional agar pakaian tetap harum, rapi, dan rak simpan kami tetap lega. Terima kasih! 🙏✨`;
 
     const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
-    window.open(waUrl, '_blank');
+    safeOpenExternalUrl(waUrl);
   };
 
   // WhatsApp Re-engagement handler for churn risk customers
@@ -156,7 +157,7 @@ export const LaundryReports: React.FC = () => {
       `Dapatkan diskon kilat *Rp 10.000* atau *Free Pewangi Premium* untuk drop cucian minggu ini! Cukup tunjukkan pesan WhatsApp ini ke kasir kami ya. Ditunggu kedatangannya Kak! 😊🧺`;
 
     const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
-    window.open(waUrl, '_blank');
+    safeOpenExternalUrl(waUrl);
   };
 
   // Export Laporan PDF Resmi A4 Laundry

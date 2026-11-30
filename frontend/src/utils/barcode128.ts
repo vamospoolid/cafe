@@ -3,6 +3,7 @@
  * Generates crisp, pixel-perfect 1D barcodes for thermal printers and displays.
  * No external dependencies required.
  */
+import { escapeHtml } from './htmlSanitizer';
 
 // Code 128 patterns (index 0 to 106)
 // Each pattern is a sequence of 6 bar/space widths (sum = 11 modules), Stop is 7 widths (sum = 13)
@@ -112,8 +113,9 @@ export function generateBarcodeSvgString(
     .map(r => `<rect x="${r.x}" y="${r.y}" width="${r.width}" height="${r.height}" fill="#000" />`)
     .join('');
 
+  const safeText = escapeHtml(text);
   const textXml = showText 
-    ? `<text x="${totalWidth / 2}" y="${totalHeight + 11}" font-family="monospace, monospace" font-size="10" font-weight="bold" text-anchor="middle" fill="#000">${text}</text>`
+    ? `<text x="${totalWidth / 2}" y="${totalHeight + 11}" font-family="monospace, monospace" font-size="10" font-weight="bold" text-anchor="middle" fill="#000">${safeText}</text>`
     : '';
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalWidth} ${viewBoxHeight}" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">${rectsXml}${textXml}</svg>`;

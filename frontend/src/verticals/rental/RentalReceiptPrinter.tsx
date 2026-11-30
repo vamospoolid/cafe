@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 import { 
   Printer, 
   X, 
@@ -119,7 +120,7 @@ export const RentalReceiptPrinter: React.FC<RentalReceiptPrinterProps> = ({
       const waLink = formattedPhone 
         ? `https://wa.me/${formattedPhone}?text=${encodeURIComponent(messageRefund)}`
         : `https://wa.me/?text=${encodeURIComponent(messageRefund)}`;
-      window.open(waLink, '_blank');
+      safeOpenExternalUrl(waLink);
       return;
     }
     
@@ -142,7 +143,7 @@ export const RentalReceiptPrinter: React.FC<RentalReceiptPrinterProps> = ({
       ? `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`
       : `https://wa.me/?text=${encodeURIComponent(message)}`;
 
-    window.open(waLink, '_blank');
+    safeOpenExternalUrl(waLink);
   };
 
   useEffect(() => {

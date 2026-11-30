@@ -100,12 +100,34 @@ export class FeatureService {
     });
     coreFeatures.forEach((f: { key: string }) => enabledKeys.add(f.key));
 
-    // 3. Tambahkan fitur dari Plan tenant jika status tenant aktif
-    if (tenant.plan && (tenant.status === 'ACTIVE' || tenant.status === 'TRIAL')) {
-      for (const pf of tenant.plan.features) {
-        if (pf.feature && pf.feature.status === 'ACTIVE') {
-          enabledKeys.add(pf.feature.key);
+    // 3. Tambahkan fitur dari Plan tenant jika status tenant aktif (atau default vertikal CAFE jika belum terikat plan)
+    if (tenant.status === 'ACTIVE' || tenant.status === 'TRIAL') {
+      if (tenant.plan) {
+        for (const pf of tenant.plan.features) {
+          if (pf.feature && pf.feature.status === 'ACTIVE') {
+            enabledKeys.add(pf.feature.key);
+          }
         }
+        // Masa uji coba gratis (TRIAL aktif): izinkan evaluasi modul inti operasional kafe (Absensi & Loyalty/Voucher)
+        // kecuali dicabut eksplisit melalui TenantFeatureOverride di langkah 4.
+        const isTrialValid = tenant.status === 'TRIAL' && (!tenant.trialEndsAt || new Date(tenant.trialEndsAt).getTime() >= now);
+        if (isTrialValid && (tenant.businessType || 'CAFE').toUpperCase() === 'CAFE') {
+          enabledKeys.add('hr.attendance');
+          enabledKeys.add('crm.loyalty');
+        }
+      } else if ((tenant.businessType || 'CAFE').toUpperCase() === 'CAFE') {
+        [
+          'pos.cashier',
+          'pos.kds',
+          'pos.tables',
+          'pos.reservations',
+          'inventory.basic',
+          'inventory.advanced',
+          'employees.attendance',
+          'hr.attendance',
+          'crm.loyalty',
+          'reports.financial'
+        ].forEach(k => enabledKeys.add(k));
       }
     }
 

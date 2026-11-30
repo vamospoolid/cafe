@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { RotateCcw, X, DollarSign, PackageCheck, Utensils, Package } from 'lucide-react';
 import { toast, confirmAlert } from '../utils/alert';
 import { useVertical } from '../context/VerticalContext';
+import { getAuthToken } from '../utils/authToken';
 
 interface OrderItem {
   id: number;
@@ -55,7 +56,7 @@ export const SalesReturnModal: React.FC<SalesReturnModalProps> = ({
 }) => {
   const { isCafe } = useVertical();
   if (!isOpen || !order) return null;
-  const effectiveToken = token || localStorage.getItem('token') || '';
+  const effectiveToken = token || getAuthToken() || '';
   const [selectedItems, setSelectedItems] = useState<Record<number, ReturnItemSelection>>({});
   const [reason, setReason] = useState('Salah beli / Tukar barang');
   const [refundMethod, setRefundMethod] = useState<'CASH' | 'DEBT_DEDUCTION' | 'NONE'>('CASH');

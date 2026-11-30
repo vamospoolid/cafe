@@ -1,48 +1,10 @@
 import { PrismaClient, Prisma } from '@prisma/client';
 import { TenantContext } from './tenantContext';
-import prisma from '../db';
+import prisma, { TENANT_SCOPED_MODELS } from '../db';
 
-const TENANT_SCOPED_MODELS = new Set([
-  'category',
-  'product',
-  'table',
-  'reservation',
-  'customer',
-  'pointLog',
-  'order',
-  'orderItem',
-  'cashFlow',
-  'attendance',
-  'settings',
-  'shift',
-  'supplier',
-  'ingredient',
-  'recipeItem',
-  'ingredientLog',
-  'purchaseOrder',
-  'purchaseOrderItem',
-  'debt',
-  'debtPayment',
-  'leaveRequest',
-  'shiftHandover',
-  'kitchenChecklist',
-  'warehouseInbound',
-  'warehouseInboundItem',
-  'warehouseRequisition',
-  'warehouseRequisitionItem',
-  'ownerFundTransaction',
-  'warehouseSale',
-  'warehouseSaleItem',
-  'employeeLoan',
-  'employeeLoanPayment',
-  'tenantPaymentConfig',
-  'auditLog',
-  'usageRecord',
-  'subscription',
-  'invoice',
-  'paymentTransaction',
-  'tenantFeature'
-]);
+const TENANT_SCOPED_MODEL_KEYS = new Set(
+  Array.from(TENANT_SCOPED_MODELS).map((m) => m.charAt(0).toLowerCase() + m.slice(1))
+);
 
 export function createTenantPrismaClient(basePrisma: PrismaClient = prisma) {
   return basePrisma.$extends({
@@ -50,18 +12,25 @@ export function createTenantPrismaClient(basePrisma: PrismaClient = prisma) {
       $allModels: {
         async $allOperations({ model, operation, args, query }: any) {
           const modelKey = model ? model.charAt(0).toLowerCase() + model.slice(1) : '';
-          
+
           // Jika bukan model yang memiliki tenantId atau operasi platform admin bypass, jalankan query langsung
-          if (!TENANT_SCOPED_MODELS.has(modelKey) || TenantContext.isPlatformAdmin()) {
+          if (!TENANT_SCOPED_MODEL_KEYS.has(modelKey) || TenantContext.isPlatformAdmin()) {
             return query(args);
           }
 
           const currentTenantId = TenantContext.getTenantId();
+          if (!currentTenantId) {
+            throw Object.assign(
+              new Error(`RLS/TenantContext fail-closed: tenantId tidak tersedia untuk operasi ${model}.${operation}`),
+              { code: 'MISSING_TENANT_CONTEXT' }
+            );
+          }
 
-          // 1. Injeksi tenantId pada query pembacaan (findUnique, findFirst, findMany, count, aggregate)
+          // 1. Injeksi tenantId pada query pembacaan (findFirst, findMany, count, aggregate, groupBy)
           if (
             operation === 'findMany' ||
             operation === 'findFirst' ||
+            operation === 'findFirstOrThrow' ||
             operation === 'count' ||
             operation === 'aggregate' ||
             operation === 'groupBy'
@@ -72,24 +41,24 @@ export function createTenantPrismaClient(basePrisma: PrismaClient = prisma) {
             };
           }
 
-          // 2. Injeksi tenantId pada query pembuatan data (create, createMany)
+          // 2. Injeksi tenantId pada query pembuatan data (create, createMany, createManyAndReturn)
           if (operation === 'create' && args.data) {
             args.data = {
               ...args.data,
-              tenantId: (args.data as any).tenantId || currentTenantId
+              tenantId: currentTenantId
             };
           }
 
-          if (operation === 'createMany' && args.data) {
+          if ((operation === 'createMany' || operation === 'createManyAndReturn') && args.data) {
             if (Array.isArray(args.data)) {
               args.data = args.data.map((item: any) => ({
                 ...item,
-                tenantId: item.tenantId || currentTenantId
+                tenantId: currentTenantId
               }));
             }
           }
 
-          // 3. Injeksi tenantId pada operasi update & delete
+          // 3. Injeksi tenantId pada operasi update & delete batch
           if (operation === 'updateMany' || operation === 'deleteMany') {
             args.where = {
               ...(args.where || {}),
@@ -105,27 +74,58 @@ export function createTenantPrismaClient(basePrisma: PrismaClient = prisma) {
 }
 
 /**
- * Executes an interactive transaction with PostgreSQL session-level Row Level Security (RLS) enforcement.
- * Sets `SET LOCAL app.current_tenant_id = '<tenantId>'` within the transaction lifecycle.
+ * Executes an interactive transaction with real PostgreSQL Row Level Security (RLS) enforcement.
+ * - Fails CLOSED if no tenantId is provided and caller is not Platform Admin (no more silent PLATFORM_SUPERADMIN fallback!).
+ * - Switches role transaction-locally (`SET LOCAL ROLE codepos_app`) so even superuser connections obey RLS policies.
+ * - Uses parameterized `set_config('app.current_tenant_id', $1, true)` (zero SQL interpolation).
  */
 export async function withTenantRLS<T>(
   tenantId: string | null | undefined,
   callback: (tx: Prisma.TransactionClient) => Promise<T>,
   prismaClient: PrismaClient = prisma
 ): Promise<T> {
-  const effectiveTenantId = tenantId || TenantContext.getTenantId() || 'PLATFORM_SUPERADMIN';
-  const cleanTenantId = effectiveTenantId.replace(/'/g, "''");
+  const isPlatformAdmin = TenantContext.isPlatformAdmin();
+  const resolvedTenantId = (tenantId && String(tenantId).trim()) || TenantContext.getTenantId();
+
+  let effectiveTenantId: string;
+  if (resolvedTenantId === 'PLATFORM_SUPERADMIN') {
+    if (!isPlatformAdmin) {
+      throw Object.assign(
+        new Error('Akses Ditolak: Hanya Platform SuperAdmin yang boleh menggunakan konteks RLS PLATFORM_SUPERADMIN.'),
+        { code: 'RLS_SUPERADMIN_FORBIDDEN' }
+      );
+    }
+    effectiveTenantId = 'PLATFORM_SUPERADMIN';
+  } else if (resolvedTenantId) {
+    effectiveTenantId = resolvedTenantId;
+  } else if (isPlatformAdmin) {
+    effectiveTenantId = 'PLATFORM_SUPERADMIN';
+  } else {
+    throw Object.assign(
+      new Error('RLS_TENANT_CONTEXT_REQUIRED: tenantId wajib tersedia untuk eksekusi transaksi RLS.'),
+      { code: 'RLS_TENANT_CONTEXT_REQUIRED' }
+    );
+  }
 
   return prismaClient.$transaction(async (tx) => {
-    // Switch to application role to enforce RLS policies strictly
-    try {
-      await tx.$executeRawUnsafe(`SET ROLE codepos_app;`);
-    } catch (_) {}
-    
-    // Set PostgreSQL transaction-scoped session variable for RLS policies
-    await tx.$executeRawUnsafe(`SET LOCAL app.current_tenant_id = '${cleanTenantId}';`);
+    // Switch ke non-superuser role secara LOCAL untuk transaksi ini saja agar PostgreSQL RLS benar-benar menegakkan isolasi
+    await tx.$executeRaw`SET LOCAL ROLE codepos_app`;
+
+    // Parameterized transaction-local GUC variable (anti SQL injection)
+    await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${effectiveTenantId}, true)`;
+
     return callback(tx);
   });
+}
+
+/**
+ * Convenience wrapper menggunakan TenantContext aktif untuk menjalankan transaksi RLS.
+ */
+export async function runWithActiveTenantRLS<T>(
+  callback: (tx: Prisma.TransactionClient) => Promise<T>,
+  prismaClient: PrismaClient = prisma
+): Promise<T> {
+  return withTenantRLS(TenantContext.getTenantId(), callback, prismaClient);
 }
 
 // Global scoped Prisma instance

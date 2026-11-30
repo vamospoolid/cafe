@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 import {
   Shirt,
   Search,
@@ -207,7 +208,7 @@ export const LaundryKanbanView: React.FC = () => {
       `\nJika ada pertanyaan, silakan balas pesan WhatsApp ini. Terima kasih! 🙏✨`;
 
     const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
-    window.open(waUrl, '_blank');
+    safeOpenExternalUrl(waUrl);
   };
 
   // Update Status Kurir Jemput / Antar
@@ -332,7 +333,7 @@ export const LaundryKanbanView: React.FC = () => {
             `Silakan diambil pada jam operasional kami ya. Terima kasih! 🙏✨`;
 
           const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
-          window.open(waUrl, '_blank');
+          safeOpenExternalUrl(waUrl);
         }
 
         setReadyModalOrder(null);

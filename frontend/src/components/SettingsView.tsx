@@ -10,6 +10,7 @@ import TenantResetModal from './TenantResetModal';
 import RecycleBinModal from './RecycleBinModal';
 import TenantPWASection from './TenantPWASection';
 import SettingsWhatsAppGateway from './settings/SettingsWhatsAppGateway';
+import { SettingsCafeModifiersAndSOP } from './settings/SettingsCafeModifiersAndSOP';
 import { LocalBackupService } from '../services/LocalBackupService';
 import { LicenseService } from '../services/LicenseService';
 
@@ -239,18 +240,14 @@ const SettingsView = () => {
     profitSharingDrinkPercent: 20,
     profitSharingOpexMode: 'BEFORE_SPLIT',
     // Bonus Harian Omzet Karyawan
-    enableDailyOmzetBonus: true,
+    enableDailyOmzetBonus: false,
     dailyOmzetTiers: '',
+    timezone: 'Asia/Jakarta',
+    currency: 'IDR',
   });
 
-  const [dailyTiersList, setDailyTiersList] = useState<Array<{ minOmzet: number; bonus: number; label?: string }>>([
-    { minOmzet: 6000000, bonus: 25000, label: 'Tier >= 6.0 Juta' },
-    { minOmzet: 5000000, bonus: 20000, label: 'Tier >= 5.0 Juta' },
-    { minOmzet: 4000000, bonus: 15000, label: 'Tier >= 4.0 Juta' },
-    { minOmzet: 3000000, bonus: 10000, label: 'Tier >= 3.0 Juta' },
-    { minOmzet: 2500000, bonus: 5000,  label: 'Tier >= 2.5 Juta' }
-  ]);
-  const [newTier, setNewTier] = useState({ minOmzet: 3500000, bonus: 12500, label: '' });
+  const [dailyTiersList, setDailyTiersList] = useState<Array<{ minOmzet: number; bonus: number; label?: string }>>([]);
+  const [newTier, setNewTier] = useState({ minOmzet: 0, bonus: 0, label: '' });
 
   const [shiftsList, setShiftsList] = useState<Array<{ id: string; name: string; start: string; end: string; lateTolerance: number }>>([
     { id: 'pagi', name: 'Shift Pagi', start: '08:00', end: '16:00', lateTolerance: 15 },
@@ -2435,6 +2432,13 @@ const SettingsView = () => {
                   </div>
                 )}
 
+                {/* FASE 1: Manajemen Katalog Modifier Minuman (BOM) & Checklist SOP Operasional per Tenant */}
+                <SettingsCafeModifiersAndSOP
+                  token={posContext?.token || ''}
+                  isCafe={isCafe}
+                  businessType={businessType}
+                />
+
                 {/* Blind Cash Drawer Count Toggle Card */}
                 <div className={`p-4 sm:p-5 rounded-2xl border transition-all ${formData.enableBlindClose ? 'bg-indigo-50/20 border-indigo-200' : 'bg-white border-slate-200'} shadow-sm mt-4`}>
                   <label className="flex items-start justify-between gap-4 cursor-pointer select-none">
@@ -4286,11 +4290,15 @@ const DatabaseSettingsPanel = ({ token }: { token: string | null | undefined }) 
   const fetchHealthAndBackups = async () => {
     setLoadingHealth(true);
     try {
-      // 1. Fetch deep health
-      const healthRes = await fetch('/api/health/deep');
-      if (healthRes.ok) {
-        const hData = await healthRes.json();
-        setHealthData(hData);
+      // 1. Fetch deep health (khusus Platform Admin; untuk tenant biasa dilewati secara aman)
+      if (token) {
+        const healthRes = await fetch('/api/health/deep', {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (healthRes.ok) {
+          const hData = await healthRes.json();
+          setHealthData(hData);
+        }
       }
 
       // 2. Fetch backups

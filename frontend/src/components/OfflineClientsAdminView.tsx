@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 import { 
   Key, 
   Copy, 
@@ -144,7 +145,7 @@ export const OfflineClientsAdminView: React.FC = () => {
       `Terima kasih telah mempercayakan CodePOS!`
     );
 
-    window.open(`https://wa.me/${phone}?text=${text}`, '_blank');
+    safeOpenExternalUrl(`https://wa.me/${phone}?text=${text}`);
   };
 
   const handleDownloadBackup = async (hwId: string) => {

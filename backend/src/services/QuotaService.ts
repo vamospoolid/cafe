@@ -23,29 +23,21 @@ export class QuotaService {
    * Mengambil pemakaian dan limit seluruh sumber daya untuk tenant
    */
   public async getUsageAndLimits(tenantId: string) {
-    const tenant = await prisma.tenant.findUnique({
-      where: { id: tenantId },
-      include: {
-        plan: true,
-        _count: {
-          select: {
-            outlets: true,
-            memberships: true,
-            products: true
-          }
-        }
-      }
-    });
+    const [tenant, usedOutlets, usedUsers, usedProducts] = await Promise.all([
+      prisma.tenant.findUnique({
+        where: { id: tenantId },
+        include: { plan: true }
+      }),
+      prisma.outlet.count({ where: { tenantId, status: 'ACTIVE' } }),
+      prisma.tenantMembership.count({ where: { tenantId, status: 'ACTIVE' } }),
+      prisma.product.count({ where: { tenantId, deletedAt: null } })
+    ]);
 
     if (!tenant) throw new Error(`Tenant '${tenantId}' tidak ditemukan`);
 
     const maxOutlets = tenant.plan?.maxOutlets ?? 1;
-    const maxUsers = tenant.plan?.maxUsers ?? 2;
-    const maxProducts = tenant.plan?.maxProducts ?? 50;
-
-    const usedOutlets = tenant._count.outlets;
-    const usedUsers = tenant._count.memberships;
-    const usedProducts = tenant._count.products;
+    const maxUsers = Math.max(5, tenant.plan?.maxUsers ?? 5);
+    const maxProducts = Math.max(50, tenant.plan?.maxProducts ?? 100);
 
     return {
       tenantId: tenant.id,

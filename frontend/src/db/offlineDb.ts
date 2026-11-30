@@ -397,10 +397,24 @@ export class CodenusaOfflineDatabase extends Dexie {
    */
   getActiveTenantId(): string | undefined {
     try {
-      const raw = localStorage.getItem('pos_user') || localStorage.getItem('user');
+      const raw = localStorage.getItem('pos_user') || localStorage.getItem('user') || localStorage.getItem('staff_user');
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed?.tenantId) return String(parsed.tenantId);
+      }
+    } catch (_) {}
+    return undefined;
+  }
+
+  /**
+   * Helper internal untuk mengambil active userId dari local storage secara aman
+   */
+  getActiveUserId(): string | undefined {
+    try {
+      const raw = localStorage.getItem('pos_user') || localStorage.getItem('user') || localStorage.getItem('staff_user');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.id) return String(parsed.id);
       }
     } catch (_) {}
     return undefined;
@@ -529,9 +543,11 @@ export class CodenusaOfflineDatabase extends Dexie {
 
   // â”€â”€â”€ Table & Local Stock Optimistic Management â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  async occupyTableOffline(tableId: number, orderNumber: string) {
+  async occupyTableOffline(tableId: number, orderNumber: string, tenantId?: string) {
+    const activeTenantId = tenantId || this.getActiveTenantId();
+    if (!activeTenantId) return;
     const table = await this.cachedTables.get(tableId);
-    if (table) {
+    if (table && table.tenantId === activeTenantId) {
       await this.cachedTables.update(tableId, {
         status: 'Terisi',
         offlineOccupied: true,
@@ -540,9 +556,11 @@ export class CodenusaOfflineDatabase extends Dexie {
     }
   }
 
-  async releaseTableOffline(tableId: number) {
+  async releaseTableOffline(tableId: number, tenantId?: string) {
+    const activeTenantId = tenantId || this.getActiveTenantId();
+    if (!activeTenantId) return;
     const table = await this.cachedTables.get(tableId);
-    if (table) {
+    if (table && table.tenantId === activeTenantId) {
       await this.cachedTables.update(tableId, {
         status: 'Kosong',
         offlineOccupied: false,
@@ -551,10 +569,12 @@ export class CodenusaOfflineDatabase extends Dexie {
     }
   }
 
-  async deductLocalCachedStock(items: { productId: number; quantity: number }[]) {
+  async deductLocalCachedStock(items: { productId: number; quantity: number }[], tenantId?: string) {
+    const activeTenantId = tenantId || this.getActiveTenantId();
+    if (!activeTenantId) return;
     for (const item of items) {
       const prod = await this.cachedProducts.get(item.productId);
-      if (prod && typeof prod.stock === 'number') {
+      if (prod && typeof prod.stock === 'number' && prod.tenantId === activeTenantId) {
         const currentStock = prod.stock;
         await this.cachedProducts.update(item.productId, {
           stock: currentStock - item.quantity,
@@ -563,11 +583,15 @@ export class CodenusaOfflineDatabase extends Dexie {
     }
   }
 
-  // â”€â”€â”€ Order Queue Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─── Order Queue Helpers ───────────────────────────────────────────────────
 
   async queueOfflineOrder(orderData: Omit<PendingOrder, 'id' | 'syncStatus' | 'retryCount'>): Promise<number> {
+    const activeTenantId = orderData.tenantId || this.getActiveTenantId();
+    const activeUserId = orderData.cashierId || this.getActiveUserId();
     const record: PendingOrder = {
       ...orderData,
+      tenantId: activeTenantId,
+      cashierId: activeUserId,
       syncStatus: 'PENDING',
       retryCount: 0,
     };
@@ -577,20 +601,16 @@ export class CodenusaOfflineDatabase extends Dexie {
 
   async getPendingOrders(tenantId?: string): Promise<PendingOrder[]> {
     const activeTenantId = tenantId || this.getActiveTenantId();
-    let query = this.pendingOrders.where('syncStatus').anyOf(['PENDING', 'FAILED']);
-    if (activeTenantId) {
-      return query.and((o) => !o.tenantId || o.tenantId === activeTenantId).toArray();
-    }
-    return query.toArray();
+    if (!activeTenantId) return [];
+    const query = this.pendingOrders.where('syncStatus').anyOf(['PENDING', 'FAILED']);
+    return query.and((o) => o.tenantId === activeTenantId).toArray();
   }
 
   async getAllPendingOrdersCount(tenantId?: string): Promise<number> {
     const activeTenantId = tenantId || this.getActiveTenantId();
-    let query = this.pendingOrders.where('syncStatus').anyOf(['PENDING', 'FAILED', 'SYNCING']);
-    if (activeTenantId) {
-      return query.and((o) => !o.tenantId || o.tenantId === activeTenantId).count();
-    }
-    return query.count();
+    if (!activeTenantId) return 0;
+    const query = this.pendingOrders.where('syncStatus').anyOf(['PENDING', 'FAILED', 'SYNCING']);
+    return query.and((o) => o.tenantId === activeTenantId).count();
   }
 
   async markOrderSyncing(offlineIds: string[]) {
@@ -632,8 +652,10 @@ export class CodenusaOfflineDatabase extends Dexie {
   async queueOfflineAttendance(
     attendanceData: Omit<PendingAttendance, 'id' | 'syncStatus' | 'retryCount'>
   ): Promise<number> {
+    const activeTenantId = attendanceData.tenantId || this.getActiveTenantId();
     const record: PendingAttendance = {
       ...attendanceData,
+      tenantId: activeTenantId,
       syncStatus: 'PENDING',
       retryCount: 0,
     };
@@ -641,18 +663,22 @@ export class CodenusaOfflineDatabase extends Dexie {
     return id as number;
   }
 
-  async getPendingAttendances(): Promise<PendingAttendance[]> {
-    return this.pendingAttendances
+  async getPendingAttendances(tenantId?: string): Promise<PendingAttendance[]> {
+    const activeTenantId = tenantId || this.getActiveTenantId();
+    const query = this.pendingAttendances
       .where('syncStatus')
-      .anyOf(['PENDING', 'FAILED'])
-      .toArray();
+      .anyOf(['PENDING', 'FAILED']);
+    if (!activeTenantId) return [];
+    return query.and((a) => a.tenantId === activeTenantId).toArray();
   }
 
-  async getAllPendingAttendancesCount(): Promise<number> {
-    return this.pendingAttendances
+  async getAllPendingAttendancesCount(tenantId?: string): Promise<number> {
+    const activeTenantId = tenantId || this.getActiveTenantId();
+    const query = this.pendingAttendances
       .where('syncStatus')
-      .anyOf(['PENDING', 'FAILED', 'SYNCING'])
-      .count();
+      .anyOf(['PENDING', 'FAILED', 'SYNCING']);
+    if (!activeTenantId) return 0;
+    return query.and((a) => a.tenantId === activeTenantId).count();
   }
 
   async markAttendanceSynced(offlineId: string) {
@@ -711,7 +737,26 @@ export class CodenusaOfflineDatabase extends Dexie {
   }
 
   /**
-   * Atomic Storage Purge: Menghapus bersih seluruh tabel lokal untuk mencegah kebocoran data saat logout/unpair
+   * Hapus database IndexedDB legacy `poscafe_offline_db` (yang tidak memiliki isolasi tenantId)
+   */
+  async purgeLegacyDatabase(): Promise<void> {
+    try {
+      if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
+        await new Promise<void>((resolve) => {
+          const req = indexedDB.deleteDatabase('poscafe_offline_db');
+          req.onsuccess = () => resolve();
+          req.onerror = () => resolve();
+          req.onblocked = () => resolve();
+        });
+      }
+    } catch {
+      // Abaikan bila browser memblokir IndexedDB di private mode
+    }
+  }
+
+  /**
+   * Atomic Storage Purge: Menghapus bersih seluruh tabel lokal v1 + v2 (`local*`) serta
+   * menghapus database legacy `poscafe_offline_db` untuk mencegah kebocoran data lintas tenant saat logout/switch/401.
    */
   async clearAllCache(): Promise<void> {
     await this.transaction('rw', [
@@ -721,18 +766,51 @@ export class CodenusaOfflineDatabase extends Dexie {
       this.cachedSettings,
       this.pendingOrders,
       this.pendingAttendances,
-      this.syncLogs
+      this.syncLogs,
+      this.localProducts,
+      this.localCategories,
+      this.localIngredients,
+      this.localRecipes,
+      this.localOrders,
+      this.localOrderItems,
+      this.localShifts,
+      this.localCashFlow,
+      this.localCustomers,
+      this.localDebts,
+      this.localDebtPayments,
+      this.localWorkOrders,
+      this.localDeliveryOrders
     ], async () => {
-      await this.cachedProducts.clear();
-      await this.cachedCategories.clear();
-      await this.cachedTables.clear();
-      await this.cachedSettings.clear();
-      await this.pendingOrders.clear();
-      await this.pendingAttendances.clear();
-      await this.syncLogs.clear();
+      await Promise.all([
+        this.cachedProducts.clear(),
+        this.cachedCategories.clear(),
+        this.cachedTables.clear(),
+        this.cachedSettings.clear(),
+        this.pendingOrders.clear(),
+        this.pendingAttendances.clear(),
+        this.syncLogs.clear(),
+        this.localProducts.clear(),
+        this.localCategories.clear(),
+        this.localIngredients.clear(),
+        this.localRecipes.clear(),
+        this.localOrders.clear(),
+        this.localOrderItems.clear(),
+        this.localShifts.clear(),
+        this.localCashFlow.clear(),
+        this.localCustomers.clear(),
+        this.localDebts.clear(),
+        this.localDebtPayments.clear(),
+        this.localWorkOrders.clear(),
+        this.localDeliveryOrders.clear()
+      ]);
     });
+    await this.purgeLegacyDatabase();
   }
 }
 
 // Export a singleton instance
 export const offlineDb = new CodenusaOfflineDatabase();
+
+export function purgeLegacyOfflineDatabase(): Promise<void> {
+  return offlineDb.purgeLegacyDatabase();
+}

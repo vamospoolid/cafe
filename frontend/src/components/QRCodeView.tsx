@@ -4,6 +4,7 @@ import {
   Download, Check, RefreshCw
 } from 'lucide-react';
 import PrintQRModal from './PrintQRModal';
+import { LocalQRCode, downloadLocalQrPng } from './LocalQRCode';
 import { POSContext } from '../context/POSContext';
 import { toast } from '../utils/alert';
 
@@ -38,13 +39,18 @@ const QRCodeView = () => {
           }
         }
 
-        const mappedTables = data.map((t: any) => ({
-          ...t,
-          no: t.tableNo.toLowerCase().startsWith('meja') ? t.tableNo : `Meja ${t.tableNo}`,
-          desc: `Kapasitas: ${t.capacity || 2} Orang`,
-          active: t.active !== undefined ? t.active : (t.status !== 'Nonaktif'),
-          url: `${baseUrl}/dinein/table/${t.id}?ref=${encodeURIComponent(t.tableNo)}`
-        }));
+        const mappedTables = data.map((t: any) => {
+          const qp = new URLSearchParams();
+          qp.set('ref', t.tableNo);
+          if (t.qrToken) qp.set('t', t.qrToken);
+          return {
+            ...t,
+            no: t.tableNo.toLowerCase().startsWith('meja') ? t.tableNo : `Meja ${t.tableNo}`,
+            desc: `Kapasitas: ${t.capacity || 2} Orang`,
+            active: t.active !== undefined ? t.active : (t.status !== 'Nonaktif'),
+            url: `${baseUrl}/dinein/table/${t.id}?${qp.toString()}`
+          };
+        });
         setTables(mappedTables);
       }
     } catch (err) {
@@ -89,17 +95,7 @@ const QRCodeView = () => {
   const handleDownloadPNG = async (table: any) => {
     try {
       toast(`Menyiapkan berkas QR ${table.no}...`, 'info');
-      const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=500x500&data=${encodeURIComponent(table.url)}`;
-      const response = await fetch(qrUrl);
-      const blob = await response.blob();
-      const blobUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = blobUrl;
-      link.download = `QR-${table.no.replace(/\s+/g, '-')}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(blobUrl);
+      await downloadLocalQrPng(table.url, `QR-${table.no.replace(/\s+/g, '-')}.png`, 500);
       toast(`QR ${table.no} berhasil diunduh!`, 'success');
     } catch (err) {
       console.error(err);
@@ -307,9 +303,10 @@ const QRCodeView = () => {
                   {/* QR Image Box */}
                   <div className="my-3 relative">
                     {table.active ? (
-                      <img 
-                        src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(table.url)}`} 
-                        alt={`QR Code ${table.no}`} 
+                      <LocalQRCode
+                        value={table.url}
+                        size={220}
+                        alt={`QR Code ${table.no}`}
                         className="w-44 h-44 object-contain rounded-lg"
                       />
                     ) : (

@@ -145,7 +145,7 @@ const ReservationModal: React.FC<ReservationModalProps> = ({ isOpen, onClose, on
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-100 flex flex-col h-screen w-screen overflow-hidden animate-fade-in">
+    <div className="fixed inset-0 z-50 bg-slate-100 flex flex-col h-[100dvh] w-screen overflow-hidden animate-fade-in">
       {/* ─── FULL-PAGE TOP NAVBAR ─── */}
       <header className="bg-white border-b border-slate-200 px-4 sm:px-8 py-3.5 flex items-center justify-between shrink-0 shadow-xs z-20">
         <div className="flex items-center gap-3 sm:gap-4 min-w-0">

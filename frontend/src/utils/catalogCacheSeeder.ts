@@ -1,4 +1,5 @@
 import { offlineDb, type CachedProduct, type CachedCategory, type CachedTable, type CachedSetting } from '../db/offlineDb';
+import { getAuthToken } from './authToken';
 
 const API = import.meta.env.VITE_API_URL || '/api';
 
@@ -13,7 +14,7 @@ export async function seedLocalCatalogCache(token?: string): Promise<{
   tablesCount: number;
   error?: string;
 }> {
-  const authToken = token || localStorage.getItem('pos_token') || localStorage.getItem('token');
+  const authToken = token || getAuthToken();
   if (!authToken) {
     return { success: false, productsCount: 0, categoriesCount: 0, tablesCount: 0, error: 'No auth token found' };
   }

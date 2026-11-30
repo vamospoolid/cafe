@@ -4,11 +4,27 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { spawn } from 'child_process';
-import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { authenticateToken, AuthRequest, requireRole } from '../middlewares/authMiddleware';
 import { AuditLogger } from '../services/AuditLogger';
 import { backupService } from '../services/BackupService';
+import { getJwtSecret } from '../utils/jwtSecret';
 
 const router = Router();
+
+// Router-level security guard: semua endpoint backup & database hanya untuk SUPERADMIN / OWNER / ADMIN
+router.use(authenticateToken);
+router.use(requireRole('SUPERADMIN', 'OWNER', 'ADMIN', 'Admin'));
+router.use((req: AuthRequest, res: Response, next) => {
+  const isPlatformAdmin = req.user?.isPlatformAdmin ?? false;
+  const tenantId = req.user?.tenantId;
+  if (!isPlatformAdmin && !tenantId) {
+    return res.status(400).json({
+      error: 'Tenant context tidak tersedia. Silakan login ulang.',
+      code: 'MISSING_TENANT_CONTEXT'
+    });
+  }
+  next();
+});
 
 // GET /api/database/info - Status & ringkasan metrik database
 router.get('/info', authenticateToken, async (req: AuthRequest, res: Response) => {
@@ -18,8 +34,8 @@ router.get('/info', authenticateToken, async (req: AuthRequest, res: Response) =
     const tenantId = req.user?.tenantId;
     const isPlatformAdmin = req.user?.isPlatformAdmin ?? false;
 
-    // Filter counts based on tenant if not platform admin
-    const whereTenant: any = (!isPlatformAdmin && tenantId) ? { tenantId } : {};
+    // Filter counts strictly based on tenant if not platform admin (fail-closed)
+    const whereTenant: any = isPlatformAdmin ? {} : { tenantId: tenantId! };
 
     let businessType = 'CAFE';
     if (tenantId) {
@@ -36,7 +52,14 @@ router.get('/info', authenticateToken, async (req: AuthRequest, res: Response) =
       supplierInvoiceCount, deliveryOrderCount, productUomCount,
       laundryOrderCount
     ] = await Promise.all([
-      prisma.user.count().catch(() => 0),
+      prisma.user.count({
+        where: isPlatformAdmin ? {} : {
+          OR: [
+            { tenantId: tenantId! },
+            { memberships: { some: { tenantId: tenantId! } } }
+          ]
+        }
+      }).catch(() => 0),
       prisma.order.count({ where: whereTenant }).catch(() => 0),
       prisma.product.count({ where: whereTenant }).catch(() => 0),
       prisma.ingredient.count({ where: whereTenant }).catch(() => 0),
@@ -170,7 +193,10 @@ async function exportPrismaJsonBackup(
   isPlatformAdmin: boolean, 
   tenantId?: string | null
 ) {
-  const whereTenant: any = (!isPlatformAdmin && tenantId) ? { tenantId } : {};
+  if (!isPlatformAdmin && !tenantId) {
+    return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+  }
+  const whereTenant: any = isPlatformAdmin ? {} : { tenantId: tenantId! };
 
   let businessType = 'CAFE';
   if (tenantId) {
@@ -263,10 +289,27 @@ async function exportPrismaJsonBackup(
     prisma.whatsAppLog.findMany({ where: whereTenant })
   ]);
 
-  const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_pooos_key';
+  const backupData = {
+    categories, products, tables, reservations, customers, pointLogs,
+    orders, orderItems, cashFlows, attendances, settings, shifts, suppliers,
+    ingredients, recipeItems, ingredientLogs, purchaseOrders,
+    debts, debtPayments, leaveRequests, shiftHandovers, kitchenChecklists,
+    // Bengkel vertical entities
+    workOrders, workOrderParts, workOrderServices, workOrderInvoices,
+    vehicles, serviceTypes, mechanicProfiles, commissionPayouts, partRequests,
+    supplierInvoices, supplierInvoiceItems, supplierInvoicePayments,
+    // Retail vertical entities
+    productUoms, productPriceTiers, deliveryOrders, deliveryOrderItems,
+    // Laundry vertical entities
+    laundryOrders, laundryOrderItems,
+    // WhatsApp CRM entities
+    whatsAppConfigs, whatsAppTemplates, whatsAppLogs
+  };
+
   const exportedAt = new Date().toISOString();
-  const signature = crypto.createHmac('sha256', JWT_SECRET)
-    .update(`${tenantId || 'platform'}:${exportedAt}`)
+  const dataHash = crypto.createHash('sha256').update(JSON.stringify(backupData)).digest('hex');
+  const signature = crypto.createHmac('sha256', getJwtSecret())
+    .update(`${tenantId || (isPlatformAdmin ? 'PLATFORM' : 'UNKNOWN')}:${exportedAt}:${dataHash}`)
     .digest('hex');
 
   const snapshot = {
@@ -275,26 +318,12 @@ async function exportPrismaJsonBackup(
       scope: isPlatformAdmin ? 'PLATFORM_ALL' : `TENANT_${tenantId}`,
       sourceTenantId: tenantId || (isPlatformAdmin ? 'PLATFORM' : null),
       businessType,
+      dataHash,
       signature,
       exportedAt,
       schemaVersion: '2026.3'
     },
-    data: {
-      categories, products, tables, reservations, customers, pointLogs,
-      orders, orderItems, cashFlows, attendances, settings, shifts, suppliers,
-      ingredients, recipeItems, ingredientLogs, purchaseOrders,
-      debts, debtPayments, leaveRequests, shiftHandovers, kitchenChecklists,
-      // Bengkel vertical entities
-      workOrders, workOrderParts, workOrderServices, workOrderInvoices,
-      vehicles, serviceTypes, mechanicProfiles, commissionPayouts, partRequests,
-      supplierInvoices, supplierInvoiceItems, supplierInvoicePayments,
-      // Retail vertical entities
-      productUoms, productPriceTiers, deliveryOrders, deliveryOrderItems,
-      // Laundry vertical entities
-      laundryOrders, laundryOrderItems,
-      // WhatsApp CRM entities
-      whatsAppConfigs, whatsAppTemplates, whatsAppLogs
-    }
+    data: backupData
   };
 
   const jsonContent = JSON.stringify(snapshot, null, 2);
@@ -357,13 +386,21 @@ router.post('/backup-now', authenticateToken, async (req: AuthRequest, res: Resp
  */
 router.post('/verify', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
+    const isPlatformAdmin = req.user?.isPlatformAdmin ?? false;
+    const tenantId = req.user?.tenantId;
     const { filename } = req.body;
     if (!filename) {
       return res.status(400).json({ error: 'filename wajib disertakan' });
     }
 
     // Path traversal defense
-    const safeFilename = path.basename(filename);
+    const safeFilename = path.basename(String(filename));
+
+    // Tenant authorization check sebelum mengakses filesystem
+    if (!isPlatformAdmin && (!tenantId || !safeFilename.includes(tenantId))) {
+      return res.status(403).json({ error: 'Akses ditolak: Anda tidak memiliki izin memverifikasi berkas backup ini.' });
+    }
+
     const filepath = path.resolve(process.cwd(), 'backups', 'db', safeFilename);
 
     const result = backupService.verifyBackupIntegrity(filepath);

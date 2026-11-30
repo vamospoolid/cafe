@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Fingerprint, LogIn, LogOut, CheckCircle2, AlertTriangle, Delete, ScanLine } from 'lucide-react';
 import { playScannerBeep } from '../utils/hardwareBarcodeListener';
+import { getAuthToken } from '../utils/authToken';
 
 interface ClockInModalProps {
   isOpen: boolean;
@@ -115,7 +116,7 @@ const ClockInModal: React.FC<ClockInModalProps> = ({ isOpen, onClose, onSuccess 
 
     if (!opts.silent) setLoading(true);
     try {
-      const token = localStorage.getItem('token') || localStorage.getItem('staff_token') || sessionStorage.getItem('token');
+      const token = getAuthToken();
       const tenantId = localStorage.getItem('tenantId') || localStorage.getItem('activeTenantId') || sessionStorage.getItem('tenantId');
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };

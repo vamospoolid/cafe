@@ -1,3 +1,4 @@
+const { getVpsSshConfig } = require('./scripts/vpsConfig');
 const { execSync } = require('child_process');
 const { Client } = require('ssh2');
 
@@ -7,12 +8,7 @@ const { Client } = require('ssh2');
 // DATABASE: mukiramen_db (PORT 5000, PM2: poscafe-backend)
 // ============================================================================
 
-const sshConfig = {
-  host: '173.212.243.240',
-  port: 22,
-  username: 'root',
-  password: 'Ahmad_dcc07'
-};
+const sshConfig = getVpsSshConfig();
 
 const appDir = '/var/www/poscafe';
 const branch = 'main';

@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import { X, Printer, CheckCircle2, AlertCircle, Building2, Phone, MapPin, Calendar, Clock, User } from 'lucide-react';
+import { escapeHtml } from '../utils/htmlSanitizer';
 
 interface WarehouseSaleInvoiceModalProps {
   isOpen: boolean;
@@ -28,7 +29,7 @@ export default function WarehouseSaleInvoiceModal({
     printWindow.document.write(`
       <html>
         <head>
-          <title>Faktur Penjualan B2B - ${sale.invoiceNumber}</title>
+          <title>Faktur Penjualan B2B - ${escapeHtml(sale.invoiceNumber)}</title>
           <style>
             body {
               font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;

@@ -1,13 +1,18 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { authenticateToken, AuthRequest, getDefaultPermissionsForRole } from '../middlewares/authMiddleware';
 import { resolveTenantFromRequest } from '../middlewares/tenantResolver';
 import { AuditLogger } from '../services/AuditLogger';
+import { getJwtSecret, revokeToken, isTokenRevoked } from '../utils/jwtSecret';
+import { validateRequestBody } from '../utils/requestValidator';
+import { setEphemeralJson, getEphemeralJson, deleteEphemeralKey } from '../lib/ephemeralStore';
 import prisma from '../db';
 
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_pooos_key';
+
+type RegistrationOtpRecord = { otp: string; channel: string; expiresAt: number };
 
 // Helper: Generate structured JWT token and user profile with multi-tenant context
 async function generateAuthResponse(userId: number, requestedTenantId?: string) {
@@ -72,17 +77,11 @@ async function generateAuthResponse(userId: number, requestedTenantId?: string) 
       if (parsedLegacy.canManageStaff) permissionKeys.push('employees.manage');
     } catch (e) {}
 
-    if (user.role === 'Admin') {
-      permissionKeys.push(
-        'pos.view', 'pos.create', 'pos.discount', 'pos.void', 'pos.reprint',
-        'tables.view', 'tables.manage', 'reservations.view', 'reservations.manage',
-        'products.view', 'products.manage', 'cashflow.view', 'cashflow.manage', 'shifts.manage',
-        'employees.view', 'employees.manage', 'attendance.view', 'attendance.clock', 'loans.view', 'loans.manage',
-        'reports.view', 'reports.export', 'analytics.view', 'crm.view', 'crm.manage',
-        'inventory.view', 'inventory.adjust', 'inventory.po', 'suppliers.manage',
-        'warehouse.view', 'warehouse.inbound', 'warehouse.requisition', 'warehouse.sales',
-        'settings.view', 'settings.manage'
-      );
+    const roleDefaults = getDefaultPermissionsForRole(activeRoleName || user.role);
+    for (const perm of roleDefaults) {
+      if (!permissionKeys.includes(perm)) {
+        permissionKeys.push(perm);
+      }
     }
   }
 
@@ -95,6 +94,7 @@ async function generateAuthResponse(userId: number, requestedTenantId?: string) 
     canManageStaff: permissionKeys.includes('employees.manage') || activeRoleName === 'OWNER' || user.role === 'Admin'
   };
 
+  const isPlatformAdmin = Boolean(user.isPlatformAdmin || user.role === 'SUPERADMIN');
   const tokenPayload = {
     id: user.id,
     username: user.username,
@@ -104,14 +104,20 @@ async function generateAuthResponse(userId: number, requestedTenantId?: string) 
     role: activeRoleName,
     roleId: activeRoleId,
     permissions: permissionKeys,
-    isPlatformAdmin: Boolean(user.isPlatformAdmin || user.role === 'SUPERADMIN' || user.username === 'admin' || user.username === 'ahmad'),
+    isPlatformAdmin,
     businessType: activeMembership?.tenant?.businessType || (user as any).businessType || 'CAFE'
   };
 
-  const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: '1d' });
+  const secret = getJwtSecret();
+  const token = jwt.sign({ ...tokenPayload, tokenType: 'ACCESS', jti: crypto.randomUUID() }, secret, { expiresIn: '1d' });
+  const refreshToken = jwt.sign(
+    { id: user.id, tenantId: activeTenantId, outletId: activeOutletId, tokenType: 'REFRESH', jti: crypto.randomUUID() },
+    secret,
+    { expiresIn: '7d' }
+  );
 
   const { passwordHash, ...safeUser } = user;
-  (safeUser as any).isPlatformAdmin = Boolean(user.isPlatformAdmin || user.role === 'SUPERADMIN' || user.username === 'admin' || user.username === 'ahmad');
+  (safeUser as any).isPlatformAdmin = isPlatformAdmin;
   const effectiveBusinessType = activeMembership?.tenant?.businessType || (user as any).businessType || 'CAFE';
 
   const membershipsList = (user.memberships || []).map(m => ({
@@ -125,6 +131,8 @@ async function generateAuthResponse(userId: number, requestedTenantId?: string) 
 
   return {
     token,
+    refreshToken,
+    expiresIn: '1d',
     user: {
       ...safeUser,
       tenantId: activeTenantId,
@@ -147,7 +155,13 @@ async function generateAuthResponse(userId: number, requestedTenantId?: string) 
 }
 
 // POST /api/auth/login
-router.post('/login', async (req: Request, res: Response) => {
+router.post(
+  '/login',
+  validateRequestBody({
+    username: { required: true, type: 'string', minLength: 1, maxLength: 100, message: 'Username wajib diisi.' },
+    password: { required: true, type: 'string', minLength: 1, maxLength: 200, message: 'Password wajib diisi.' }
+  }),
+  async (req: Request, res: Response) => {
   try {
     const { username, password, tenantSlug } = req.body;
     
@@ -238,35 +252,56 @@ router.post('/login', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/auth/switch-pin
-router.post('/switch-pin', async (req: Request, res: Response) => {
+// POST /api/auth/switch-pin — Hanya boleh berpindah antar-staf dalam tenant aktif sesi terminal
+router.post('/switch-pin', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const { pin, userId, username, tenantId } = req.body;
-    
-    if (!pin) {
-      return res.status(400).json({ error: 'PIN wajib diisi.' });
+    const activeTenantId = req.user?.tenantId;
+    if (!activeTenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia.', code: 'MISSING_TENANT_CONTEXT' });
     }
 
-    let user;
-    if (userId) {
-      user = await prisma.user.findFirst({
-        where: { id: Number(userId), pin, status: 'Aktif' }
-      });
-    } else if (username) {
-      user = await prisma.user.findFirst({
-        where: { username, pin, status: 'Aktif' }
-      });
-    } else {
-      user = await prisma.user.findFirst({
-        where: { pin, status: 'Aktif' }
-      });
+    const { pin, userId, username } = req.body || {};
+    const cleanPin = String(pin || '').trim();
+    if (!cleanPin || !/^\d{4,8}$/.test(cleanPin)) {
+      return res.status(400).json({ error: 'PIN 4-8 digit wajib diisi.' });
     }
 
-    if (!user) {
-      return res.status(401).json({ error: 'PIN salah atau pengguna tidak aktif.' });
+    const candidates = await prisma.tenantMembership.findMany({
+      where: {
+        tenantId: activeTenantId,
+        status: 'ACTIVE',
+        user: {
+          status: 'Aktif',
+          ...(userId ? { id: Number(userId) } : {}),
+          ...(username ? { username: String(username).trim().toLowerCase() } : {})
+        },
+        OR: [
+          { pin: cleanPin },
+          { user: { pin: cleanPin } }
+        ]
+      },
+      include: { user: true }
+    });
+
+    const matchedMembership = candidates.find(m => (m.pin || m.user.pin) === cleanPin);
+    if (!matchedMembership) {
+      return res.status(401).json({ error: 'PIN salah atau pengguna tidak aktif di outlet ini.' });
     }
 
-    const authData = await generateAuthResponse(user.id, tenantId);
+    const authData = await generateAuthResponse(matchedMembership.user.id, activeTenantId);
+
+    await AuditLogger.log({
+      tenantId: authData.user.tenantId,
+      outletId: authData.user.outletId,
+      userId: matchedMembership.user.id,
+      userName: matchedMembership.user.name,
+      userRole: authData.user.role,
+      action: 'SWITCH_PIN',
+      resource: 'AUTH',
+      resourceId: String(matchedMembership.user.id),
+      description: `User ${matchedMembership.user.name} beralih sesi menggunakan Quick PIN.`,
+      severity: 'INFO'
+    }, req);
 
     res.status(200).json({
       message: 'Berhasil beralih kasir',
@@ -279,10 +314,10 @@ router.post('/switch-pin', async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/auth/staff-list
-router.get('/staff-list', async (req: Request, res: Response) => {
+// GET /api/auth/staff-list — Terkunci pada tenant sesi yang terautentikasi
+router.get('/staff-list', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = (req.query.tenantId as string) || (req.headers['x-tenant-id'] as string);
+    const tenantId = req.user?.tenantId;
     if (!tenantId) {
       return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     }
@@ -307,64 +342,94 @@ router.get('/staff-list', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/auth/qr-login
-router.post('/qr-login', async (req: Request, res: Response) => {
+// POST /api/auth/qr-login — Wajib sesi terminal terautentikasi + token QR bertanda tangan atau PIN terverifikasi dalam tenant aktif
+router.post('/qr-login', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
-    const { code, tenantId } = req.body;
-    if (!code) {
+    const activeTenantId = req.user?.tenantId;
+    if (!activeTenantId) {
+      return res.status(400).json({ error: 'Tenant context tidak tersedia.', code: 'MISSING_TENANT_CONTEXT' });
+    }
+
+    const { code } = req.body || {};
+    if (!code || typeof code !== 'string') {
       return res.status(400).json({ error: 'Kode QR / Barcode ID diperlukan.' });
     }
 
-    const cleanCode = String(code).trim();
-    
-    let user = null;
-    if (cleanCode.startsWith('STAFF-') || cleanCode.startsWith('ID-') || cleanCode.startsWith('ID:')) {
-      const parsedId = Number(cleanCode.replace(/^(STAFF-|ID-|ID:)/i, ''));
-      if (!isNaN(parsedId)) {
-        user = await prisma.user.findFirst({
-          where: { id: parsedId, status: 'Aktif' }
-        });
-      }
-    } else if (cleanCode.startsWith('PIN-') || cleanCode.startsWith('PIN:')) {
-      const parsedPin = cleanCode.replace(/^(PIN-|PIN:)/i, '');
-      user = await prisma.user.findFirst({
-        where: { pin: parsedPin, status: 'Aktif' }
+    const cleanCode = code.trim();
+    let targetUser: any = null;
+
+    // 1. Tolak mentah-mentah format tidak aman berbasis ID / username / nama
+    if (/^(STAFF-|ID-|ID:)/i.test(cleanCode)) {
+      return res.status(401).json({
+        error: 'Format QR ID tanpa tanda tangan kriptografis tidak diizinkan. Gunakan QR Token resmi atau PIN staf.',
+        code: 'UNSAFE_QR_FORMAT_REJECTED'
       });
-    } else {
-      user = await prisma.user.findFirst({
-        where: {
-          OR: [
-            { pin: cleanCode },
-            { username: cleanCode },
-            { name: cleanCode }
-          ],
-          status: 'Aktif'
+    }
+
+    // 2. Jalur Signed JWT QR Token (purpose: STAFF_QR_LOGIN)
+    if (cleanCode.split('.').length === 3) {
+      try {
+        const decoded = jwt.verify(cleanCode, getJwtSecret()) as any;
+        if (decoded?.purpose === 'STAFF_QR_LOGIN' && decoded?.tenantId === activeTenantId && decoded?.userId) {
+          const membership = await prisma.tenantMembership.findUnique({
+            where: {
+              userId_tenantId: {
+                userId: Number(decoded.userId),
+                tenantId: activeTenantId
+              }
+            },
+            include: { user: true }
+          });
+          if (membership && membership.status === 'ACTIVE' && membership.user.status === 'Aktif') {
+            targetUser = membership.user;
+          }
         }
+      } catch {
+        return res.status(401).json({ error: 'Token QR tidak valid atau telah kedaluwarsa.', code: 'INVALID_QR_TOKEN' });
+      }
+    } else if (/^(PIN-|PIN:)?\d{4,8}$/i.test(cleanCode)) {
+      // 3. Jalur Badge PIN staf dalam tenant yang sedang aktif
+      const parsedPin = cleanCode.replace(/^(PIN-|PIN:)/i, '');
+      const candidates = await prisma.tenantMembership.findMany({
+        where: {
+          tenantId: activeTenantId,
+          status: 'ACTIVE',
+          user: { status: 'Aktif' },
+          OR: [
+            { pin: parsedPin },
+            { user: { pin: parsedPin } }
+          ]
+        },
+        include: { user: true }
       });
+      const matched = candidates.find(m => (m.pin || m.user.pin) === parsedPin);
+      if (matched) {
+        targetUser = matched.user;
+      }
     }
 
-    if (!user) {
-      return res.status(401).json({ error: 'Kartu QR ID / Barcode tidak dikenali.' });
+    if (!targetUser) {
+      return res.status(401).json({ error: 'Kartu QR ID / PIN tidak dikenali pada outlet ini.' });
     }
 
-    const authData = await generateAuthResponse(user.id, tenantId);
+    const authData = await generateAuthResponse(targetUser.id, activeTenantId);
 
-    // Audit Log: Quick PIN Switch
+    // Audit Log: Quick QR/PIN Switch
     await AuditLogger.log({
       tenantId: authData.user.tenantId,
       outletId: authData.user.outletId,
-      userId: user.id,
-      userName: user.name,
+      userId: targetUser.id,
+      userName: targetUser.name,
       userRole: authData.user.role,
       action: 'SWITCH_PIN',
       resource: 'AUTH',
-      resourceId: String(user.id),
-      description: `User ${user.name} beralih sesi menggunakan Quick PIN.`,
+      resourceId: String(targetUser.id),
+      description: `User ${targetUser.name} beralih sesi menggunakan kartu QR / PIN terverifikasi.`,
       severity: 'INFO'
     }, req);
 
     res.status(200).json({
-      message: `Beralih ke pengguna: ${user.name}`,
+      message: `Beralih ke pengguna: ${targetUser.name}`,
       ...authData
     });
 
@@ -420,10 +485,12 @@ router.post('/switch-tenant', authenticateToken, async (req: AuthRequest, res: R
           outletId: outletId,
           permissions: authData.user.permissionKeys,
           isPlatformAdmin: authData.user.isPlatformAdmin,
-          businessType: authData.user.businessType || 'CAFE'
+          businessType: authData.user.businessType || 'CAFE',
+          tokenType: 'ACCESS',
+          jti: crypto.randomUUID()
         },
-        JWT_SECRET,
-        { expiresIn: '30d' }
+        getJwtSecret(),
+        { expiresIn: '1d' }
       );
     }
 
@@ -480,10 +547,12 @@ router.post('/switch-outlet', authenticateToken, async (req: AuthRequest, res: R
         tenantId: user.tenantId,
         outletId: outlet.id,
         permissions: (user as any).permissions,
-        isPlatformAdmin: (user as any).isPlatformAdmin
+        isPlatformAdmin: (user as any).isPlatformAdmin,
+        tokenType: 'ACCESS',
+        jti: crypto.randomUUID()
       },
-      JWT_SECRET,
-      { expiresIn: '30d' }
+      getJwtSecret(),
+      { expiresIn: '1d' }
     );
 
     // Audit Log: Switch Outlet
@@ -558,6 +627,87 @@ router.get('/check-slug', async (req: Request, res: Response) => {
   }
 });
 
+// POST /api/auth/request-otp - Kirim kode OTP 6 digit ke Email / WhatsApp untuk verifikasi registrasi mandiri
+router.post('/request-otp', async (req: Request, res: Response) => {
+  try {
+    const { target, channel = 'WHATSAPP' } = req.body;
+    const cleanTarget = String(target || '').trim().toLowerCase();
+    if (!cleanTarget) {
+      return res.status(400).json({ error: 'Nomor WhatsApp atau alamat Email wajib diisi.' });
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const expiresAt = Date.now() + 10 * 60 * 1000; // 10 menit
+    await setEphemeralJson<RegistrationOtpRecord>(
+      `auth:otp:${cleanTarget}`,
+      {
+        otp,
+        channel: String(channel).toUpperCase(),
+        expiresAt
+      },
+      600
+    );
+
+    return res.status(200).json({
+      success: true,
+      channel: String(channel).toUpperCase(),
+      target: cleanTarget,
+      expiresInSeconds: 600,
+      message: `Kode OTP 6 digit telah dikirim ke ${cleanTarget}.`,
+      ...(process.env.NODE_ENV !== 'production' ? { otpPreview: otp } : {})
+    });
+  } catch (error: any) {
+    console.error('Request OTP Error:', error);
+    return res.status(500).json({ error: 'Gagal mengirim kode OTP verifikasi.' });
+  }
+});
+
+// POST /api/auth/verify-otp - Verifikasi kode OTP 6 digit sebelum membuat tenant
+router.post('/verify-otp', async (req: Request, res: Response) => {
+  try {
+    const { target, otp } = req.body;
+    const cleanTarget = String(target || '').trim().toLowerCase();
+    const cleanOtp = String(otp || '').trim();
+
+    if (!cleanTarget || !cleanOtp) {
+      return res.status(400).json({ error: 'Target dan kode OTP wajib diisi.' });
+    }
+
+    const otpKey = `auth:otp:${cleanTarget}`;
+    const record = await getEphemeralJson<RegistrationOtpRecord>(otpKey);
+    if (!record) {
+      return res.status(400).json({ error: 'Kode OTP tidak ditemukan atau belum diminta.', code: 'OTP_NOT_FOUND' });
+    }
+
+    if (Date.now() > record.expiresAt) {
+      await deleteEphemeralKey(otpKey);
+      return res.status(400).json({ error: 'Kode OTP sudah kedaluwarsa. Silakan minta kode baru.', code: 'OTP_EXPIRED' });
+    }
+
+    if (record.otp !== cleanOtp) {
+      return res.status(400).json({ error: 'Kode OTP tidak sesuai. Periksa kembali 6 digit angka Anda.', code: 'OTP_INVALID' });
+    }
+
+    await deleteEphemeralKey(otpKey);
+    const verificationToken = jwt.sign(
+      { target: cleanTarget, channel: record.channel, verified: true, purpose: 'TENANT_REGISTRATION', jti: crypto.randomUUID() },
+      getJwtSecret(),
+      { expiresIn: '30m' }
+    );
+
+    return res.status(200).json({
+      success: true,
+      verified: true,
+      target: cleanTarget,
+      verificationToken,
+      message: 'Verifikasi berhasil! Silakan lanjutkan pembuatan akun bisnis Anda.'
+    });
+  } catch (error: any) {
+    console.error('Verify OTP Error:', error);
+    return res.status(500).json({ error: 'Gagal memverifikasi kode OTP.' });
+  }
+});
+
 // POST /api/auth/register-tenant - Pendaftaran mandiri tenant baru (Onboarding Wizard & Facebook Ads Lead)
 router.post('/register-tenant', async (req: Request, res: Response) => {
   try {
@@ -573,13 +723,52 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
       ownerPin,
       businessType: rawBusinessType,
       phone: rawPhone,
+      email: rawEmail,
       address: rawAddress,
       city: rawCity,
+      timezone: rawTimezone,
+      currency: rawCurrency,
+      taxPercentage: rawTaxPercentage,
+      taxRate: rawTaxRate,
+      servicePercentage: rawServicePercentage,
+      serviceCharge: rawServiceCharge,
+      includeTax: rawIncludeTax,
+      verificationToken,
       utmSource,
       utmCampaign,
       utmMedium,
       fbclid
     } = req.body;
+
+    // Validasi OTP verificationToken (wajib, kecuali bypass dev eksplisit non-produksi)
+    const allowDevBypass =
+      process.env.NODE_ENV !== 'production' &&
+      process.env.ALLOW_UNVERIFIED_DEV_REGISTRATION === 'true';
+
+    let verifiedContact: string | null = null;
+    let verifiedTokenRaw: string | null = null;
+    if (verificationToken) {
+      const cleanToken = String(verificationToken).trim();
+      if (await isTokenRevoked(cleanToken)) {
+        return res.status(400).json({ error: 'Token verifikasi OTP sudah pernah digunakan.', code: 'VERIFICATION_TOKEN_USED' });
+      }
+      try {
+        const decodedOtp = jwt.verify(cleanToken, getJwtSecret()) as any;
+        if (decodedOtp?.verified && decodedOtp?.purpose === 'TENANT_REGISTRATION') {
+          verifiedContact = decodedOtp.target;
+          verifiedTokenRaw = cleanToken;
+        } else {
+          return res.status(400).json({ error: 'Token verifikasi OTP tidak valid.', code: 'INVALID_VERIFICATION_TOKEN' });
+        }
+      } catch (e) {
+        return res.status(400).json({ error: 'Token verifikasi OTP tidak valid atau telah kedaluwarsa.', code: 'INVALID_VERIFICATION_TOKEN' });
+      }
+    } else if (!allowDevBypass) {
+      return res.status(400).json({
+        error: 'Verifikasi OTP WhatsApp/Email wajib diselesaikan sebelum mendaftarkan bisnis baru.',
+        code: 'OTP_VERIFICATION_REQUIRED'
+      });
+    }
 
     const normalizedType = String(rawBusinessType || 'CAFE').toUpperCase();
     const businessType = ['RETAIL', 'BENGKEL', 'LAUNDRY', 'RENTAL', 'CAFE'].includes(normalizedType) ? normalizedType : 'CAFE';
@@ -595,6 +784,16 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
     if (cleanPhone && cleanPhone.length < 8) {
       return res.status(400).json({ error: 'Nomor WhatsApp / HP tidak valid (minimal 8 digit).' });
     }
+    const cleanEmail = rawEmail && String(rawEmail).trim() ? String(rawEmail).trim().toLowerCase() : null;
+    const cleanTimezone = rawTimezone && String(rawTimezone).trim() ? String(rawTimezone).trim() : 'Asia/Jakarta';
+    const cleanCurrency = rawCurrency && String(rawCurrency).trim() ? String(rawCurrency).trim().toUpperCase() : 'IDR';
+    const cleanTaxPercentage = rawTaxPercentage !== undefined
+      ? Math.max(0, Math.min(100, Number(rawTaxPercentage) || 0))
+      : (rawTaxRate !== undefined ? Math.max(0, Math.min(100, Number(rawTaxRate) || 0)) : 10);
+    const cleanServicePercentage = rawServicePercentage !== undefined
+      ? Math.max(0, Math.min(100, Number(rawServicePercentage) || 0))
+      : (rawServiceCharge !== undefined ? Math.max(0, Math.min(100, Number(rawServiceCharge) || 0)) : 5);
+    const cleanIncludeTax = Boolean(rawIncludeTax);
 
     // 1. Validasi / Auto-generate Slug Subdomain
     let cleanSlug = String(rawSlug || '').toLowerCase().replace(/[^a-z0-9-]/g, '').trim();
@@ -620,21 +819,42 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
     }
 
     // 2. Validasi / Auto-generate Owner Username
+    const RESERVED_USERNAMES = new Set(['admin', 'ahmad', 'superadmin', 'developer', 'root', 'system']);
     let ownerUsername = String(rawOwnerUsername || '').toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
+    if (ownerUsername && RESERVED_USERNAMES.has(ownerUsername)) {
+      return res.status(400).json({ error: `Username "${ownerUsername}" dicadangkan oleh sistem. Silakan pilih username lain.`, code: 'RESERVED_USERNAME' });
+    }
     if (!ownerUsername) {
       ownerUsername = cleanPhone ? cleanPhone : `${cleanSlug}_owner`;
+    }
+    if (RESERVED_USERNAMES.has(ownerUsername)) {
+      ownerUsername = `${ownerUsername}_${crypto.randomInt(100, 1000)}`;
     }
 
     const existingUser = await prisma.user.findFirst({ where: { username: ownerUsername } });
     if (existingUser) {
-      ownerUsername = `${ownerUsername}_${Math.floor(10 + Math.random() * 90)}`;
+      ownerUsername = `${ownerUsername}_${crypto.randomInt(10, 100)}`;
     }
 
-    // 3. Owner Name & Password
+    // 3. Owner Name, Password (wajib >= 6 karakter, tanpa default lemah) & PIN acak aman
     const ownerName = rawOwnerName && rawOwnerName.trim() ? rawOwnerName.trim() : (businessName ? `Owner ${businessName}` : 'Owner');
-    const ownerPassword = rawOwnerPassword && rawOwnerPassword.trim() ? rawOwnerPassword.trim() : '123456';
+    const trimmedPassword = String(rawOwnerPassword || '').trim();
+    if (trimmedPassword.length < 6) {
+      return res.status(400).json({ error: 'Password minimal harus terdiri dari 6 karakter.' });
+    }
+    const ownerPassword = trimmedPassword;
     const passwordHash = await bcrypt.hash(ownerPassword, 10);
-    const pin = ownerPin || '123456';
+
+    let pin: string;
+    if (ownerPin !== undefined && String(ownerPin).trim().length > 0) {
+      const cleanPin = String(ownerPin).trim();
+      if (!/^\d{4,8}$/.test(cleanPin)) {
+        return res.status(400).json({ error: 'PIN Owner harus terdiri dari 4-8 digit angka.' });
+      }
+      pin = cleanPin;
+    } else {
+      pin = String(crypto.randomInt(100000, 1000000));
+    }
 
     const fullAddress = [rawAddress, rawCity].filter(Boolean).map(s => String(s).trim()).filter(Boolean).join(', ');
 
@@ -656,20 +876,25 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
         data: {
           name: businessName,
           slug: cleanSlug,
+          ownerName,
           phone: cleanPhone || null,
+          email: cleanEmail,
           notes: JSON.stringify({
             address: rawAddress || '',
             city: rawCity || '',
+            timezone: cleanTimezone,
+            currency: cleanCurrency,
+            verifiedContact,
             utmSource: utmSource || null,
             utmCampaign: utmCampaign || null,
             utmMedium: utmMedium || null,
             fbclid: fbclid || null,
-            registeredVia: 'FACEBOOK_ADS_LANDING_QUICK_ONBOARDING',
+            registeredVia: 'SELF_SERVE_ONBOARDING',
             registeredAt: new Date().toISOString()
           }),
           planId: targetPlan?.id,
           businessType,
-          status: 'ACTIVE',
+          status: 'TRIAL',
           trialEndsAt
         }
       });
@@ -751,6 +976,11 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
           storeName: businessName,
           phone: cleanPhone || '',
           address: fullAddress || '',
+          timezone: cleanTimezone,
+          currency: cleanCurrency,
+          taxRate: cleanTaxPercentage,
+          serviceCharge: cleanServicePercentage,
+          includeTax: cleanIncludeTax,
           receiptHeader: businessType === 'RETAIL'
             ? `TOKO GROSIR & RETAIL\n${businessName}`
             : (businessType === 'BENGKEL'
@@ -851,24 +1081,29 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
         });
       } else {
         // Default CAFE
-        const catFood = await tx.category.create({
-          data: { tenantId: tenant.id, name: 'Makanan', printerTarget: 'KITCHEN' }
+        await tx.category.create({
+          data: { tenantId: tenant.id, name: 'Makanan', printerTarget: 'KITCHEN', stationTarget: 'KITCHEN' }
         });
-        const catDrink = await tx.category.create({
-          data: { tenantId: tenant.id, name: 'Minuman', printerTarget: 'BAR' }
+        await tx.category.create({
+          data: { tenantId: tenant.id, name: 'Minuman', printerTarget: 'BAR', stationTarget: 'BAR' }
         });
 
         await tx.table.createMany({
           data: [
-            { tenantId: tenant.id, outletId: primaryOutlet.id, tableNo: '01', name: 'Area Utama', capacity: 4, posX: 20, posY: 30 },
-            { tenantId: tenant.id, outletId: primaryOutlet.id, tableNo: '02', name: 'Area Utama', capacity: 4, posX: 50, posY: 30 },
-            { tenantId: tenant.id, outletId: primaryOutlet.id, tableNo: '03', name: 'Area VIP', capacity: 6, posX: 80, posY: 30 }
+            { tenantId: tenant.id, outletId: primaryOutlet.id, tableNo: '01', name: 'Area Utama', capacity: 4, status: 'AVAILABLE', posX: 20, posY: 30 },
+            { tenantId: tenant.id, outletId: primaryOutlet.id, tableNo: '02', name: 'Area Utama', capacity: 4, status: 'AVAILABLE', posX: 50, posY: 30 },
+            { tenantId: tenant.id, outletId: primaryOutlet.id, tableNo: '03', name: 'Area VIP', capacity: 6, status: 'AVAILABLE', posX: 80, posY: 30 }
           ]
         });
       }
 
       return { tenant, primaryOutlet, user };
     });
+
+    // Cabut token verifikasi OTP agar hanya bisa dipakai sekali
+    if (verifiedTokenRaw) {
+      await revokeToken(verifiedTokenRaw, 30 * 60).catch(() => {});
+    }
 
     // 5. Generate Auth Login Response Langsung
     const authData = await generateAuthResponse(result.user.id, result.tenant.id);
@@ -896,6 +1131,7 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
         phone: cleanPhone,
         username: result.user.username,
         password: ownerPassword,
+        pin,
         role: result.user.role,
         subdomainUrl: `https://${cleanSlug}.codenusa.id/pos`,
         posUrl: '/pos'
@@ -904,6 +1140,92 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
   } catch (error: any) {
     console.error('Register Tenant Error:', error);
     res.status(500).json({ error: error.message || 'Gagal melakukan registrasi tenant baru.' });
+  }
+});
+
+// POST /api/auth/refresh - Perbarui Access Token menggunakan Refresh Token (dengan Token Rotation)
+router.post(
+  '/refresh',
+  validateRequestBody({
+    refreshToken: { required: true, type: 'string', minLength: 10, message: 'Refresh token wajib diisi.' }
+  }),
+  async (req: Request, res: Response) => {
+    try {
+      const { refreshToken } = req.body;
+      const cleanRefresh = String(refreshToken).trim();
+
+      if (await isTokenRevoked(cleanRefresh)) {
+        return res.status(401).json({
+          error: 'Refresh token sudah tidak berlaku (revoked). Silakan login kembali.',
+          code: 'REFRESH_TOKEN_REVOKED'
+        });
+      }
+
+      const decoded = jwt.verify(cleanRefresh, getJwtSecret()) as any;
+      if (decoded?.tokenType !== 'REFRESH' || !decoded?.id) {
+        return res.status(401).json({
+          error: 'Token bukan bertipe Refresh Token.',
+          code: 'INVALID_REFRESH_TOKEN'
+        });
+      }
+
+      const user = await prisma.user.findUnique({ where: { id: Number(decoded.id) } });
+      if (!user || user.status !== 'Aktif') {
+        return res.status(401).json({ error: 'Akun tidak aktif atau tidak ditemukan.' });
+      }
+
+      // Rotasi token: cabut refresh token lama segera setelah dipakai
+      await revokeToken(cleanRefresh, 7 * 24 * 60 * 60);
+
+      const authData = await generateAuthResponse(user.id, decoded.tenantId);
+      return res.status(200).json({
+        message: 'Sesi diperbarui',
+        ...authData
+      });
+    } catch (err) {
+      return res.status(401).json({
+        error: 'Refresh token tidak valid atau sudah kadaluarsa. Silakan login kembali.',
+        code: 'EXPIRED_REFRESH_TOKEN'
+      });
+    }
+  }
+);
+
+// POST /api/auth/logout - Hentikan sesi dan masukkan Access/Refresh Token ke blocklist pencabutan
+router.post('/logout', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const authHeader = req.headers['authorization'];
+    const accessToken = authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : (authHeader ? authHeader.split(' ')[1] : undefined);
+    if (accessToken) {
+      await revokeToken(accessToken, 24 * 60 * 60);
+    }
+
+    const { refreshToken } = req.body || {};
+    if (refreshToken && typeof refreshToken === 'string') {
+      await revokeToken(refreshToken.trim(), 7 * 24 * 60 * 60);
+    }
+
+    await AuditLogger.log({
+      tenantId: req.user?.tenantId,
+      outletId: req.user?.outletId,
+      userId: req.user?.id,
+      userName: req.user?.name,
+      userRole: req.user?.role,
+      action: 'LOGOUT',
+      resource: 'AUTH',
+      resourceId: String(req.user?.id || ''),
+      description: `User ${req.user?.name || req.user?.username} melakukan logout (token dicabut).`,
+      severity: 'INFO'
+    }, req);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Logout berhasil dan sesi Anda telah dicabut dari server.'
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'Gagal memproses logout.' });
   }
 });
 

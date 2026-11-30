@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 import { 
   X, Phone, Send, Copy, Check, Droplets, Calendar, Clock, 
   Car, Bike, AlertCircle, MessageCircle, ExternalLink, Sparkles
@@ -147,7 +148,7 @@ export const OilReminderModal: React.FC<OilReminderModalProps> = ({
           toast('✅ Pengingat ganti oli berhasil dikirim via WhatsApp Gateway!', 'success');
         } else {
           toast('Gateway belum terhubung. Membuka WhatsApp Web langsung...', 'info');
-          if (data.waLink) window.open(data.waLink, '_blank');
+          if (data.waLink) safeOpenExternalUrl(data.waLink);
         }
         onClose();
       } else {

@@ -1,5 +1,6 @@
 const { Client } = require('ssh2');
-const config = { host: '173.212.243.240', port: 22, username: 'root', password: 'Ahmad_dcc07' };
+const { getVpsSshConfig } = require('./scripts/vpsConfig');
+const config = getVpsSshConfig();
 // PENTING: codenusa.id → /var/www/codenusa (branch: saas)
 const cmd = `cd /var/www/codenusa && git checkout -- frontend/package* && git pull origin saas && cd frontend && npm run build && echo "=== FRONTEND DEPLOYED ==="`;
 const conn = new Client();

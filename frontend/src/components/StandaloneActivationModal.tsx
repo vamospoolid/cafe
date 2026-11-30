@@ -5,6 +5,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 import { 
   ShieldCheck, 
   KeyRound, 
@@ -63,7 +64,7 @@ export const StandaloneActivationModal: React.FC<StandaloneActivationModalProps>
     const message = encodeURIComponent(
       `Halo Admin CodePOS, saya ingin mengaktifkan lisensi Standalone Beli-Putus untuk perangkat saya:\n\n• Hardware ID: *${hwid}*\n• Nama Toko: *${storeName || '[Nama Toko]'}*\n• Jenis Usaha: *${vertical}*\n\nMohon bantuannya untuk penerbitan Serial Key. Terima kasih!`
     );
-    window.open(`https://wa.me/?text=${message}`, '_blank');
+    safeOpenExternalUrl(`https://wa.me/?text=${message}`);
   };
 
   const handleActivate = async (e: React.FormEvent) => {

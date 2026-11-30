@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { POSContext } from '../context/POSContext';
 import { toast } from '../utils/alert';
-import { offlineDB } from '../utils/offlineDb';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 import { offlineDb } from '../db/offlineDb';
 import CustomerModal from './CustomerModal';
 import ReceiptPrinter from './ReceiptPrinter';
@@ -125,7 +125,7 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
     };
 
     const url = generateWhatsAppReceiptUrl(waPhone, orderData, posContext?.settings);
-    window.open(url, '_blank');
+    safeOpenExternalUrl(url);
     toast('Tautan nota WhatsApp dibuka!', 'success');
   };
 
@@ -511,76 +511,43 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (!navigator.onLine || !posContext?.isOnline) {
       try {
         const offlineId = 'off-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
-        const offlineOrder = {
+
+        // Simpan transaksi offline terisolasi tenantId + cashierId di Dexie offlineDb
+        await offlineDb.queueOfflineOrder({
           offlineId,
+          orderNumber: offlineId.toUpperCase(),
+          tableId: customer?.tableId || undefined,
+          tableName: customer?.tableName || undefined,
           customerName: currentCustomer?.name || 'Pelanggan Umum',
-          customerPhone: currentCustomer?.phone || '',
-          customerId: currentCustomer?.id || null,
-          tableId: customer?.tableId || null,
+          customerPhone: currentCustomer?.phone || undefined,
           items: cart.map((item: any) => ({
             productId: item.product.id,
-            qty: item.qty,
+            productName: item.product.name,
+            quantity: item.qty,
             price: item.price ?? item.product.sellPrice ?? item.product.price ?? 0,
+            cost: item.product.cost ?? item.product.buyPrice ?? 0,
             notes: item.notes || '',
-            selectedAddons: item.selectedAddons || []
+            selectedVariants: item.selectedAddons || []
           })),
           subtotal,
           discount: totalDiscount,
-          voucherId: appliedVoucher?.voucher?.id || null,
-          voucherCode: appliedVoucher?.voucher?.code || null,
-          pointsUsed: pointsToRedeem,
           tax,
-          serviceCharge,
+          service: serviceCharge,
           total: finalTotal,
-          paymentMethod: pmString,
-          isPaid: true,
-          createdAt: new Date().toISOString(),
-          paidAt: new Date().toISOString(),
-          dueDate: paymentMethod === 'piutang' ? dueDate : undefined,
-          debtNotes: paymentMethod === 'piutang' ? debtNotes : undefined
-        };
+          paymentMethod: paymentMethod === 'tunai' ? 'CASH' : paymentMethod === 'qris' ? 'QRIS_MANUAL' : 'DEBIT',
+          cashAmountPaid: paymentMethod === 'tunai' ? (cashGiven || finalTotal) : undefined,
+          cashChange: paymentMethod === 'tunai' ? Math.max(0, (cashGiven || finalTotal) - finalTotal) : undefined,
+          clientTimestamp: new Date().toISOString(),
+          tenantId: posContext?.user?.tenantId,
+          cashierId: posContext?.user?.id ? String(posContext.user.id) : undefined,
+          cashierName: posContext?.user?.name || posContext?.user?.username
+        });
 
-        await offlineDB.addOfflineOrder(offlineOrder);
-
-        // Sinkronkan juga ke engine Dexie offlineDb untuk monitoring antrean terpadu
-        try {
-          await offlineDb.queueOfflineOrder({
-            offlineId,
-            orderNumber: offlineId.toUpperCase(),
-            tableId: customer?.tableId || undefined,
-            tableName: customer?.tableName || undefined,
-            customerName: currentCustomer?.name || 'Pelanggan Umum',
-            customerPhone: currentCustomer?.phone || undefined,
-            items: cart.map((item: any) => ({
-              productId: item.product.id,
-              productName: item.product.name,
-              quantity: item.qty,
-              price: item.price ?? item.product.sellPrice ?? item.product.price ?? 0,
-              cost: item.product.cost ?? item.product.buyPrice ?? 0,
-              notes: item.notes || '',
-              selectedVariants: item.selectedAddons || []
-            })),
-            subtotal,
-            discount: totalDiscount,
-            tax,
-            service: serviceCharge,
-            total: finalTotal,
-            paymentMethod: paymentMethod === 'tunai' ? 'CASH' : paymentMethod === 'qris' ? 'QRIS_MANUAL' : 'DEBIT',
-            cashAmountPaid: paymentMethod === 'tunai' ? (cashGiven || finalTotal) : undefined,
-            cashChange: paymentMethod === 'tunai' ? Math.max(0, (cashGiven || finalTotal) - finalTotal) : undefined,
-            clientTimestamp: new Date().toISOString(),
-            tenantId: posContext?.user?.tenantId,
-            cashierName: posContext?.user?.name || posContext?.user?.username
-          });
-
-          // Potong stok lokal secara optimistik di Dexie IndexedDB
-          await offlineDb.deductLocalCachedStock(cart.map((item: any) => ({
-            productId: item.product.id,
-            quantity: item.qty
-          })));
-        } catch (dexieErr) {
-          console.warn('[CheckoutModal] Gagal menyimpan ke Dexie offlineDb:', dexieErr);
-        }
+        // Potong stok lokal secara optimistik di Dexie IndexedDB
+        await offlineDb.deductLocalCachedStock(cart.map((item: any) => ({
+          productId: item.product.id,
+          quantity: item.qty
+        })), posContext?.user?.tenantId);
 
         if (posContext?.refreshOfflineQueueCount) {
           await posContext.refreshOfflineQueueCount();
@@ -682,43 +649,20 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
         console.warn('Koneksi terputus saat request online, beralih ke penyimpanan offline lokal:', err);
         try {
           const offlineId = 'off-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9);
-          const offlineOrder = {
-            offlineId,
-            customerName: currentCustomer?.name || 'Pelanggan Umum',
-            customerPhone: currentCustomer?.phone || '',
-            customerId: currentCustomer?.id || null,
-            tableId: customer?.tableId || null,
-            items: cart.map((item: any) => ({
-              productId: item.product.id,
-              qty: item.qty,
-              price: item.price ?? item.product.sellPrice ?? item.product.price ?? 0,
-              notes: item.notes || '',
-              selectedAddons: item.selectedAddons || []
-            })),
-            subtotal,
-            discount: totalDiscount,
-            voucherId: appliedVoucher?.voucher?.id || null,
-            voucherCode: appliedVoucher?.voucher?.code || null,
-            pointsUsed: pointsToRedeem,
-            tax,
-            serviceCharge,
-            total: finalTotal,
-            paymentMethod: pmString,
-            isPaid: true,
-            createdAt: new Date().toISOString(),
-            paidAt: new Date().toISOString()
-          };
-
-          await offlineDB.addOfflineOrder(offlineOrder);
           await offlineDb.queueOfflineOrder({
             offlineId,
             orderNumber: offlineId.toUpperCase(),
+            tableId: customer?.tableId || undefined,
+            tableName: customer?.tableName || undefined,
             customerName: currentCustomer?.name || 'Pelanggan Umum',
+            customerPhone: currentCustomer?.phone || undefined,
             items: cart.map((item: any) => ({
               productId: item.product.id,
               productName: item.product.name,
               quantity: item.qty,
-              price: item.price ?? item.product.sellPrice ?? item.product.price ?? 0
+              price: item.price ?? item.product.sellPrice ?? item.product.price ?? 0,
+              notes: item.notes || '',
+              selectedVariants: item.selectedAddons || []
             })),
             subtotal,
             discount: totalDiscount,
@@ -727,7 +671,9 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
             total: finalTotal,
             paymentMethod: paymentMethod === 'tunai' ? 'CASH' : paymentMethod === 'qris' ? 'QRIS_MANUAL' : 'DEBIT',
             clientTimestamp: new Date().toISOString(),
-            tenantId: posContext?.user?.tenantId
+            tenantId: posContext?.user?.tenantId,
+            cashierId: posContext?.user?.id ? String(posContext.user.id) : undefined,
+            cashierName: posContext?.user?.name || posContext?.user?.username
           });
 
           if (posContext?.refreshOfflineQueueCount) {
@@ -788,7 +734,7 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 <div className="grid grid-cols-2 gap-2 mt-3">
                   <button
                     type="button"
-                    onClick={() => window.open(`/track/${createdOrderObj.trackingCode}`, '_blank')}
+                    onClick={() => safeOpenExternalUrl(`/track/${createdOrderObj.trackingCode}`)}
                     className="py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-md active:scale-[0.98]"
                   >
                     <ExternalLink size={14} /> Buka Lacak

@@ -258,13 +258,12 @@ export const StaffPWAView: React.FC = () => {
   const [clockLoading, setClockLoading] = useState(false);
   const [mySummary, setMySummary] = useState<any>(null);
 
-  // SOP Checklist State (Adaptif per Vertikal)
+  // SOP Checklist State (FASE 1: Konfigurasi per Tenant dari Settings.sopChecklistConfig)
   const [sopType, setSopType] = useState<'OPENING' | 'CLOSING'>('OPENING');
-  const [sopList, setSopList] = useState<SOPCheckItem[]>(() => {
-    const preset = VERTICAL_SOP_PRESETS[businessType] || VERTICAL_SOP_PRESETS.CAFE;
-    return preset.opening;
-  });
+  const [sopConfigured, setSopConfigured] = useState<boolean>(false);
+  const [sopList, setSopList] = useState<SOPCheckItem[]>([]);
   const [savingSOP, setSavingSOP] = useState(false);
+  const [cloningSOPPreset, setCloningSOPPreset] = useState(false);
 
   // Handover State
   const [handovers, setHandovers] = useState<ShiftHandoverItem[]>([]);
@@ -456,12 +455,58 @@ export const StaffPWAView: React.FC = () => {
     fetchSettingsAndShifts();
   }, [token, user?.tenantId]);
 
-  // Synchronize SOP checklist to vertical preset dynamically
+  // Synchronize SOP checklist from tenant Settings.sopChecklistConfig (FASE 1: Tanpa hardcode paksa)
+  const buildTenantSopItems = (rawConfig: any, mode: 'OPENING' | 'CLOSING'): { configured: boolean; items: SOPCheckItem[] } => {
+    if (!rawConfig) return { configured: false, items: [] };
+    try {
+      const parsed = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
+      const list = mode === 'OPENING' ? parsed?.opening : parsed?.closing;
+      const hasAny = (Array.isArray(parsed?.opening) && parsed.opening.length > 0) || (Array.isArray(parsed?.closing) && parsed.closing.length > 0);
+      if (hasAny && Array.isArray(list)) {
+        return {
+          configured: true,
+          items: list.map((entry: any, idx: number) => ({
+            id: typeof entry === 'object' && entry?.id ? String(entry.id) : `sop_${mode.toLowerCase()}_${idx}`,
+            text: typeof entry === 'object' ? String(entry.text || '') : String(entry),
+            checked: false,
+            category: 'bar' as const
+          })).filter((i: SOPCheckItem) => i.text.trim().length > 0)
+        };
+      }
+    } catch (_) {}
+    return { configured: false, items: [] };
+  };
+
   useEffect(() => {
-    const bType = (user?.businessType || user?.tenantBusinessType || user?.tenant?.businessType || settings?.businessType || 'CAFE').toUpperCase();
-    const preset = VERTICAL_SOP_PRESETS[bType] || VERTICAL_SOP_PRESETS.CAFE;
-    setSopList(sopType === 'OPENING' ? preset.opening : preset.closing);
-  }, [settings?.businessType, user?.businessType, user?.tenantBusinessType, sopType]);
+    const { configured, items } = buildTenantSopItems(settings?.sopChecklistConfig, sopType);
+    setSopConfigured(configured);
+    setSopList(items);
+  }, [settings?.sopChecklistConfig, sopType]);
+
+  const handleCloneSOPPreset = async () => {
+    if (!token) return;
+    setCloningSOPPreset(true);
+    try {
+      const res = await fetch('/api/settings/sop-templates/clone-preset', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setSettings((prev: any) => ({
+          ...(prev || {}),
+          sopChecklistConfig: JSON.stringify(data.templates)
+        }));
+        toast('Preset Checklist SOP berhasil dimuat ke pengaturan kafe!', 'success');
+      } else {
+        toast('Gagal memuat preset SOP', 'error');
+      }
+    } catch (e) {
+      toast('Gagal menghubungi server', 'error');
+    } finally {
+      setCloningSOPPreset(false);
+    }
+  };
 
   // Request GPS Location
   const requestGpsLocation = () => {
@@ -2114,11 +2159,7 @@ export const StaffPWAView: React.FC = () => {
                     <div className="flex bg-[#F5F3FF] p-0.5 rounded-full border border-[#DDD6FE]/60">
                       <button
                         type="button"
-                        onClick={() => {
-                          setSopType('OPENING');
-                          const preset = VERTICAL_SOP_PRESETS[businessType] || VERTICAL_SOP_PRESETS.CAFE;
-                          setSopList(preset.opening);
-                        }}
+                        onClick={() => setSopType('OPENING')}
                         className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition-all ${
                           sopType === 'OPENING' ? 'bg-[#7C3AED] text-white shadow-sm' : 'text-slate-500'
                         }`}
@@ -2127,11 +2168,7 @@ export const StaffPWAView: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setSopType('CLOSING');
-                          const preset = VERTICAL_SOP_PRESETS[businessType] || VERTICAL_SOP_PRESETS.CAFE;
-                          setSopList(preset.closing);
-                        }}
+                        onClick={() => setSopType('CLOSING')}
                         className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition-all ${
                           sopType === 'CLOSING' ? 'bg-[#7C3AED] text-white shadow-sm' : 'text-slate-500'
                         }`}
@@ -2142,42 +2179,61 @@ export const StaffPWAView: React.FC = () => {
                   </div>
 
                   {/* Checklist Items */}
-                  <div className="space-y-2 pt-1">
-                    {sopList.map(item => (
-                      <label
-                        key={item.id}
-                        className={`flex items-start gap-2.5 p-2.5 rounded-2xl border transition-all cursor-pointer select-none ${
-                          item.checked
-                            ? 'bg-[#F5F3FF] border-[#DDD6FE] text-[#1A1033]'
-                            : 'bg-slate-50/50 border-slate-100 text-slate-700 hover:bg-slate-50'
-                        }`}
+                  {!sopConfigured || sopList.length === 0 ? (
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-center space-y-2">
+                      <p className="text-xs font-bold text-slate-700">Checklist SOP Belum Diatur</p>
+                      <p className="text-[11px] text-slate-500">
+                        Kafe ini belum mengatur poin SOP {sopType === 'OPENING' ? 'Opening' : 'Closing'}. Anda dapat memuat template awal atau mengaturnya di menu Pengaturan.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleCloneSOPPreset}
+                        disabled={cloningSOPPreset}
+                        className="px-3 py-1.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold text-xs transition-all inline-flex items-center gap-1.5"
                       >
-                        <input
-                          type="checkbox"
-                          checked={item.checked}
-                          onChange={() => toggleSopItem(item.id)}
-                          className="mt-0.5 w-4 h-4 rounded text-[#7C3AED] focus:ring-[#7C3AED] border-slate-300"
-                        />
-                        <span className={`text-xs ${item.checked ? 'line-through text-slate-400' : 'font-medium'}`}>
-                          {item.text}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
+                        <span>{cloningSOPPreset ? 'Memuat Preset...' : 'Muat Preset SOP Default'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-2 pt-1">
+                        {sopList.map(item => (
+                          <label
+                            key={item.id}
+                            className={`flex items-start gap-2.5 p-2.5 rounded-2xl border transition-all cursor-pointer select-none ${
+                              item.checked
+                                ? 'bg-[#F5F3FF] border-[#DDD6FE] text-[#1A1033]'
+                                : 'bg-slate-50/50 border-slate-100 text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={item.checked}
+                              onChange={() => toggleSopItem(item.id)}
+                              className="mt-0.5 w-4 h-4 rounded text-[#7C3AED] focus:ring-[#7C3AED] border-slate-300"
+                            />
+                            <span className={`text-xs ${item.checked ? 'line-through text-slate-400' : 'font-medium'}`}>
+                              {item.text}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
 
-                  <button
-                    type="button"
-                    onClick={handleSaveSOP}
-                    disabled={savingSOP}
-                    className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-[#1A1033] font-bold text-xs rounded-2xl transition-all flex items-center justify-center gap-1.5 active:scale-95"
-                  >
-                    {savingSOP ? (
-                      <RefreshCw size={13} className="animate-spin text-[#7C3AED]" />
-                    ) : (
-                      <CheckCheck size={14} className="text-[#7C3AED]" />
-                    )}
-                    <span>Simpan Status Checklist SOP</span>
-                  </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveSOP}
+                        disabled={savingSOP}
+                        className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-[#1A1033] font-bold text-xs rounded-2xl transition-all flex items-center justify-center gap-1.5 active:scale-95"
+                      >
+                        {savingSOP ? (
+                          <RefreshCw size={13} className="animate-spin text-[#7C3AED]" />
+                        ) : (
+                          <CheckCheck size={14} className="text-[#7C3AED]" />
+                        )}
+                        <span>Simpan Status Checklist SOP</span>
+                      </button>
+                    </>
+                  )}
                 </div>
 
               </div>

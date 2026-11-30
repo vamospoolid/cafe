@@ -1,11 +1,55 @@
 import { Router, Request, Response } from 'express';
 import prisma from '../db';
+import { resolveTenantFromRequest } from '../middlewares/tenantResolver';
+import { verifyReceiptToken } from '../utils/publicTokens';
 
 const router = Router();
 
+async function resolvePublicInvoiceTenantId(req: Request, docNumber: string): Promise<{ tenantId: string | null; error?: { status: number; body: any } }> {
+  const rawReceiptToken = (req.query.t as string) || (req.query.token as string) || (req.query.receiptToken as string) || '';
+  if (rawReceiptToken) {
+    const verified = verifyReceiptToken(rawReceiptToken);
+    if (!verified || verified.docNumber !== docNumber) {
+      return {
+        tenantId: null,
+        error: { status: 401, body: { error: 'Token struk digital tidak valid atau tidak cocok dengan nomor nota.', code: 'INVALID_RECEIPT_TOKEN' } }
+      };
+    }
+    return { tenantId: verified.tenantId };
+  }
+
+  const rawTenantId = (req.query.tenantId as string) || (req.headers['x-tenant-id'] as string) || '';
+  if (rawTenantId.trim()) {
+    return { tenantId: rawTenantId.trim() };
+  }
+
+  const rawSlug = (req.query.tenant as string) || (req.query.tenantSlug as string) || '';
+  if (rawSlug.trim()) {
+    const tenant = await prisma.tenant.findUnique({ where: { slug: rawSlug.trim().toLowerCase() }, select: { id: true } });
+    if (tenant) return { tenantId: tenant.id };
+    return { tenantId: null, error: { status: 404, body: { error: 'Toko / restoran tidak ditemukan.' } } };
+  }
+
+  const resolved = await resolveTenantFromRequest(req);
+  if (resolved?.id) {
+    return { tenantId: resolved.id };
+  }
+
+  return {
+    tenantId: null,
+    error: {
+      status: 400,
+      body: {
+        error: 'Parameter tenant (slug/domain atau token struk) wajib disertakan untuk membuka struk digital.',
+        code: 'TENANT_CONTEXT_REQUIRED'
+      }
+    }
+  };
+}
+
 /**
  * GET /api/public/invoice/order/:orderNumber
- * Mengambil detail nota publik POS (Kafe, Resto, Retail, Laundry)
+ * Mengambil detail nota publik POS (Kafe, Resto, Retail, Laundry) — WAJIB terisolasi tenant
  */
 router.get('/order/:orderNumber', async (req: Request, res: Response) => {
   try {
@@ -14,9 +58,14 @@ router.get('/order/:orderNumber', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Nomor nota tidak valid' });
     }
 
-    // 1. Cari di tabel Order (Kafe, Resto, Retail)
+    const { tenantId, error } = await resolvePublicInvoiceTenantId(req, orderNumber);
+    if (error || !tenantId) {
+      return res.status(error?.status || 400).json(error?.body || { error: 'Tenant context wajib disertakan.', code: 'TENANT_CONTEXT_REQUIRED' });
+    }
+
+    // 1. Cari di tabel Order (Kafe, Resto, Retail) terikat ketat pada tenantId
     const order = await prisma.order.findFirst({
-      where: { orderNumber },
+      where: { orderNumber, tenantId },
       include: {
         tenant: {
           select: {
@@ -106,9 +155,9 @@ router.get('/order/:orderNumber', async (req: Request, res: Response) => {
       });
     }
 
-    // 2. Jika tidak ada di Order, cari di LaundryOrder
+    // 2. Jika tidak ada di Order, cari di LaundryOrder (strict tenantId)
     const laundry = await prisma.laundryOrder.findFirst({
-      where: { orderNumber },
+      where: { orderNumber, tenantId },
       include: {
         tenant: {
           select: {
@@ -182,7 +231,7 @@ router.get('/order/:orderNumber', async (req: Request, res: Response) => {
 
     // ─── 3. CEK KONTRAK SEWA RENTAL BUSANA ADAT (BAJU BODO) ─────────────────
     const rental = await prisma.rentalOrder.findFirst({
-      where: { orderNumber },
+      where: { orderNumber, tenantId },
       include: {
         tenant: {
           select: {
@@ -284,8 +333,13 @@ router.get('/spk/:spkNumber', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Nomor SPK tidak valid' });
     }
 
+    const { tenantId, error } = await resolvePublicInvoiceTenantId(req, spkNumber);
+    if (error || !tenantId) {
+      return res.status(error?.status || 400).json(error?.body || { error: 'Tenant context wajib disertakan.', code: 'TENANT_CONTEXT_REQUIRED' });
+    }
+
     const wo = await prisma.workOrder.findFirst({
-      where: { spkNumber },
+      where: { spkNumber, tenantId },
       include: {
         tenant: {
           select: {

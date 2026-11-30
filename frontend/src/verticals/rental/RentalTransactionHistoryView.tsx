@@ -29,7 +29,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { POSContext } from '../../context/POSContext';
 import { useVertical } from '../../context/VerticalContext';
-import * as XLSX from 'xlsx';
+import { exportJsonRowsToXlsx } from '../../utils/safeWorkbook';
 import { toast } from '../../utils/alert';
 import { getTodayStr, getYesterdayStr, getLast7DaysRange, getThisMonthRange } from '../../utils/dateUtils';
 import { RentalReceiptPrinter } from './RentalReceiptPrinter';
@@ -268,10 +268,7 @@ export const RentalTransactionHistoryView: React.FC = () => {
       "Metode": o.paymentMethod || '-'
     }));
 
-    const worksheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Kontrak Sewa");
-    XLSX.writeFile(workbook, `Rekap_Kontrak_Rental_${Date.now()}.xlsx`);
+    void exportJsonRowsToXlsx('Kontrak Sewa', rows, `Rekap_Kontrak_Rental_${Date.now()}.xlsx`);
   };
 
   const exportPDF = async () => {

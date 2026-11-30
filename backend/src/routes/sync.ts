@@ -1,12 +1,21 @@
 import { Router, Request, Response } from 'express';
 import * as crypto from 'crypto';
 import prisma from '../db';
-import { authenticateToken } from '../middlewares/authMiddleware';
+import { authenticateToken, requirePlatformAdmin } from '../middlewares/authMiddleware';
 
 const router = Router();
 
-// Master secret key yang simetris dengan LicenseManager di Electron
-export const MASTER_LICENSE_SALT = 'CODEPOS_STANDALONE_MASTER_SALT_2026_KEY_PRO_SECURE';
+// Master secret key yang simetris dengan LicenseManager di Electron (wajib via ENV di produksi)
+const DEV_FALLBACK_LICENSE_SALT = 'CODEPOS_STANDALONE_MASTER_SALT_2026_KEY_PRO_SECURE';
+export const MASTER_LICENSE_SALT = (() => {
+  const fromEnv = process.env.MASTER_LICENSE_SALT?.trim();
+  if (fromEnv) return fromEnv;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('[SECURITY FATAL] Environment variable MASTER_LICENSE_SALT wajib diset pada mode produksi.');
+  }
+  console.warn('[SECURITY WARN] MASTER_LICENSE_SALT belum diset di .env, menggunakan fallback development.');
+  return DEV_FALLBACK_LICENSE_SALT;
+})();
 
 interface LicensePayload {
   hardwareId: string;
@@ -172,17 +181,9 @@ router.post('/heartbeat', async (req: Request, res: Response) => {
  * 🔑 POST /api/sync/generate-license
  * Endpoint admin SaaS untuk menerbitkan Serial Activation Key berlisensi kriptografis
  */
-router.post('/generate-license', authenticateToken, async (req: Request, res: Response) => {
+router.post('/generate-license', authenticateToken, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
-    const isAllowed = user?.role === 'SUPERADMIN' || user?.role === 'OWNER' || user?.isPlatformAdmin;
-
-    if (!isAllowed) {
-      return res.status(403).json({
-        success: false,
-        error: 'Akses ditolak: Hanya Platform Admin / Owner yang dapat menerbitkan serial lisensi.'
-      });
-    }
 
     const { hardwareId, vertical, tier, storeName, ownerName, expiresAt } = req.body;
 
@@ -272,15 +273,8 @@ router.post('/verify-license', async (req: Request, res: Response) => {
  * 📋 GET /api/sync/clients
  * Mengambil daftar telemetri seluruh klien beli-putus offline untuk Control Plane SaaS Admin
  */
-router.get('/clients', authenticateToken, async (req: Request, res: Response) => {
+router.get('/clients', authenticateToken, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
-    const user = (req as any).user;
-    const isAllowed = user?.role === 'SUPERADMIN' || user?.role === 'OWNER' || user?.isPlatformAdmin;
-
-    if (!isAllowed) {
-      return res.status(403).json({ success: false, error: 'Akses ditolak.' });
-    }
-
     // Ambil log heartbeat terakhir untuk setiap hardwareId
     const heartbeatLogs = await prisma.auditLog.findMany({
       where: { action: 'STANDALONE_HEARTBEAT' },
@@ -328,15 +322,8 @@ router.get('/clients', authenticateToken, async (req: Request, res: Response) =>
  * 📦 GET /api/sync/download-backup/:hardwareId
  * Mengunduh cadangan snapshot database darurat untuk Disaster Recovery
  */
-router.get('/download-backup/:hardwareId', authenticateToken, async (req: Request, res: Response) => {
+router.get('/download-backup/:hardwareId', authenticateToken, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
-    const user = (req as any).user;
-    const isAllowed = user?.role === 'SUPERADMIN' || user?.role === 'OWNER' || user?.isPlatformAdmin;
-
-    if (!isAllowed) {
-      return res.status(403).json({ success: false, error: 'Akses ditolak.' });
-    }
-
     const hardwareId = String(req.params.hardwareId);
 
     // Cari log heartbeat terakhir yang memiliki snapshot

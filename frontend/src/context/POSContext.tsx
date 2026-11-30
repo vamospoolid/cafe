@@ -1,11 +1,11 @@
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
-import { offlineDB } from '../utils/offlineDb';
-import { offlineDb } from '../db/offlineDb';
+import { offlineDb, purgeLegacyOfflineDatabase } from '../db/offlineDb';
 import { syncEngine } from '../services/syncEngine';
 import { LocalDataService } from '../services/LocalDataService';
 import { LocalBackupService } from '../services/LocalBackupService';
 import { toast } from '../utils/alert';
-import useSocket from '../hooks/useSocket';
+import useSocket, { reconnectSocket, disconnectSocket } from '../hooks/useSocket';
+import { installGlobalApiInterceptor } from '../utils/apiClient';
 
 // Interfaces
 export interface User {
@@ -36,6 +36,17 @@ export interface User {
   }>;
 }
 
+export interface SubscriptionStatus {
+  isReadOnly: boolean;
+  isExpired?: boolean;
+  isSuspended?: boolean;
+  status?: string;
+  planName?: string;
+  planCode?: string;
+  daysRemaining?: number;
+  message?: string;
+}
+
 interface POSContextType {
   user: User | null;
   token: string | null;
@@ -43,10 +54,11 @@ interface POSContextType {
   activeShift: any | null;
   features: string[];
   tenantPlan: any | null;
+  subscriptionStatus: SubscriptionStatus | null;
   isOnline: boolean;
   isStandalone: boolean;
   offlineQueueCount: number;
-  login: (userData: User, token: string) => void;
+  login: (userData: User, token: string, refreshToken?: string) => void;
   logout: () => void;
   hasPermission: (permissionKey: string) => boolean;
   hasFeature: (featureKey: string) => boolean;
@@ -55,6 +67,7 @@ interface POSContextType {
   openOfflineShift: (shiftData: any) => Promise<any> | void;
   closeOfflineShift: (physicalAmount?: number, notes?: string) => Promise<any> | void;
   fetchTenantFeatures: () => Promise<void>;
+  fetchSubscriptionStatus: () => Promise<void>;
   syncOfflineOrders: (authToken?: string) => Promise<void>;
   refreshOfflineQueueCount: () => Promise<void>;
   triggerHaptic: (duration?: number) => void;
@@ -99,6 +112,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
   });
   const [features, setFeatures] = useState<string[]>([]);
   const [tenantPlan, setTenantPlan] = useState<any | null>(null);
+  const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatus | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0);
   const [isStandalone, setIsStandalone] = useState<boolean>(() => {
@@ -129,13 +143,13 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     if ('vibrate' in navigator) {
       try {
         navigator.vibrate(duration);
-      } catch (e) {}
+      } catch (e) { }
     }
   };
 
   const hasFeature = (featureKey: string): boolean => {
     // Hanya Platform Admin / Super Admin yang bypass pembatasan fitur
-    if (user?.isPlatformAdmin || user?.role === 'SUPERADMIN' || user?.username === 'developer') return true;
+    if (user?.isPlatformAdmin || user?.role === 'SUPERADMIN') return true;
     // Core features selalu aktif untuk semua paket
     if (featureKey === 'pos.cashier' || featureKey === 'inventory.basic' || featureKey === 'finance.cashflow' || featureKey === 'pos.tables') return true;
     return features.includes(featureKey);
@@ -159,11 +173,8 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
 
   const refreshOfflineQueueCount = async () => {
     try {
-      // Count from new Dexie-based system first
-      const dexieCount = await offlineDb.getAllPendingOrdersCount();
-      // Also count from legacy system
-      const queue = await offlineDB.getOfflineQueue();
-      setOfflineQueueCount(dexieCount + queue.length);
+      const dexieCount = await offlineDb.getAllPendingOrdersCount(user?.tenantId);
+      setOfflineQueueCount(dexieCount);
     } catch (e) {
       console.error('Error getting offline queue count:', e);
     }
@@ -239,7 +250,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     setActiveShift(shiftData);
     try {
       localStorage.setItem('pos_active_shift', JSON.stringify(shiftData));
-    } catch (e) {}
+    } catch (e) { }
   };
 
   const closeOfflineShift = async (physicalAmount?: number, notes?: string) => {
@@ -264,7 +275,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     setActiveShift(null);
     try {
       localStorage.removeItem('pos_active_shift');
-    } catch (e) {}
+    } catch (e) { }
   };
 
   const fetchSettings = async () => {
@@ -277,18 +288,20 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         if (res.ok) {
           const data = await res.json();
           setSettings(data);
-          // Simpan ke offline cache IndexedDB
-          await offlineDB.saveSettings(data);
+          // Simpan ke Dexie IndexedDB ber-namespace tenantId
+          if (user?.tenantId) {
+            await offlineDb.saveCatalogToCache({ settings: { ...data, tenantId: user.tenantId } }).catch(() => { });
+          }
         }
       } catch (err) {
         console.error('Gagal fetch settings online, memuat dari local cache:', err);
-        const cached = await offlineDB.getSettings();
-        if (cached) setSettings(cached);
+        const cached = await offlineDb.getCachedSettings(user?.tenantId);
+        if (cached) setSettings(cached as any);
       }
     } else {
-      const cached = await offlineDB.getSettings();
+      const cached = await offlineDb.getCachedSettings(user?.tenantId);
       if (cached) {
-        setSettings(cached);
+        setSettings(cached as any);
       }
     }
   };
@@ -296,49 +309,21 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
   const syncOfflineOrders = async (authToken?: string) => {
     const activeToken = authToken || token;
     try {
-      // --- Sync via new Dexie-based offlineDb (SyncEngine) ---
-      const pendingCount = await offlineDb.getAllPendingOrdersCount();
-      if (pendingCount > 0 && activeToken) {
-        const result = await syncEngine.syncAll(activeToken, true);
-        if (result.ordersSynced > 0) {
-          toast(`✅ ${result.ordersSynced} transaksi offline berhasil disinkronisasikan ke server!`, 'success');
-        }
-        await refreshOfflineQueueCount();
+      // Sync terpadu via Dexie offlineDb + SyncEngine (POST /api/orders/sync)
+      const pendingCount = await offlineDb.getAllPendingOrdersCount(user?.tenantId);
+      setOfflineQueueCount(pendingCount);
+      if (pendingCount === 0 || !activeToken) {
         return;
       }
 
-      // --- Fallback: Sync via legacy offlineDB (utils/offlineDb.ts) ---
-      const queue = await offlineDB.getOfflineQueue();
-      setOfflineQueueCount(queue.length);
-      if (queue.length === 0) return;
-
-      if (!activeToken) {
-        console.log('Belum login / tidak ada token untuk sinkronisasi pesanan offline.');
-        return;
-      }
-
-      console.log(`[PWA Sync] Menyinkronisasikan ${queue.length} transaksi offline (legacy) ke server...`);
-      const res = await fetch('/api/orders/sync-offline', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${activeToken}`
-        },
-        body: JSON.stringify({ orders: queue })
-      });
-
-      if (res.ok) {
-        for (const order of queue) {
-          await offlineDB.removeOfflineOrder(order.offlineId);
-        }
-        await refreshOfflineQueueCount();
+      const result = await syncEngine.syncAll(activeToken, true);
+      if (result.ordersSynced > 0) {
         triggerHaptic(60);
-        toast(`✅ ${queue.length} transaksi offline berhasil disinkronisasikan ke server!`, 'success');
-      } else {
-        const err = await res.json().catch(() => ({}));
-        console.error('Gagal melakukan sinkronisasi offline:', err.error);
-        toast(err.error || 'Sinkronisasi offline gagal.', 'error');
+        toast(`✅ ${result.ordersSynced} transaksi offline berhasil disinkronisasikan ke server!`, 'success');
+      } else if (result.errors && result.errors.length > 0) {
+        toast(result.errors[0] || 'Sinkronisasi offline gagal.', 'error');
       }
+      await refreshOfflineQueueCount();
     } catch (err) {
       console.error('Koneksi gagal saat auto-sync:', err);
     }
@@ -369,7 +354,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     const savedUser = localStorage.getItem('pos_user');
     const savedToken = localStorage.getItem('pos_token');
-    
+
     if (savedUser && savedToken) {
       try {
         setUser(JSON.parse(savedUser));
@@ -393,7 +378,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
         const data = await res.json();
         setFeatures(data.features || []);
       }
-      
+
       const planRes = await fetch('/api/features/tenant-plan', {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -406,6 +391,31 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  const fetchSubscriptionStatus = async () => {
+    if (!token || token === 'standalone_offline_token' || isStandalone || !navigator.onLine) return;
+    try {
+      const res = await fetch('/api/tenants/my-subscription', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.subscription) {
+          setSubscriptionStatus({
+            isReadOnly: Boolean(data.subscription.isReadOnly),
+            isExpired: Boolean(data.subscription.isExpired),
+            isSuspended: Boolean(data.subscription.isSuspended),
+            status: data.subscription.status,
+            planName: data.subscription.planName,
+            planCode: data.subscription.planCode,
+            daysRemaining: data.subscription.daysRemaining
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('Error loading subscription status:', err);
+    }
+  };
+
   useEffect(() => {
     if (isStandalone) {
       fetchActiveShift();
@@ -413,11 +423,38 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
       fetchSettings();
       fetchActiveShift();
       fetchTenantFeatures();
+      fetchSubscriptionStatus();
       if (navigator.onLine) {
         syncOfflineOrders(token);
       }
     }
   }, [token, isStandalone]);
+
+  useEffect(() => {
+    installGlobalApiInterceptor({
+      onTokensUpdated: (newAccessToken, newRefreshToken) => {
+        setToken(newAccessToken);
+        localStorage.setItem('pos_token', newAccessToken);
+        if (newRefreshToken) {
+          localStorage.setItem('pos_refresh_token', newRefreshToken);
+        }
+        reconnectSocket(newAccessToken);
+      },
+      onReadOnly: (message) => {
+        setSubscriptionStatus((prev) => ({
+          ...(prev || {}),
+          isReadOnly: true,
+          isExpired: true,
+          message: message || 'Masa langganan telah berakhir. Sistem berada pada mode baca-saja (Read-Only).'
+        }));
+        toast(message || 'Masa aktif habis — Sistem masuk Mode Baca-Saja (Read-Only).', 'warning');
+      },
+      onSessionExpired: () => {
+        toast('Sesi berakhir, silakan login ulang.', 'warning');
+        logout();
+      }
+    });
+  }, []);
 
   // Real-time synchronization saat shift dibuka atau ditutup
   useEffect(() => {
@@ -463,25 +500,65 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     return () => window.removeEventListener('focus', handleFocus);
   }, [token]);
 
-  const login = (userData: User, newToken: string) => {
+  const login = (userData: User, newToken: string, newRefreshToken?: string) => {
+    const prevTenantId = localStorage.getItem('activeTenantId') || localStorage.getItem('tenantId') || user?.tenantId;
+    const nextTenantId = userData.tenantId ? String(userData.tenantId) : undefined;
+
+    // Jika berganti tenant pada perangkat yang sama, bersihkan seluruh cache IndexedDB & state shift lama
+    if (prevTenantId && nextTenantId && prevTenantId !== nextTenantId) {
+      setSettings(null);
+      setActiveShift(null);
+      setFeatures([]);
+      setTenantPlan(null);
+      setSubscriptionStatus(null);
+      localStorage.removeItem('pos_active_shift');
+      offlineDb.clearAllCache().catch(() => { });
+    } else {
+      purgeLegacyOfflineDatabase().catch(() => { });
+    }
+
     setUser(userData);
     setToken(newToken);
     localStorage.setItem('pos_user', JSON.stringify(userData));
     localStorage.setItem('pos_token', newToken);
-    if (userData.tenantId) {
-      localStorage.setItem('tenantId', String(userData.tenantId));
-      localStorage.setItem('activeTenantId', String(userData.tenantId));
+    if (newRefreshToken) {
+      localStorage.setItem('pos_refresh_token', newRefreshToken);
+    }
+    if (nextTenantId) {
+      localStorage.setItem('tenantId', nextTenantId);
+      localStorage.setItem('activeTenantId', nextTenantId);
     }
     if (userData.businessType) {
       localStorage.setItem('pos_business_type', userData.businessType);
     }
+    // Reconnect Socket.IO dengan Bearer token baru agar langsung bergabung ke room tenant aktif
+    reconnectSocket(newToken);
   };
 
   const logout = async () => {
-    // 1. Putus koneksi Socket.IO seketika agar tidak menerima event toko lama
-    if (socket) {
-      try { socket.disconnect(); } catch (e) {}
+    // 0. Cabut Access & Refresh Token di server sebelum sesi lokal dihapus
+    const currentToken = token || localStorage.getItem('pos_token');
+    const currentRefreshToken = localStorage.getItem('pos_refresh_token');
+    if (currentToken && currentToken !== 'standalone_offline_token' && navigator.onLine) {
+      try {
+        await Promise.race([
+          fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${currentToken}`
+            },
+            body: JSON.stringify(currentRefreshToken ? { refreshToken: currentRefreshToken } : {})
+          }),
+          new Promise((resolve) => setTimeout(resolve, 2000))
+        ]);
+      } catch (e) {
+        console.warn('Logout revoke fallback:', e);
+      }
     }
+
+    // 1. Putus koneksi Socket.IO seketika agar tidak menerima event toko lama
+    disconnectSocket();
 
     // 2. Bersihkan IndexedDB Dexie secara atomik
     try {
@@ -497,10 +574,12 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
     setActiveShift(null);
     setFeatures([]);
     setTenantPlan(null);
+    setSubscriptionStatus(null);
 
     // 4. Bersihkan LocalStorage sesi pengguna (Konfigurasi hardware printer tetap dipertahankan)
     localStorage.removeItem('pos_user');
     localStorage.removeItem('pos_token');
+    localStorage.removeItem('pos_refresh_token');
     localStorage.removeItem('tenantId');
     localStorage.removeItem('activeTenantId');
     localStorage.removeItem('pos_business_type');
@@ -543,6 +622,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
       activeShift,
       features,
       tenantPlan,
+      subscriptionStatus,
       isOnline,
       isStandalone,
       offlineQueueCount,
@@ -555,6 +635,7 @@ export const POSProvider = ({ children }: { children: ReactNode }) => {
       openOfflineShift,
       closeOfflineShift,
       fetchTenantFeatures,
+      fetchSubscriptionStatus,
       syncOfflineOrders,
       refreshOfflineQueueCount,
       triggerHaptic,

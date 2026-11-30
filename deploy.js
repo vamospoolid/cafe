@@ -1,13 +1,9 @@
 const { execSync } = require('child_process');
 const { Client } = require('ssh2');
+const { getVpsSshConfig } = require('./scripts/vpsConfig');
 
-// Konfigurasi SSH VPS
-const sshConfig = {
-    host: '173.212.243.240',
-    port: 22,
-    username: 'root',
-    password: 'Ahmad_dcc07'
-};
+// Konfigurasi SSH VPS (dimuat dari .env.deploy.local / SSH Key, tanpa kredensial hardcoded)
+const sshConfig = getVpsSshConfig();
 
 // ============================================================================
 // SAFETY GUARD: CODEPOS SAAS DEPLOYMENT SCRIPT (codenusa.id)
@@ -64,18 +60,29 @@ const conn = new Client();
 let remoteCmd = '';
 if (target === 'backend') {
     remoteCmd = `
+    set -e
     cd ${appDir}
     echo "=== PULLING LATEST CODE (${branch}) ==="
     git pull origin ${branch}
     
     echo "=== SETTING UP BACKEND ==="
     cd backend
+    DB_NAME_LIVE=$(node -e "const u=require('fs').readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)$/m)[1].trim().replace(/^['\\\"]|['\\\"]$/g,''); console.log(u.match(/\\/([^/?]+)(?:\\?|$)/)[1]);")
+    mkdir -p backups
+    sudo -u postgres pg_dump "$DB_NAME_LIVE" | gzip > "backups/pre_deploy_$(date +%Y%m%d_%H%M%S).sql.gz"
+    npm install --silent
+    npx prisma generate
+    npx prisma db push --skip-generate
+    sudo -u postgres psql -d "$DB_NAME_LIVE" -v ON_ERROR_STOP=1 -f prisma/rls_policies.sql
+    npx ts-node prisma/seed_foundation.ts
+    npx ts-node prisma/seed_features.ts
     npx tsc
-    pm2 restart ${pm2Service}
+    pm2 restart ${pm2Service} --update-env
     echo "✅ Backend updated & restarted!"
     `;
 } else if (target === 'frontend') {
     remoteCmd = `
+    set -e
     cd ${appDir}
     echo "=== PULLING LATEST CODE (${branch}) ==="
     git checkout -- frontend/package* 2>/dev/null || true
@@ -83,13 +90,14 @@ if (target === 'backend') {
     
     echo "=== BUILDING FRONTEND ==="
     cd frontend
-    npm install
+    npm install --silent
     npm run build
     echo "✅ Frontend updated & rebuilt!"
     `;
 } else {
     // default/all
     remoteCmd = `
+    set -e
     cd ${appDir}
     echo "=== PULLING LATEST CODE (${branch}) ==="
     git checkout -- frontend/package* 2>/dev/null || true
@@ -97,15 +105,22 @@ if (target === 'backend') {
     
     echo "=== SETTING UP BACKEND ==="
     cd backend
-    npm install
+    DB_NAME_LIVE=$(node -e "const u=require('fs').readFileSync('.env','utf8').match(/^DATABASE_URL=(.*)$/m)[1].trim().replace(/^['\\\"]|['\\\"]$/g,''); console.log(u.match(/\\/([^/?]+)(?:\\?|$)/)[1]);")
+    mkdir -p backups
+    sudo -u postgres pg_dump "$DB_NAME_LIVE" | gzip > "backups/pre_deploy_$(date +%Y%m%d_%H%M%S).sql.gz"
+    npm install --silent
     npx prisma generate
-    node scripts/migrate_barcode_settings.js
+    npx prisma db push --skip-generate
+    sudo -u postgres psql -d "$DB_NAME_LIVE" -v ON_ERROR_STOP=1 -f prisma/rls_policies.sql
+    npx ts-node prisma/seed_foundation.ts
+    npx ts-node prisma/seed_features.ts
+    node scripts/migrate_barcode_settings.js || true
     npx tsc
-    pm2 restart ${pm2Service}
+    pm2 restart ${pm2Service} --update-env
     
     echo "=== BUILDING FRONTEND ==="
     cd ../frontend
-    npm install
+    npm install --silent
     npm run build
     echo "✅ All SaaS components updated successfully!"
     `;

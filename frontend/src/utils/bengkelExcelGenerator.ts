@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import { exportAoaSheetsToXlsx, type WorksheetAoaSpec } from './safeWorkbook';
 
 // Helper formatting currency as number for clean spreadsheet calculations
 const formatNumber = (val: number | null | undefined): number => Number(val || 0);
@@ -19,18 +19,6 @@ const formatDateIndo = (dateStr: string): string => {
   }
 };
 
-// Helper auto-calculate column widths
-function autoFitColumns(ws: XLSX.WorkSheet, data: any[][], minWidth = 14) {
-  const colWidths: number[] = [];
-  data.forEach(row => {
-    row.forEach((val, colIdx) => {
-      const len = val !== null && val !== undefined ? String(val).length : 0;
-      colWidths[colIdx] = Math.max(colWidths[colIdx] || minWidth, len + 3);
-    });
-  });
-  ws['!cols'] = colWidths.map(w => ({ wch: Math.min(w, 55) }));
-}
-
 /**
  * Generator Laporan Spreadsheet Resmi Bengkel (.xlsx)
  * Menghasilkan workbook multi-sheet profesional berstandar akuntansi otomotif
@@ -42,7 +30,7 @@ export function exportBengkelReportExcel(
   endDate: string,
   printedBy?: string
 ) {
-  const wb = XLSX.utils.book_new();
+  const sheets: WorksheetAoaSpec[] = [];
   const storeName = settings?.storeName || 'BENGKEL MOTOR & MOBIL';
   const address = settings?.address || 'Jl. Otomotif Servis Center';
   const phone = settings?.phone || '-';
@@ -89,9 +77,7 @@ export function exportBengkelReportExcel(
     ['   Rasio Komisi Mekanik terhadap Jasa', summary.omzetJasa > 0 ? `${Math.round((summary.totalBebanKomisi / summary.omzetJasa) * 100)}%` : '0%', 'Toleransi wajar 30% - 50%']
   ];
 
-  const wsPnl = XLSX.utils.aoa_to_sheet(pnlRows);
-  autoFitColumns(wsPnl, pnlRows);
-  XLSX.utils.book_append_sheet(wb, wsPnl, 'Laba Rugi (P&L)');
+  sheets.push({ name: 'Laba Rugi (P&L)', rows: pnlRows, minWidth: 14 });
 
   // ── SHEET 2: EVALUASI MEKANIK & KOMISI ──
   const mechanicRows: any[][] = [
@@ -114,9 +100,7 @@ export function exportBengkelReportExcel(
     ]);
   });
 
-  const wsMechanic = XLSX.utils.aoa_to_sheet(mechanicRows);
-  autoFitColumns(wsMechanic, mechanicRows);
-  XLSX.utils.book_append_sheet(wb, wsMechanic, 'Kinerja Mekanik');
+  sheets.push({ name: 'Kinerja Mekanik', rows: mechanicRows, minWidth: 14 });
 
   // ── SHEET 3: FAST-MOVING SPAREPART ──
   const partsRows: any[][] = [
@@ -138,9 +122,7 @@ export function exportBengkelReportExcel(
     ]);
   });
 
-  const wsParts = XLSX.utils.aoa_to_sheet(partsRows);
-  autoFitColumns(wsParts, partsRows);
-  XLSX.utils.book_append_sheet(wb, wsParts, 'Fast-Moving Parts');
+  sheets.push({ name: 'Fast-Moving Parts', rows: partsRows, minWidth: 14 });
 
   // ── SHEET 4: DEAD-STOCK (STOK MENGENDAP) ──
   if (deadStockParts.length > 0) {
@@ -162,9 +144,7 @@ export function exportBengkelReportExcel(
       ]);
     });
 
-    const wsDead = XLSX.utils.aoa_to_sheet(deadStockRows);
-    autoFitColumns(wsDead, deadStockRows);
-    XLSX.utils.book_append_sheet(wb, wsDead, 'Dead-Stock Parts');
+    sheets.push({ name: 'Dead-Stock Parts', rows: deadStockRows, minWidth: 14 });
   }
 
   // ── SHEET 5: ARUS KAS & OPEX ──
@@ -184,11 +164,9 @@ export function exportBengkelReportExcel(
     cashflowRows.push([op.category, formatNumber(op.amount)]);
   });
 
-  const wsCashflow = XLSX.utils.aoa_to_sheet(cashflowRows);
-  autoFitColumns(wsCashflow, cashflowRows);
-  XLSX.utils.book_append_sheet(wb, wsCashflow, 'Arus Kas OPEX');
+  sheets.push({ name: 'Arus Kas OPEX', rows: cashflowRows, minWidth: 14 });
 
   // Trigger browser download
   const cleanFileName = `Laporan_Bengkel_${storeName.replace(/[^a-zA-Z0-9]/g, '_')}_${startDate}_${endDate}.xlsx`;
-  XLSX.writeFile(wb, cleanFileName);
+  void exportAoaSheetsToXlsx(sheets, cleanFileName);
 }

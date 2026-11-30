@@ -1,6 +1,7 @@
 import prisma from '../db';
 import { Router, Request, Response } from 'express';
 import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { requireFeature } from '../middlewares/featureMiddleware';
 import { TenantContext } from '../utils/tenantContext';
 
 const router = Router();
@@ -15,8 +16,9 @@ function tenantWhere(tenantId: string | undefined): { tenantId: string } {
   return { tenantId };
 }
 
-// Router-level fail-closed guard: all loan operations require authentication & tenant context
+// Router-level fail-closed guard: all loan operations require authentication, tenant context & finance.loans feature
 router.use(authenticateToken);
+router.use(requireFeature('finance.loans'));
 router.use((req: Request, res: Response, next) => {
   const tenantId = getTenantId(req);
   if (!tenantId) {

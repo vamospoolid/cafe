@@ -1,3 +1,4 @@
+const { getVpsSshConfig } = require('./scripts/vpsConfig');
 const { Client } = require('ssh2');
 
 // SAFETY GUARD: ABORT EXECUTION
@@ -6,12 +7,7 @@ console.error('Muki Ramen (app.mukiramen.id) sudah menjadi STANDALONE dengan muk
 console.error('Gunakan deploy.js untuk mengelola CodePOS SaaS (codenusa.id).');
 process.exit(1);
 
-const config = {
-    host: '173.212.243.240',
-    port: 22,
-    username: 'root',
-    password: 'Ahmad_dcc07'
-};
+const config = getVpsSshConfig();
 
 const repoUrl = 'https://github.com/vamospoolid/cafe.git';
 const appDir = '/var/www/poscafe';
@@ -33,9 +29,9 @@ const deployCommands = [
     `echo "🛠️ [2/5] Setup Backend & Database..."`,
     `cd ${appDir}/backend && npm install`,
     `if [ ! -f "${appDir}/backend/.env" ]; then
-        echo 'DATABASE_URL="postgresql://poscafe_user:poscafe_secure_pass_2026@localhost:5432/poscafe_db?schema=public"' > ${appDir}/backend/.env
-        echo 'JWT_SECRET="poscafe_super_secret_123"' >> ${appDir}/backend/.env
-        echo "✅ File .env berhasil dibuat."
+        echo 'DATABASE_URL="postgresql://poscafe_user:<SET_DB_PASSWORD>@localhost:5432/poscafe_db?schema=public"' > ${appDir}/backend/.env
+        echo 'JWT_SECRET="<SET_STRONG_JWT_SECRET>"' >> ${appDir}/backend/.env
+        echo "✅ File .env template berhasil dibuat (harap isi kredensial)."
     fi`,
     `npm install -g pm2`,
     `cd ${appDir}/backend && pm2 stop poscafe-backend || true`,

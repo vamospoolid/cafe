@@ -154,9 +154,47 @@ export class PaymentService {
       throw new Error('Server Key Midtrans tenant tidak valid atau belum diisi.');
     }
 
+    const dpApplied = Math.max(0, Number((order as any).dpApplied || 0));
+    const payableAmount = Math.max(0, Math.round(Number(order.total || 0) - dpApplied));
+    if (payableAmount <= 0) {
+      throw new Error('Tagihan pesanan ini sudah lunas seluruhnya oleh kredit DP reservasi.');
+    }
+
     const gatewayOrderId = `POS-ORD-${order.tenantId?.slice(0, 6)}-${order.id}-${Date.now()}`;
     let snapToken = `SNAP-POS-${order.id}-${Date.now()}`;
     let snapRedirectUrl = `https://app.sandbox.midtrans.com/snap/v2/vtweb/${snapToken}`;
+
+    const snapItemDetails: Array<{ id: string; price: number; quantity: number; name: string }> = order.items.map(item => ({
+      id: String(item.id),
+      price: Math.round(item.price),
+      quantity: item.qty,
+      name: (item.product?.name || 'Menu Item').slice(0, 50)
+    }));
+    if ((order.discount || 0) > 0) {
+      snapItemDetails.push({ id: 'DISCOUNT', price: -Math.round(order.discount), quantity: 1, name: 'Diskon' });
+    }
+    if ((order.tax || 0) > 0) {
+      snapItemDetails.push({ id: 'TAX', price: Math.round(order.tax), quantity: 1, name: 'Pajak' });
+    }
+    if ((order.serviceCharge || 0) > 0) {
+      snapItemDetails.push({ id: 'SERVICE', price: Math.round(order.serviceCharge), quantity: 1, name: 'Biaya Layanan' });
+    }
+    if (dpApplied > 0) {
+      snapItemDetails.push({ id: 'DP_CREDIT', price: -Math.round(dpApplied), quantity: 1, name: 'Kredit DP Reservasi' });
+    }
+    const itemsTotal = snapItemDetails.reduce((s, it) => s + it.price * it.quantity, 0);
+    const snapPayload: any = {
+      transaction_details: {
+        order_id: gatewayOrderId,
+        gross_amount: payableAmount
+      },
+      customer_details: {
+        first_name: order.customerName || 'Pelanggan Kafe'
+      }
+    };
+    if (itemsTotal === payableAmount) {
+      snapPayload.item_details = snapItemDetails;
+    }
 
     try {
       const authHeader = Buffer.from(decryptedServerKey + ':').toString('base64');
@@ -171,21 +209,7 @@ export class PaymentService {
           Accept: 'application/json',
           Authorization: `Basic ${authHeader}`
         },
-        body: JSON.stringify({
-          transaction_details: {
-            order_id: gatewayOrderId,
-            gross_amount: Math.round(order.total)
-          },
-          customer_details: {
-            first_name: order.customerName || 'Pelanggan Kafe'
-          },
-          item_details: order.items.map(item => ({
-            id: String(item.id),
-            price: Math.round(item.price),
-            quantity: item.qty,
-            name: item.product?.name || 'Menu Item'
-          }))
-        })
+        body: JSON.stringify(snapPayload)
       });
 
       if (response.ok) {
@@ -203,7 +227,7 @@ export class PaymentService {
         orderId: order.id,
         gateway: 'MIDTRANS',
         gatewayOrderId,
-        amount: order.total,
+        amount: payableAmount,
         status: 'PENDING',
         snapToken,
         snapRedirectUrl
@@ -367,39 +391,27 @@ export class PaymentService {
       return { success: true, message: 'Transaction already processed successfully', transactionId: transaction.id };
     }
 
-    // 3. Verifikasi Keaslian Signature SHA-512 (Anti-Tamper & Anti-Spoofing)
-    const isLiveEnvironment = IS_PRODUCTION || (serverKeyToVerify && !serverKeyToVerify.includes('TEST_SAAS_KEY') && !serverKeyToVerify.includes('SB-Mid-server-TEST'));
-    
-    if (isLiveEnvironment) {
-      if (!signatureKey) {
-        console.error(`[Midtrans Webhook Security] Missing signature_key for Order: ${gatewayOrderId}! Rejecting webhook.`);
-        throw new Error('Akses Ditolak: Parameter signature_key wajib disertakan.');
-      }
+    // 3. Verifikasi Keaslian Signature SHA-512 (Ketat di Production maupun Sandbox — Anti-Tamper & Anti-Spoofing)
+    if (!serverKeyToVerify) {
+      console.error(`[Midtrans Webhook Security] Server Key tidak terkonfigurasi untuk Order: ${gatewayOrderId}. Menolak webhook.`);
+      throw new Error('Akses Ditolak: Konfigurasi Server Key Midtrans tidak tersedia.');
+    }
+    if (!signatureKey || typeof signatureKey !== 'string') {
+      console.error(`[Midtrans Webhook Security] Missing signature_key for Order: ${gatewayOrderId}! Rejecting webhook.`);
+      throw new Error('Akses Ditolak: Parameter signature_key wajib disertakan.');
+    }
 
-      const isValid = verifyMidtransSignature(
-        gatewayOrderId,
-        statusCode,
-        grossAmount,
-        serverKeyToVerify,
-        signatureKey
-      );
+    const isValidSignature = verifyMidtransSignature(
+      gatewayOrderId,
+      statusCode,
+      grossAmount,
+      serverKeyToVerify,
+      signatureKey
+    );
 
-      if (!isValid) {
-        console.error(`[Midtrans Webhook Security] Invalid signature key detected for Order: ${gatewayOrderId}! Rejecting.`);
-        throw new Error('Akses Ditolak: Verifikasi tanda tangan digital Midtrans gagal.');
-      }
-    } else if (signatureKey && serverKeyToVerify) {
-      // Pada mode sandbox/pengujian, tetap verifikasi jika signature dikirimkan
-      const isValid = verifyMidtransSignature(
-        gatewayOrderId,
-        statusCode,
-        grossAmount,
-        serverKeyToVerify,
-        signatureKey
-      );
-      if (!isValid && !signatureKey.startsWith('mock-')) {
-        console.warn(`[Midtrans Webhook Sandbox Warning] Signature mismatch for Order: ${gatewayOrderId}`);
-      }
+    if (!isValidSignature) {
+      console.error(`[Midtrans Webhook Security] Invalid signature key detected for Order: ${gatewayOrderId}! Rejecting.`);
+      throw new Error('Akses Ditolak: Verifikasi tanda tangan digital Midtrans gagal.');
     }
 
     // 4. Tentukan Status Sukses Berdasarkan Konvensi Midtrans
@@ -477,7 +489,7 @@ export class PaymentService {
           featureService.clearCache(transaction.tenantId);
 
           // Invalidate cache tenant agar middleware langsung mengenali status ACTIVE tanpa restart
-          invalidateTenantCache(transaction.tenantId);
+          await invalidateTenantCache(transaction.tenantId);
 
           // Pancarkan event real-time ke room tenant kasir & dashboard untuk auto-unlock
           emitToTenant(transaction.tenantId, 'tenant:reactivated', {

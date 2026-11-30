@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useContext } from 'react';
-import { Users, UserPlus, Shield, Edit, Trash2, Search, Phone, CheckCircle, XCircle } from 'lucide-react';
+import { Users, UserPlus, Shield, Edit, Trash2, Search, Phone, CheckCircle, XCircle, Link2, Copy, MessageSquare, KeyRound, X, RefreshCw } from 'lucide-react';
 import UserModal from './UserModal';
 import { POSContext } from '../context/POSContext';
 import { toast, confirmAlert } from '../utils/alert';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 
 const UserView = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -10,6 +11,10 @@ const UserView = () => {
   const [users, setUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const [inviteForm, setInviteForm] = useState({ name: '', phone: '', email: '', role: 'CASHIER', employmentType: 'FULL_TIME' });
+  const [inviteResult, setInviteResult] = useState<{ inviteUrl: string; inviteCode: string; tenantSlug?: string } | null>(null);
   const posContext = useContext(POSContext);
 
   const roleLower = (posContext?.user?.role || '').toLowerCase();
@@ -112,7 +117,7 @@ const UserView = () => {
 
   return (
     <div className="p-3 sm:p-6 pb-52 sm:pb-16 w-full flex flex-col gap-3.5 sm:gap-4">
-      
+
       {/* HEADER / ACTION TOOLBAR */}
       <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2.5 sm:gap-4 shrink-0">
         <div className="hidden sm:block">
@@ -135,16 +140,31 @@ const UserView = () => {
           </div>
 
           {canManageEmployees && (
-            <button
-              onClick={() => {
-                setSelectedUser(null);
-                setIsModalOpen(true);
-              }}
-              className="btn btn-primary text-xs sm:text-sm px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-sm shadow-primary/25 shrink-0"
-            >
-              <UserPlus size={16} />
-              <span className="font-bold">Tambah Staf</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setInviteResult(null);
+                  setInviteForm({ name: '', phone: '', email: '', role: 'CASHIER', employmentType: 'FULL_TIME' });
+                  setIsInviteModalOpen(true);
+                }}
+                className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Link2 size={15} />
+                <span className="hidden sm:inline">Undang Link/OTP</span>
+                <span className="sm:hidden">Undang</span>
+              </button>
+              <button
+                onClick={() => {
+                  setSelectedUser(null);
+                  setIsModalOpen(true);
+                }}
+                className="btn btn-primary text-xs sm:text-sm px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-sm shadow-primary/25 shrink-0"
+              >
+                <UserPlus size={16} />
+                <span className="font-bold">Tambah Staf</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -160,7 +180,7 @@ const UserView = () => {
             <Users size={15} className="sm:w-5 sm:h-5" />
           </div>
         </div>
-        
+
         <div className="p-2.5 sm:p-3.5 bg-white border border-slate-200/80 rounded-xl sm:rounded-2xl shadow-2xs flex items-center justify-between">
           <div className="min-w-0">
             <div className="text-sm sm:text-2xl font-black text-emerald-600 tracking-tight">{users.filter(u => u.status === 'Aktif').length}</div>
@@ -374,6 +394,176 @@ const UserView = () => {
             fetchUsers();
           }}
         />
+      )}
+
+      {isInviteModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2">
+                <Link2 size={18} className="text-indigo-600" />
+                <h3 className="font-black text-sm text-slate-900">Undang Staf via Link / OTP</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsInviteModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {inviteResult ? (
+              <div className="p-6 space-y-4 text-xs">
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+                  <div className="font-black text-emerald-900 text-sm">✓ Undangan Berhasil Dibuat</div>
+                  {inviteResult.tenantSlug && (
+                    <div>
+                      <span className="text-emerald-700 block">Kode / Slug Kafe:</span>
+                      <span className="font-mono text-sm font-black text-emerald-950">
+                        {inviteResult.tenantSlug}
+                      </span>
+                    </div>
+                  )}
+                  <div>
+                    <span className="text-emerald-700 block">Kode OTP Aktivasi (berlaku 24 jam):</span>
+                    <span className="font-mono text-lg font-black text-emerald-950 tracking-widest">
+                      {inviteResult.inviteCode}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-emerald-700 block">Link Aktivasi Staf:</span>
+                    <span className="font-mono text-[11px] text-indigo-700 break-all">
+                      {`${window.location.origin}${inviteResult.inviteUrl}`}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fullUrl = `${window.location.origin}${inviteResult.inviteUrl}`;
+                      navigator.clipboard.writeText(`Link Aktivasi CodePOS: ${fullUrl}\nKode Kafe: ${inviteResult.tenantSlug || '-'}\nKode OTP: ${inviteResult.inviteCode}`);
+                      toast('Link & OTP undangan disalin!', 'success');
+                    }}
+                    className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy size={14} /> Salin Link &amp; OTP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fullUrl = `${window.location.origin}${inviteResult.inviteUrl}`;
+                      const text = `Halo ${inviteForm.name}, silakan aktifkan akun staf Anda (${inviteForm.role}) di tautan berikut:\n${fullUrl}\nKode Kafe: ${inviteResult.tenantSlug || '-'}\nKode OTP: ${inviteResult.inviteCode}`;
+                      const phoneDigits = inviteForm.phone.replace(/[^0-9]/g, '');
+                      const waPhone = phoneDigits.startsWith('0') ? '62' + phoneDigits.slice(1) : phoneDigits;
+                      safeOpenExternalUrl(`https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`);
+                    }}
+                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageSquare size={14} /> Kirim WA
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setInviting(true);
+                  try {
+                    const res = await fetch('/api/users/invite', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${posContext?.token || ''}`
+                      },
+                      body: JSON.stringify(inviteForm)
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                      toast(data.error || 'Gagal membuat undangan staf.', 'error');
+                      return;
+                    }
+                    toast(data.message || 'Undangan berhasil dibuat!', 'success');
+                    setInviteResult({ inviteUrl: data.inviteUrl, inviteCode: data.inviteCode, tenantSlug: data.tenantSlug });
+                  } catch {
+                    toast('Gagal menghubungi server.', 'error');
+                  } finally {
+                    setInviting(false);
+                  }
+                }}
+                className="p-6 space-y-3 text-xs"
+              >
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Nama Calon Staf *</label>
+                  <input
+                    type="text"
+                    required
+                    value={inviteForm.name}
+                    onChange={(e) => setInviteForm({ ...inviteForm, name: e.target.value })}
+                    placeholder="Contoh: Rina Barista"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">No. WhatsApp</label>
+                    <input
+                      type="tel"
+                      value={inviteForm.phone}
+                      onChange={(e) => setInviteForm({ ...inviteForm, phone: e.target.value })}
+                      placeholder="0812xxxxxxxx"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Jabatan / Role</label>
+                    <select
+                      value={inviteForm.role}
+                      onChange={(e) => setInviteForm({ ...inviteForm, role: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-bold bg-white"
+                    >
+                      <option value="CASHIER">Kasir</option>
+                      <option value="BARISTA">Barista</option>
+                      <option value="KITCHEN">Dapur (Kitchen)</option>
+                      <option value="WAITER">Waiter / Pelayan</option>
+                      <option value="MANAGER">Manager</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Email (Opsional)</label>
+                  <input
+                    type="email"
+                    value={inviteForm.email}
+                    onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
+                    placeholder="staf@kafe.id"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setIsInviteModalOpen(false)}
+                    className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={inviting}
+                    className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-black flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {inviting ? <RefreshCw size={14} className="animate-spin" /> : <KeyRound size={14} />}
+                    <span>{inviting ? 'Membuat...' : 'Buat Link & OTP'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
       )}
 
     </div>

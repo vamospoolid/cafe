@@ -1,11 +1,7 @@
+const { getVpsSshConfig } = require('./vpsConfig');
 const { Client } = require('ssh2');
 
-const config = {
-  host: '173.212.243.240',
-  port: 22,
-  username: 'root',
-  password: 'Ahmad_dcc07'
-};
+const config = getVpsSshConfig();
 
 async function runStep2() {
   console.log('================================================================');
@@ -35,14 +31,14 @@ NODE_ENV=production
 TZ=Asia/Jakarta
 
 # PostgreSQL Database Connection (Production Pool)
-DATABASE_URL="postgresql://poscafe_user:poscafe_secure_pass_2026@localhost:5432/poscafe_db?schema=public&connection_limit=20&pool_timeout=10"
+DATABASE_URL="postgresql://poscafe_user:<SET_STRONG_DB_PASSWORD>@localhost:5432/codenusa_db?schema=public&connection_limit=20&pool_timeout=10"
 
-# JWT Authentication Master Secret
-JWT_SECRET="super_secret_pooos_key_codenusa_saas_production_2026"
+# JWT Authentication Master Secret (minimal 32 karakter acak)
+JWT_SECRET="<SET_RANDOM_64_CHAR_JWT_SECRET>"
 
 # Encryption Keys (AES-256 for Tenant Midtrans BYOK & Database Backups)
-PAYMENT_ENCRYPTION_KEY="c0d3nu5a_p4ym3nt_3ncrypt10n_k3y_32b!"
-BACKUP_ENCRYPTION_KEY="c0d3nu5a_b4ckup_m4st3r_3ncrypt_k3y_!"
+PAYMENT_ENCRYPTION_KEY="<SET_RANDOM_32_BYTE_PAYMENT_KEY>"
+BACKUP_ENCRYPTION_KEY="<SET_RANDOM_32_BYTE_BACKUP_KEY>"
 
 # Level 1 Midtrans SaaS Billing Credentials
 MIDTRANS_SERVER_KEY="Mid-server-placeholder-codenusa-prod"

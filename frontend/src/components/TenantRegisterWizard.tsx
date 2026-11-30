@@ -1,4 +1,5 @@
 import React, { useState, useContext, useEffect } from 'react';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 import { 
   Store, 
   Globe, 
@@ -75,7 +76,29 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
     ownerUsername: '',
     ownerPassword: 'password123',
     ownerPin: '123456',
-    planCode: initialPlan
+    planCode: initialPlan,
+    timezone: 'Asia/Jakarta',
+    currency: 'IDR',
+    taxPercentage: 10,
+    servicePercentage: 0
+  });
+
+  const [otpState, setOtpState] = useState<{
+    sent: boolean;
+    sending: boolean;
+    verifying: boolean;
+    verified: boolean;
+    otpCode: string;
+    verificationToken: string | null;
+    otpPreview?: string;
+    target?: string;
+  }>({
+    sent: false,
+    sending: false,
+    verifying: false,
+    verified: false,
+    otpCode: '',
+    verificationToken: null
   });
 
   const [slugStatus, setSlugStatus] = useState<{
@@ -203,7 +226,8 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
             ? 'Bandung'
             : 'Jakarta Selatan')));
 
-    setFormData({
+    setFormData(prev => ({
+      ...prev,
       businessName: sampleName,
       phone: `0812${Math.floor(10000000 + Math.random() * 90000000)}`,
       ownerName: sampleOwnerName,
@@ -214,8 +238,72 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
       ownerPassword: 'password123',
       ownerPin: '123456',
       planCode: 'GROWTH'
-    });
+    }));
     toast(`Data contoh ${chosenType} berhasil diisi otomatis!`, 'info');
+  };
+
+  const handleRequestOtp = async () => {
+    const cleanPhone = formData.phone.replace(/[^0-9]/g, '');
+    if (!cleanPhone || cleanPhone.length < 8) {
+      toast('Masukkan nomor WhatsApp aktif minimal 8 digit sebelum meminta OTP.', 'error');
+      return;
+    }
+    setOtpState(prev => ({ ...prev, sending: true, verified: false, verificationToken: null }));
+    try {
+      const res = await fetch('/api/auth/request-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: cleanPhone, channel: 'WHATSAPP' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast(data.error || 'Gagal mengirim OTP.', 'error');
+        return;
+      }
+      setOtpState(prev => ({
+        ...prev,
+        sent: true,
+        target: cleanPhone,
+        otpPreview: data.otpPreview,
+        otpCode: data.otpPreview ? String(data.otpPreview) : prev.otpCode
+      }));
+      toast(data.message || 'Kode OTP dikirim ke WhatsApp Anda.', 'success');
+    } catch {
+      toast('Gagal menghubungi server untuk kirim OTP.', 'error');
+    } finally {
+      setOtpState(prev => ({ ...prev, sending: false }));
+    }
+  };
+
+  const handleVerifyOtp = async () => {
+    const target = otpState.target || formData.phone.replace(/[^0-9]/g, '');
+    if (!target || !otpState.otpCode.trim()) {
+      toast('Masukkan 6 digit kode OTP terlebih dahulu.', 'error');
+      return;
+    }
+    setOtpState(prev => ({ ...prev, verifying: true }));
+    try {
+      const res = await fetch('/api/auth/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, otp: otpState.otpCode.trim() })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.verificationToken) {
+        toast(data.error || 'Kode OTP tidak valid.', 'error');
+        return;
+      }
+      setOtpState(prev => ({
+        ...prev,
+        verified: true,
+        verificationToken: data.verificationToken
+      }));
+      toast('Nomor WhatsApp berhasil diverifikasi!', 'success');
+    } catch {
+      toast('Gagal memverifikasi kode OTP.', 'error');
+    } finally {
+      setOtpState(prev => ({ ...prev, verifying: false }));
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -229,6 +317,11 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
     const cleanPhone = formData.phone.replace(/[^0-9]/g, '');
     if (!cleanPhone || cleanPhone.length < 8) {
       toast('Mohon masukkan nomor WhatsApp / HP aktif (minimal 8 digit)', 'error');
+      return;
+    }
+
+    if (!otpState.verified || !otpState.verificationToken) {
+      toast('Silakan kirim dan verifikasi kode OTP WhatsApp terlebih dahulu.', 'error');
       return;
     }
 
@@ -261,6 +354,7 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
         body: JSON.stringify({
           ...formData,
           businessType: mappedBusinessType,
+          verificationToken: otpState.verificationToken,
           utmSource,
           utmCampaign,
           utmMedium,
@@ -275,7 +369,7 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
           if (typeof window !== 'undefined' && (window as any).fbq) {
             (window as any).fbq('track', 'CompleteRegistration', {
               content_name: formData.businessName,
-              currency: 'IDR',
+              currency: formData.currency || 'IDR',
               value: 0,
               status: 'success'
             });
@@ -284,7 +378,7 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
 
         // Auto login to context if available
         if (data.token && data.user && posContext?.login) {
-          posContext.login(data.user, data.token);
+          posContext.login(data.user, data.token, data.refreshToken);
         }
 
         toast(`🎉 ${data.message || 'Selamat! Akun toko Anda aktif.'}`, 'success');
@@ -319,7 +413,7 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
     const message = `Halo ${successData.businessName || 'Kak'}! 🚀\n\nSelamat, akun CodePOS Anda telah aktif:\n\n🏪 *Nama Toko:* ${successData.businessName}\n🌐 *Link Kasir:* ${successData.subdomainUrl || 'https://' + successData.slug + '.codenusa.id/pos'}\n👤 *Username:* ${successData.username}\n🔑 *Password:* ${successData.password || formData.ownerPassword}\n\nSimpan pesan ini untuk akses kasir kapan saja. Butuh bantuan hubungi CS CodePOS.`;
 
     const waUrl = `https://wa.me/${targetPhone}?text=${encodeURIComponent(message)}`;
-    window.open(waUrl, '_blank');
+    safeOpenExternalUrl(waUrl);
   };
 
   const handleCopyAccess = () => {
@@ -530,11 +624,67 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
                       required
                       placeholder="0812-3456-7890"
                       value={formData.phone}
-                      onChange={e => setFormData({ ...formData, phone: e.target.value })}
+                      onChange={e => {
+                        setFormData({ ...formData, phone: e.target.value });
+                        if (otpState.verified || otpState.sent) {
+                          setOtpState({ sent: false, sending: false, verifying: false, verified: false, otpCode: '', verificationToken: null });
+                        }
+                      }}
                       className="w-full pl-10 pr-3 py-2.5 bg-slate-50/50 focus:bg-white border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all font-mono"
                     />
                   </div>
                 </div>
+              </div>
+
+              {/* 2B. Verifikasi OTP WhatsApp Mandiri */}
+              <div className={`p-3 rounded-2xl border text-xs space-y-2 ${otpState.verified ? 'bg-emerald-50 border-emerald-200' : 'bg-slate-50 border-slate-200'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-700 flex items-center gap-1.5">
+                    {otpState.verified ? (
+                      <span className="text-emerald-700 flex items-center gap-1">
+                        <CheckCircle2 size={14} className="text-emerald-600" /> Nomor WhatsApp Terverifikasi
+                      </span>
+                    ) : (
+                      <span>Verifikasi OTP WhatsApp (Wajib)</span>
+                    )}
+                  </span>
+                  {!otpState.verified && (
+                    <button
+                      type="button"
+                      disabled={otpState.sending}
+                      onClick={handleRequestOtp}
+                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      {otpState.sending ? 'Mengirim...' : otpState.sent ? 'Kirim Ulang OTP' : 'Kirim Kode OTP'}
+                    </button>
+                  )}
+                </div>
+                {otpState.sent && !otpState.verified && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      inputMode="numeric"
+                      value={otpState.otpCode}
+                      onChange={(e) => setOtpState(prev => ({ ...prev, otpCode: e.target.value.replace(/[^0-9]/g, '') }))}
+                      placeholder="Masukkan 6 digit OTP"
+                      className="flex-1 px-3 py-1.5 bg-white border border-slate-200 rounded-xl font-mono font-bold text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={otpState.verifying}
+                      onClick={handleVerifyOtp}
+                      className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      {otpState.verifying ? 'Cek...' : 'Verifikasi'}
+                    </button>
+                  </div>
+                )}
+                {otpState.otpPreview && !otpState.verified && (
+                  <div className="text-[10px] text-slate-500">
+                    Mode Dev Preview OTP: <strong className="font-mono text-indigo-700">{otpState.otpPreview}</strong>
+                  </div>
+                )}
               </div>
 
               {/* 3. Nama Pemilik & Kota / Domisili */}
@@ -657,6 +807,55 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
                         placeholder="Contoh: Jl. Sudirman No. 45"
                         className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-700 uppercase block mb-1">Zona Waktu</label>
+                        <select
+                          value={formData.timezone}
+                          onChange={e => setFormData({ ...formData, timezone: e.target.value })}
+                          className="w-full px-2 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                        >
+                          <option value="Asia/Jakarta">WIB</option>
+                          <option value="Asia/Makassar">WITA</option>
+                          <option value="Asia/Jayapura">WIT</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-700 uppercase block mb-1">Mata Uang</label>
+                        <input
+                          type="text"
+                          value={formData.currency}
+                          onChange={e => setFormData({ ...formData, currency: e.target.value.toUpperCase() })}
+                          maxLength={5}
+                          className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-700 uppercase block mb-1">Pajak (%)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.5}
+                          value={formData.taxPercentage}
+                          onChange={e => setFormData({ ...formData, taxPercentage: Number(e.target.value) || 0 })}
+                          className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-700 uppercase block mb-1">Service (%)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.5}
+                          value={formData.servicePercentage}
+                          onChange={e => setFormData({ ...formData, servicePercentage: Number(e.target.value) || 0 })}
+                          className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                        />
+                      </div>
                     </div>
                   </div>
                 )}

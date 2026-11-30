@@ -3,8 +3,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { TenantContext } from '../utils/tenantContext';
 import { StandaloneConfig } from '../utils/standaloneConfig';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_pooos_key';
+import { getJwtSecret, isTokenRevoked } from '../utils/jwtSecret';
 
 export interface AuthUser {
   id: number;
@@ -24,16 +23,90 @@ export interface AuthRequest extends Request {
   user?: AuthUser;
 }
 
+/**
+ * Standar matriks izin (RBAC) bawaan berdasarkan nama Role (Owner, Manager, Cashier/Kasir, Barista/Kitchen/Dapur, Waiter).
+ * Digunakan apabila role belum memiliki kustomisasi RolePermission di database.
+ */
+export function getDefaultPermissionsForRole(roleName?: string): string[] {
+  const r = String(roleName || '').trim().toUpperCase();
+  if (r === 'OWNER' || r === 'ADMIN' || r === 'SUPERADMIN') {
+    return [
+      'pos.view', 'pos.create', 'pos.discount', 'pos.void', 'pos.reprint',
+      'tables.view', 'tables.manage', 'reservations.view', 'reservations.manage',
+      'products.view', 'products.manage', 'categories.view', 'categories.manage',
+      'cashflow.view', 'cashflow.manage', 'shifts.manage',
+      'employees.view', 'employees.manage', 'attendance.view', 'attendance.clock', 'loans.view', 'loans.manage',
+      'reports.view', 'reports.export', 'analytics.view', 'crm.view', 'crm.manage',
+      'inventory.view', 'inventory.adjust', 'inventory.po', 'suppliers.manage',
+      'warehouse.view', 'warehouse.inbound', 'warehouse.requisition', 'warehouse.sales',
+      'settings.view', 'settings.manage', 'kds.view', 'kds.manage'
+    ];
+  }
+  if (r === 'MANAGER' || r === 'MANAJER') {
+    return [
+      'pos.view', 'pos.create', 'pos.discount', 'pos.void', 'pos.reprint',
+      'tables.view', 'tables.manage', 'reservations.view', 'reservations.manage',
+      'products.view', 'products.manage', 'categories.view', 'categories.manage',
+      'cashflow.view', 'cashflow.manage', 'shifts.manage',
+      'employees.view', 'attendance.view', 'attendance.clock',
+      'reports.view', 'reports.export', 'analytics.view', 'crm.view', 'crm.manage',
+      'inventory.view', 'inventory.adjust', 'inventory.po', 'suppliers.manage',
+      'settings.view', 'kds.view', 'kds.manage'
+    ];
+  }
+  if (r === 'CASHIER' || r === 'KASIR') {
+    return [
+      'pos.view', 'pos.create', 'pos.reprint',
+      'tables.view', 'tables.manage', 'reservations.view', 'reservations.manage',
+      'products.view', 'categories.view',
+      'cashflow.view', 'cashflow.manage', 'shifts.manage',
+      'attendance.clock', 'crm.view', 'crm.manage', 'kds.view'
+    ];
+  }
+  if (r === 'BARISTA' || r === 'KITCHEN' || r === 'DAPUR') {
+    return [
+      'kds.view', 'kds.manage',
+      'products.view', 'categories.view',
+      'inventory.view',
+      'attendance.clock'
+    ];
+  }
+  if (r === 'WAITER' || r === 'PELAYAN') {
+    return [
+      'pos.view', 'pos.create',
+      'tables.view', 'tables.manage', 'reservations.view',
+      'products.view', 'categories.view',
+      'kds.view', 'attendance.clock'
+    ];
+  }
+  return ['pos.view', 'products.view', 'attendance.clock'];
+}
+
 export const authenticateToken = async (req: AuthRequest, res: Response, next: NextFunction) => {
   const authHeader = req.headers['authorization'];
-  const token = (authHeader && authHeader.split(' ')[1]) || (req.query?.token as string);
+  const token = authHeader && authHeader.startsWith('Bearer ')
+    ? authHeader.slice(7).trim()
+    : (authHeader ? authHeader.split(' ')[1] : undefined);
 
   if (!token) {
     return res.status(401).json({ error: 'Akses Ditolak: Token autentikasi tidak ditemukan.' });
   }
 
+  if (await isTokenRevoked(token)) {
+    return res.status(401).json({
+      error: 'Sesi Anda telah dihentikan atau sudah logout. Silakan login kembali.',
+      code: 'TOKEN_REVOKED'
+    });
+  }
+
   try {
-    const verified = jwt.verify(token, JWT_SECRET) as any;
+    const verified = jwt.verify(token, getJwtSecret()) as any;
+    if (verified.tokenType === 'REFRESH') {
+      return res.status(401).json({
+        error: 'Token tidak valid untuk akses API langsung (gunakan Access Token).',
+        code: 'INVALID_TOKEN_TYPE'
+      });
+    }
     
     // Cek keberadaan user di database
     const userExists = await prisma.user.findUnique({
@@ -66,19 +139,44 @@ export const authenticateToken = async (req: AuthRequest, res: Response, next: N
     let activeRoleId = verified.roleId;
     let permissionsArray: string[] = [];
 
-    // [SECURITY FIX] Prioritaskan x-tenant-id header untuk SEMUA user.
-    // Ini penting agar SUPERADMIN yang sedang impersonate tenant tidak bocor ke tenant lain.
+    // [SECURITY FIX] Prioritaskan x-tenant-id header HANYA jika user memiliki membership aktif di tenant tersebut (atau SuperAdmin).
+    // Jika user non-SuperAdmin mengirim x-tenant-id / query.tenantId milik tenant lain yang bukan haknya, TOLAK dengan 403!
+    const isSuper = Boolean(userExists.isPlatformAdmin || userExists.role === 'SUPERADMIN');
     const explicitHeaderTenant = (req.headers['x-tenant-id'] as string) || (req.query?.tenantId as string);
     if (explicitHeaderTenant) {
-      const headerTenantCheck = await prisma.tenant.findUnique({ where: { id: explicitHeaderTenant, status: 'ACTIVE' } });
-      if (headerTenantCheck) {
-        // Untuk non-SuperAdmin: pastikan user memiliki membership di tenant tersebut
-        if (userExists.isPlatformAdmin || userExists.role === 'SUPERADMIN') {
+      if (isSuper) {
+        const headerTenantCheck = await prisma.tenant.findUnique({ where: { id: explicitHeaderTenant } });
+        if (headerTenantCheck) {
           activeTenantId = headerTenantCheck.id;
-        } else {
-          const hasMembership = userExists.memberships.some(m => m.tenantId === headerTenantCheck.id && m.status === 'ACTIVE');
-          if (hasMembership) activeTenantId = headerTenantCheck.id;
         }
+      } else {
+        const hasMembership =
+          userExists.tenantId === explicitHeaderTenant ||
+          userExists.memberships.some(m => m.tenantId === explicitHeaderTenant && m.status === 'ACTIVE');
+        if (!hasMembership) {
+          return res.status(403).json({
+            error: 'Akses Lintas Tenant Ditolak: Anda tidak terdaftar pada tenant yang diminta.',
+            code: 'CROSS_TENANT_ACCESS_DENIED'
+          });
+        }
+        const headerTenantCheck = await prisma.tenant.findUnique({ where: { id: explicitHeaderTenant } });
+        if (headerTenantCheck) {
+          activeTenantId = headerTenantCheck.id;
+        }
+      }
+    }
+
+    // Blokir juga percobaan injeksi body.tenantId lintas tenant oleh user non-SuperAdmin
+    if (!isSuper && req.body && typeof req.body === 'object' && req.body.tenantId) {
+      const bodyTenant = String(req.body.tenantId);
+      const hasBodyMembership =
+        userExists.tenantId === bodyTenant ||
+        userExists.memberships.some(m => m.tenantId === bodyTenant && m.status === 'ACTIVE');
+      if (!hasBodyMembership) {
+        return res.status(403).json({
+          error: 'Akses Lintas Tenant Ditolak: Tidak diizinkan memanipulasi data tenant lain.',
+          code: 'CROSS_TENANT_ACCESS_DENIED'
+        });
       }
     }
 
@@ -132,7 +230,7 @@ export const authenticateToken = async (req: AuthRequest, res: Response, next: N
       activeTenantId = StandaloneConfig.getTenantId();
     }
 
-    // Fallback untuk legacy legacy boolean object permissions jika belum terisi
+    // Fallback untuk legacy boolean object permissions jika belum terisi
     if (permissionsArray.length === 0 && verified.permissions && typeof verified.permissions === 'object') {
       if (verified.permissions.canVoid) permissionsArray.push('pos.void');
       if (verified.permissions.canDiscount) permissionsArray.push('pos.discount');
@@ -144,11 +242,17 @@ export const authenticateToken = async (req: AuthRequest, res: Response, next: N
       }
     }
 
+    // Jika role belum memiliki RolePermission kustom, gunakan matriks RBAC default berdasarkan nama Role
+    if (permissionsArray.length === 0) {
+      permissionsArray = getDefaultPermissionsForRole(activeRole || userExists.role);
+    }
+
     req.user = {
       id: userExists.id,
       username: userExists.username,
       name: userExists.name,
       tenantId: activeTenantId || undefined,
+      outletId: verified.outletId || undefined,
       role: activeRole || userExists.role,
       roleId: activeRoleId,
       permissions: permissionsArray,
@@ -157,7 +261,30 @@ export const authenticateToken = async (req: AuthRequest, res: Response, next: N
       impersonatorId: verified.impersonatorId ? Number(verified.impersonatorId) : undefined
     };
 
-    next();
+    // Sinkronkan req.tenantId, header, dan AsyncLocalStorage TenantContext ke tenantId yang sudah diverifikasi
+    (req as any).tenantId = activeTenantId || undefined;
+    if (activeTenantId && !isSuper) {
+      req.headers['x-tenant-id'] = activeTenantId;
+      if (req.query && 'tenantId' in req.query) {
+        (req.query as any).tenantId = activeTenantId;
+      }
+      if (req.body && typeof req.body === 'object' && 'tenantId' in req.body) {
+        req.body.tenantId = activeTenantId;
+      }
+    }
+
+    TenantContext.set({
+      tenantId: activeTenantId || undefined,
+      outletId: verified.outletId || undefined,
+      userId: userExists.id,
+      role: activeRole || userExists.role,
+      permissions: permissionsArray,
+      isPlatformAdmin: isSuper,
+      isAuthenticated: true
+    });
+
+    // Jalankan pemeriksaan status tenant & masa aktif langganan (Read-Only guard saat expired)
+    return await requireActiveTenant(req, res, next);
   } catch (err) {
     return res.status(401).json({ error: 'Token tidak valid atau sudah kadaluarsa.' });
   }
@@ -229,10 +356,8 @@ export const requirePlatformAdmin = (req: AuthRequest, res: Response, next: Next
   }
 
   const isSuper = Boolean(
-    req.user.isPlatformAdmin === true || 
-    req.user.role === 'SUPERADMIN' || 
-    req.user.username === 'admin' || 
-    req.user.username === 'ahmad'
+    req.user.isPlatformAdmin === true ||
+    req.user.role === 'SUPERADMIN'
   );
   if (!isSuper) {
     return res.status(403).json({
@@ -247,11 +372,16 @@ export const requirePlatformAdmin = (req: AuthRequest, res: Response, next: Next
 export const requireAdmin = requirePermission(['settings.manage', 'employees.manage']);
 
 /**
- * Middleware — Blokir akses jika tenant berstatus SUSPENDED atau INACTIVE.
+ * Middleware — Blokir akses jika tenant berstatus SUSPENDED atau INACTIVE,
+ * serta terapkan Mode Baca Saja (Read-Only) saat langganan/trial habis (EXPIRED/PAST_DUE/CANCELLED/TRIAL habis).
  * Platform Admin (isPlatformAdmin = true) selalu diizinkan bypass.
  * Fail-open saat DB error agar tidak memblokir shift aktif saat gangguan DB.
  */
 export const requireActiveTenant = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  // Cegah eksekusi ganda jika sudah dicek pada request yang sama
+  if ((req as any)._activeTenantChecked) return next();
+  (req as any)._activeTenantChecked = true;
+
   // Platform Admin tidak terikat status tenant — bypass selalu
   if (req.user?.isPlatformAdmin) return next();
 
@@ -262,7 +392,18 @@ export const requireActiveTenant = async (req: AuthRequest, res: Response, next:
   try {
     const tenant = await prisma.tenant.findUnique({
       where: { id: tenantId },
-      select: { id: true, name: true, status: true }
+      select: {
+        id: true,
+        name: true,
+        status: true,
+        trialEndsAt: true,
+        subscriptions: {
+          where: { status: 'ACTIVE' },
+          select: { id: true, currentPeriodEnd: true },
+          orderBy: { createdAt: 'desc' },
+          take: 1
+        }
+      }
     });
 
     if (!tenant) {
@@ -289,6 +430,51 @@ export const requireActiveTenant = async (req: AuthRequest, res: Response, next:
         tenantName: tenant.name
       });
       return;
+    }
+
+    // Cek apakah masa langganan / trial telah habis (Read-Only Mode — tidak kehilangan data)
+    const now = Date.now();
+    const activeSub = tenant.subscriptions?.[0];
+    const hasValidPaidSub = Boolean(
+      activeSub && (!activeSub.currentPeriodEnd || new Date(activeSub.currentPeriodEnd).getTime() >= now)
+    );
+    const isTrialExpired = Boolean(
+      tenant.status === 'TRIAL' &&
+      tenant.trialEndsAt &&
+      new Date(tenant.trialEndsAt).getTime() < now &&
+      !hasValidPaidSub
+    );
+    const isSubExpired = Boolean(
+      tenant.status === 'EXPIRED' ||
+      tenant.status === 'PAST_DUE' ||
+      tenant.status === 'CANCELLED' ||
+      isTrialExpired
+    );
+
+    if (isSubExpired) {
+      (req as any).isTenantReadOnly = true;
+      const method = (req.method || 'GET').toUpperCase();
+      const isReadMethod = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+
+      // Izinkan endpoint billing, perpanjangan, autentikasi, dan ekspor data meskipun sedang Read-Only
+      const fullPath = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase();
+      const isAllowedDuringReadOnly =
+        isReadMethod ||
+        fullPath.startsWith('/api/auth') ||
+        fullPath.startsWith('/api/payments') ||
+        fullPath.includes('/my-subscription') ||
+        fullPath.includes('/export') ||
+        fullPath.includes('/backup');
+
+      if (!isAllowedDuringReadOnly) {
+        res.status(402).json({
+          error: 'Masa aktif langganan atau uji coba (Trial) Anda telah berakhir. Akun saat ini berada dalam Mode Baca Saja (Read-Only). Data Anda tetap aman — silakan perpanjang langganan untuk kembali mencatat transaksi atau mengubah data.',
+          code: 'SUBSCRIPTION_EXPIRED_READ_ONLY',
+          readOnly: true,
+          tenantName: tenant.name
+        });
+        return;
+      }
     }
 
     next();

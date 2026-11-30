@@ -24,6 +24,67 @@ const MIME_EXTENSION_MAP: Record<string, string> = {
 };
 
 /**
+ * Inspect real binary magic bytes (file header signature) to verify authentic image format.
+ * Blocks spoofed HTML/SVG/JS/PHP files disguised with image extensions or MIME types.
+ */
+export function detectImageMagicType(buf: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif' | null {
+  if (!buf || buf.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // GIF: GIF87a or GIF89a
+  if (
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x38 &&
+    (buf[4] === 0x37 || buf[4] === 0x39) &&
+    buf[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+async function readMagicHeader(filePath: string): Promise<Buffer> {
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(16);
+    const { bytesRead } = await fh.read(buf, 0, 16, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
  * Sanitizes tenant ID string to prevent Directory / Path Traversal attacks.
  */
 export function sanitizeTenantPath(rawTenantId?: string | null): string {
@@ -84,6 +145,10 @@ const upload = multer({
 
 // POST /api/upload - Tenant-Isolated Secure File Upload
 router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
+  const verifiedTenantId = req.user?.tenantId || (req as any).tenantId;
+  if (!verifiedTenantId && !req.user?.isPlatformAdmin) {
+    return res.status(400).json({ error: 'Tenant context tidak tersedia untuk unggah file.', code: 'MISSING_TENANT_CONTEXT' });
+  }
   upload.single('image')(req as any, res as any, async (err: any) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
@@ -96,6 +161,24 @@ router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
 
     let file = (req as any).file;
 
+    // Verifikasi magic bytes asli pada file multipart sebelum menerima unggahan
+    if (file && file.path) {
+      try {
+        const headerBuf = await readMagicHeader(file.path);
+        const detectedMime = detectImageMagicType(headerBuf);
+        if (!detectedMime) {
+          await fs.promises.unlink(file.path).catch(() => {});
+          return res.status(400).json({
+            error: 'Isi berkas bukan file gambar yang valid (verifikasi magic bytes JPG/PNG/WEBP/GIF gagal).',
+            code: 'INVALID_IMAGE_MAGIC_BYTES'
+          });
+        }
+      } catch {
+        await fs.promises.unlink(file.path).catch(() => {});
+        return res.status(400).json({ error: 'Gagal memverifikasi keaslian berkas gambar.', code: 'INVALID_IMAGE_MAGIC_BYTES' });
+      }
+    }
+
     // Fallback: Jika gambar dikirimkan sebagai base64 string di body (data:image/...)
     if (!file && req.body && req.body.image && typeof req.body.image === 'string') {
       const base64Data = req.body.image.trim();
@@ -105,28 +188,35 @@ router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
         const allowedMimes = Object.keys(MIME_EXTENSION_MAP);
         if (allowedMimes.includes(mimeType)) {
           const buffer = Buffer.from(matches[2], 'base64');
-          if (buffer.length <= 10 * 1024 * 1024) {
-            const ext = MIME_EXTENSION_MAP[mimeType] || '.webp';
-            const uniqueName = `${crypto.randomUUID()}${ext}`;
-            const rawTenantId = (req as any).tenantId || req.user?.tenantId;
-            const tenantId = sanitizeTenantPath(rawTenantId);
-            const tenantDir = path.join(baseUploadDir, 'tenants', tenantId);
-            if (!fs.existsSync(tenantDir)) {
-              fs.mkdirSync(tenantDir, { recursive: true });
-            }
-            const filePath = path.join(tenantDir, uniqueName);
-            fs.writeFileSync(filePath, buffer);
-
-            file = {
-              filename: uniqueName,
-              originalname: `upload${ext}`,
-              mimetype: mimeType,
-              size: buffer.length,
-              path: filePath
-            };
-          } else {
+          if (buffer.length > 10 * 1024 * 1024) {
             return res.status(400).json({ error: 'Ukuran file terlalu besar. Maksimal 10MB.' });
           }
+
+          // Verifikasi magic bytes asli sebelum menulis ke disk (mencegah SVG/HTML/JS tersamar dalam base64)
+          const detectedMime = detectImageMagicType(buffer);
+          if (!detectedMime) {
+            return res.status(400).json({
+              error: 'Payload base64 bukan file gambar yang valid (verifikasi magic bytes JPG/PNG/WEBP/GIF gagal).',
+              code: 'INVALID_IMAGE_MAGIC_BYTES'
+            });
+          }
+
+          const ext = MIME_EXTENSION_MAP[detectedMime] || '.png';
+          const uniqueName = `${crypto.randomUUID()}${ext}`;
+          const rawTenantId = (req as any).tenantId || req.user?.tenantId;
+          const tenantId = sanitizeTenantPath(rawTenantId);
+          const tenantDir = path.join(baseUploadDir, 'tenants', tenantId);
+          await fs.promises.mkdir(tenantDir, { recursive: true });
+          const filePath = path.join(tenantDir, uniqueName);
+          await fs.promises.writeFile(filePath, buffer);
+
+          file = {
+            filename: uniqueName,
+            originalname: `upload${ext}`,
+            mimetype: detectedMime,
+            size: buffer.length,
+            path: filePath
+          };
         } else {
           return res.status(400).json({ error: 'Format file base64 tidak didukung.' });
         }

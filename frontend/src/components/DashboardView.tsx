@@ -45,6 +45,7 @@ import { POSContext } from '../context/POSContext';
 import { useVertical } from '../context/VerticalContext';
 import OpenShiftModal from './OpenShiftModal';
 import OfflineSyncPanel from './OfflineSyncPanel';
+import CafeSetupWizardModal from './CafeSetupWizardModal';
 import { seedLocalCatalogCache } from '../utils/catalogCacheSeeder';
 import { toast } from '../utils/alert';
 import useSocket from '../hooks/useSocket';
@@ -81,12 +82,13 @@ const DashboardView = () => {
     crewOnDuty: [],
     kitchenQueue: 0,
     omzetBonusTier: {
-      enabled: true,
+      configured: false,
+      enabled: false,
       currentBonus: 0,
-      currentTierLabel: '< Rp 2.5 Juta',
-      nextGoalAmount: 2500000,
-      remainingToNext: 2500000,
-      nextTierBonus: 5000,
+      currentTierLabel: 'Target Belum Diatur',
+      nextGoalAmount: null as number | null,
+      remainingToNext: 0,
+      nextTierBonus: 0,
       progressPercent: 0
     }
   });
@@ -99,6 +101,9 @@ const DashboardView = () => {
   const [shiftModalMode, setShiftModalMode] = useState<'open' | 'close'>('open');
   const [isOfflinePanelOpen, setIsOfflinePanelOpen] = useState(false);
   const [isPreCaching, setIsPreCaching] = useState(false);
+  const [onboardingStatus, setOnboardingStatus] = useState<any>(null);
+  const [hideOnboardingCard, setHideOnboardingCard] = useState(false);
+  const [isSetupWizardOpen, setIsSetupWizardOpen] = useState(false);
 
   const posContext = useContext(POSContext);
   const socket = useSocket();
@@ -135,9 +140,10 @@ const DashboardView = () => {
       const headers = { Authorization: `Bearer ${posContext?.token}` };
       const tzOffset = new Date().getTimezoneOffset();
       
-      const [summaryRes, bestSellersRes] = await Promise.all([
+      const [summaryRes, bestSellersRes, onboardingRes] = await Promise.all([
         fetch(`/api/analytics/summary?tzOffset=${tzOffset}`, { headers }),
-        fetch('/api/analytics/best-sellers', { headers })
+        fetch('/api/analytics/best-sellers', { headers }),
+        isCafe ? fetch('/api/settings/onboarding-status', { headers }) : Promise.resolve(null)
       ]);
 
       if (summaryRes.ok) {
@@ -145,6 +151,9 @@ const DashboardView = () => {
         setSummary(sumData);
       }
       if (bestSellersRes.ok) setBestSellers(await bestSellersRes.json());
+      if (onboardingRes && onboardingRes.ok) {
+        setOnboardingStatus(await onboardingRes.json());
+      }
       
       // Also fetch chart based on current mode
       if (chartMode === 'weekly') fetchSalesChart(7);
@@ -411,6 +420,77 @@ const DashboardView = () => {
           </button>
         </div>
       </div>
+
+      {/* ─── 1B. CAFE SELF-SERVE ONBOARDING CHECKLIST BANNER ───────────────── */}
+      {isCafe && onboardingStatus && onboardingStatus.progressPercent < 100 && !hideOnboardingCard && (
+        <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-950 text-white rounded-2xl p-4 sm:p-5 border border-indigo-800/60 shadow-md">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3.5">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-400 text-slate-950">
+                  Panduan Setup Mandiri
+                </span>
+                <span className="text-xs font-bold text-indigo-200">
+                  {onboardingStatus.completedSteps} dari {onboardingStatus.totalSteps} langkah selesai ({onboardingStatus.progressPercent}%)
+                </span>
+              </div>
+              <h3 className="text-sm sm:text-base font-black text-white mt-1">
+                Lengkapi Persiapan Operasional Kafe Anda
+              </h3>
+              <p className="text-xs text-slate-300">
+                Ikuti langkah di bawah agar Kasir POS, QR Self-Order Meja, KDS Bar/Dapur, dan Pemotongan Bahan Baku berjalan otomatis.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 self-start sm:self-center">
+              <div className="w-28 bg-slate-800 h-2 rounded-full overflow-hidden">
+                <div
+                  className="bg-emerald-400 h-full rounded-full transition-all duration-500"
+                  style={{ width: `${onboardingStatus.progressPercent}%` }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSetupWizardOpen(true)}
+                className="text-[11px] font-black text-slate-950 bg-amber-400 hover:bg-amber-300 px-2.5 py-1 rounded-lg shadow-xs transition-colors cursor-pointer shrink-0"
+              >
+                Setup Wizard Cepat
+              </button>
+              <button
+                type="button"
+                onClick={() => setHideOnboardingCard(true)}
+                className="text-[11px] font-bold text-slate-300 hover:text-white px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                Sembunyikan
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {(onboardingStatus.checklist || []).map((step: any) => (
+              <div
+                key={step.id}
+                onClick={() => navigate(step.actionUrl === '/products' ? '/produk' : step.actionUrl === '/tables' ? '/meja' : step.actionUrl === '/ingredients' ? '/bahan-baku' : step.actionUrl === '/users' ? '/karyawan' : '/pengaturan')}
+                title={step.tooltip}
+                className={`p-3 rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                  step.completed
+                    ? 'bg-emerald-950/40 border-emerald-700/50 text-emerald-100'
+                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                }`}
+              >
+                <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-black shrink-0 mt-0.5 ${
+                  step.completed ? 'bg-emerald-500 text-slate-950' : 'bg-indigo-500/40 text-indigo-200 border border-indigo-400/40'
+                }`}>
+                  {step.completed ? '✓' : '•'}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-extrabold truncate">{step.title}</div>
+                  <p className="text-[11px] text-slate-300 line-clamp-2 mt-0.5 leading-snug">{step.description}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* ─── 2. QUICK ACTION SHORTCUT HUB (MOBILE ONLY TOOLBAR) ─────────────── */}
       <div className="md:hidden bg-white p-3 rounded-2xl border border-slate-200/80 shadow-xs">
@@ -755,36 +835,55 @@ const DashboardView = () => {
                     <div className="text-[10px] text-indigo-300">Target per staf full-time</div>
                   </div>
                 </div>
-                <span className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 font-black text-xs shadow-xs">
-                  {formatCurrency(bonusTier?.currentBonus || 0)}
-                </span>
-              </div>
-
-              <div className="mt-4 bg-white/10 p-3.5 rounded-xl border border-white/10 backdrop-blur-xs">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="text-indigo-200">Status Capaian:</span>
-                  <span className="font-black text-white">{bonusTier?.currentTierLabel || '< Rp 2.5 Juta'}</span>
-                </div>
-                {bonusTier?.nextGoalAmount && (
-                  <div className="mt-2.5">
-                    <div className="flex justify-between text-[11px] text-indigo-200 mb-1.5">
-                      <span>Menuju Bonus {formatCurrency(bonusTier.nextTierBonus || 0)}</span>
-                      <span className="font-bold text-amber-300">Sisa {formatCurrency(bonusTier.remainingToNext)}</span>
-                    </div>
-                    <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
-                      <div 
-                        className="h-full bg-gradient-to-r from-amber-400 to-amber-300 rounded-full transition-all duration-500" 
-                        style={{ width: `${bonusTier.progressPercent}%` }}
-                      />
-                    </div>
-                  </div>
+                {bonusTier?.configured && bonusTier?.enabled && (
+                  <span className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 font-black text-xs shadow-xs">
+                    {formatCurrency(bonusTier?.currentBonus || 0)}
+                  </span>
                 )}
               </div>
+
+              {(!bonusTier?.configured || !bonusTier?.enabled) ? (
+                <div className="mt-4 bg-white/10 p-4 rounded-xl border border-dashed border-white/20 text-center space-y-2">
+                  <p className="text-xs font-bold text-white">Target Omzet Harian Belum Diatur</p>
+                  <p className="text-[11px] text-indigo-200 leading-relaxed">
+                    Atur target omzet harian &amp; tier bonus kru sesuai skala bisnis Anda di menu Pengaturan.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/pengaturan')}
+                    className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[11px] transition-all cursor-pointer"
+                  >
+                    <span>Atur Target Omzet</span>
+                    <ArrowUpRight size={13} />
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-4 bg-white/10 p-3.5 rounded-xl border border-white/10 backdrop-blur-xs">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="text-indigo-200">Status Capaian:</span>
+                    <span className="font-black text-white">{bonusTier?.currentTierLabel || 'Target Aktif'}</span>
+                  </div>
+                  {bonusTier?.nextGoalAmount && (
+                    <div className="mt-2.5">
+                      <div className="flex justify-between text-[11px] text-indigo-200 mb-1.5">
+                        <span>Menuju Bonus {formatCurrency(bonusTier.nextTierBonus || 0)}</span>
+                        <span className="font-bold text-amber-300">Sisa {formatCurrency(bonusTier.remainingToNext)}</span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
+                        <div 
+                          className="h-full bg-gradient-to-r from-amber-400 to-amber-300 rounded-full transition-all duration-500" 
+                          style={{ width: `${bonusTier.progressPercent}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="text-[10px] text-indigo-300/80 mt-3 flex items-center gap-1.5">
               <Lightbulb size={12} className="text-amber-400 shrink-0" />
-              <span>Dihitung otomatis dari akumulasi omzet harian.</span>
+              <span>Dihitung otomatis dari konfigurasi target omzet tenant.</span>
             </div>
           </div>
 
@@ -1318,7 +1417,7 @@ const DashboardView = () => {
       </div>
 
       {/* ─── 6. SAAS PLATFORM CONTROL PANEL (KHUSUS DEVELOPER & SUPERADMIN) ─── */}
-      {Boolean((posContext?.user as any)?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN' || (posContext?.user?.role === 'OWNER' && (posContext?.user?.username === 'admin' || posContext?.user?.username === 'ahmad'))) && (
+      {Boolean((posContext?.user as any)?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN') && (
         <div className="bg-gradient-to-br from-[#0b0f19] via-[#0f172a] to-[#1e1b4b] rounded-3xl border-2 border-indigo-500/30 p-6 sm:p-7 text-white shadow-2xl relative overflow-hidden mt-2">
           {/* Subtle Background Glow */}
           <div className="absolute top-0 right-0 w-96 h-96 bg-indigo-600/10 rounded-full blur-3xl pointer-events-none" />
@@ -1493,6 +1592,17 @@ const DashboardView = () => {
       {isOfflinePanelOpen && (
         <OfflineSyncPanel onClose={() => setIsOfflinePanelOpen(false)} />
       )}
+
+      {/* Cafe Self-Serve Setup Wizard Modal */}
+      <CafeSetupWizardModal
+        isOpen={isSetupWizardOpen}
+        onClose={() => setIsSetupWizardOpen(false)}
+        initialSettings={posContext?.settings}
+        onCompleted={() => {
+          posContext?.fetchSettings?.();
+          fetchAnalytics();
+        }}
+      />
 
     </div>
   );

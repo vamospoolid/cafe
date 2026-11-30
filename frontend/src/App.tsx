@@ -53,6 +53,7 @@ const SupplierView = React.lazy(() => import('./components/SupplierView'));
 const PurchaseOrderView = React.lazy(() => import('./components/PurchaseOrderView'));
 const WarehouseView = React.lazy(() => import('./components/WarehouseView'));
 const EmployeeLoanView = React.lazy(() => import('./components/EmployeeLoanView'));
+const AcceptInviteView = React.lazy(() => import('./components/AcceptInviteView'));
 const AuditLogView = React.lazy(() => import('./components/AuditLogView'));
 const LandingPageView = React.lazy(() => import('./components/LandingPageView'));
 const PlatformAdminLayout = React.lazy(() => import('./components/PlatformAdminLayout'));
@@ -122,7 +123,7 @@ const AppRoutes = () => {
             username: 'standalone',
             role: 'OWNER',
             tenantId: 'standalone',
-            businessType: license?.vertical || 'RETAIL',
+            businessType: license?.vertical || import.meta.env.VITE_STANDALONE_VERTICAL || localStorage.getItem('pos_business_type') || 'RETAIL',
             permissions: {
               canVoid: true,
               canDiscount: true,
@@ -241,7 +242,7 @@ const AppRoutes = () => {
               username: 'standalone',
               role: 'OWNER',
               tenantId: 'standalone',
-              businessType: licenseData.vertical || 'RETAIL',
+              businessType: licenseData.vertical || import.meta.env.VITE_STANDALONE_VERTICAL || localStorage.getItem('pos_business_type') || 'RETAIL',
               permissions: {
                 canVoid: true,
                 canDiscount: true,
@@ -281,6 +282,7 @@ const AppRoutes = () => {
           <Route path="/invoice/spk/:spkNumber" element={<PublicInvoiceView />} />
           <Route path="/invoice/:type/:id" element={<PublicInvoiceView />} />
           <Route path="/invoice/:id" element={<PublicInvoiceView />} />
+          <Route path="/invite" element={<AcceptInviteView />} />
           <Route path="*" element={<Navigate to={isPlatformLandingDomain ? "/" : "/login"} replace />} />
         </Routes>
         <CustomerSupportWidget />
@@ -302,7 +304,7 @@ const AppRoutes = () => {
             username: 'standalone',
             role: 'OWNER',
             tenantId: 'standalone',
-            businessType: licenseData.vertical || 'RETAIL',
+            businessType: licenseData.vertical || import.meta.env.VITE_STANDALONE_VERTICAL || localStorage.getItem('pos_business_type') || 'RETAIL',
             permissions: {
               canVoid: true,
               canDiscount: true,

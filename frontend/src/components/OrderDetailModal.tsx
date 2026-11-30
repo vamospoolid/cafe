@@ -7,6 +7,7 @@ import {
 import { POSContext } from '../context/POSContext';
 import { generateWhatsAppReceiptUrl } from '../utils/receiptFormatter';
 import { toast } from '../utils/alert';
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 
 interface OrderDetailModalProps {
   order: any;
@@ -318,7 +319,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                   isPaid: order.status === 'Paid'
                 };
                 const url = generateWhatsAppReceiptUrl(targetPhone, receiptData, posContext?.settings);
-                window.open(url, '_blank');
+                safeOpenExternalUrl(url);
                 toast('Tautan WhatsApp struk digital dibuka!', 'success');
               }}
               className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs flex items-center gap-1.5 border border-emerald-200 shadow-sm transition-all active:scale-95"

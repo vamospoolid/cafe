@@ -1,17 +1,19 @@
 import prisma from '../db';
 import { Router, Response } from 'express';
-import { authenticateToken, AuthRequest } from '../middlewares/authMiddleware';
+import { authenticateToken, requirePermission, requireRole, AuthRequest } from '../middlewares/authMiddleware';
+import { requireFeature } from '../middlewares/featureMiddleware';
 
 const router = Router();
 
-// Router-level fail-closed guard: all voucher operations require authentication & tenant context
+// Router-level fail-closed guard: all voucher operations require authentication, tenant context & crm.loyalty feature
 router.use(authenticateToken);
+router.use(requireFeature('crm.loyalty'));
 router.use((req: AuthRequest, res: Response, next) => {
   const tenantId = req.user?.tenantId;
   if (!tenantId) {
-    return res.status(400).json({ 
-      error: 'Tenant context tidak tersedia. Silakan login ulang.', 
-      code: 'MISSING_TENANT_CONTEXT' 
+    return res.status(400).json({
+      error: 'Tenant context tidak tersedia. Silakan login ulang.',
+      code: 'MISSING_TENANT_CONTEXT'
     });
   }
   next();
@@ -122,8 +124,8 @@ router.post('/validate', authenticateToken, async (req: AuthRequest, res: Respon
   }
 });
 
-// ─── POST /api/vouchers : Buat voucher baru ─────────────────────────────────
-router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
+// ─── POST /api/vouchers : Buat voucher baru (OWNER / ADMIN / MANAGER) ────────
+router.post('/', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'ADMIN', 'Admin', 'MANAGER', 'MANAJER'), requirePermission('pos.discount'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = req.user?.tenantId;
     const {
@@ -139,8 +141,36 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       status = 'Aktif'
     } = req.body;
 
-    if (!code || !amount) {
+    if (!code || amount === undefined || amount === null) {
       return res.status(400).json({ error: 'Kode voucher dan nominal diskon wajib diisi' });
+    }
+
+    const cleanType = type === 'FIXED' ? 'FIXED' : 'PERCENT';
+    const numAmount = Number(amount);
+    const numMinSpend = Number(minSpend) || 0;
+    const numMaxDiscount = maxDiscount !== undefined && maxDiscount !== null && String(maxDiscount) !== '' ? Number(maxDiscount) : null;
+    const numMaxUsage = maxUsage !== undefined && maxUsage !== null && String(maxUsage) !== '' ? Number(maxUsage) : null;
+
+    if (!Number.isFinite(numAmount) || numAmount <= 0) {
+      return res.status(400).json({ error: 'Nominal diskon voucher harus lebih dari 0.' });
+    }
+    if (cleanType === 'PERCENT' && numAmount > 100) {
+      return res.status(400).json({ error: 'Persentase diskon voucher tidak boleh melebihi 100%.' });
+    }
+    if (!Number.isFinite(numMinSpend) || numMinSpend < 0) {
+      return res.status(400).json({ error: 'Minimal belanja tidak boleh negatif.' });
+    }
+    if (numMaxDiscount !== null && (!Number.isFinite(numMaxDiscount) || numMaxDiscount <= 0)) {
+      return res.status(400).json({ error: 'Maksimal diskon harus lebih dari 0.' });
+    }
+    if (numMaxUsage !== null && (!Number.isInteger(numMaxUsage) || numMaxUsage <= 0)) {
+      return res.status(400).json({ error: 'Kuota maksimal penggunaan voucher harus bilangan bulat positif (> 0).' });
+    }
+
+    const parsedFrom = validFrom ? new Date(validFrom) : new Date();
+    const parsedUntil = validUntil ? new Date(validUntil) : null;
+    if (parsedUntil && parsedUntil.getTime() < parsedFrom.getTime()) {
+      return res.status(400).json({ error: 'Tanggal berakhir voucher tidak boleh lebih awal dari tanggal mulai.' });
     }
 
     const cleanCode = String(code).trim().toUpperCase();
@@ -159,13 +189,13 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
         tenantId,
         code: cleanCode,
         description: description ? String(description).trim() : null,
-        type: type === 'FIXED' ? 'FIXED' : 'PERCENT',
-        amount: Number(amount),
-        minSpend: Number(minSpend) || 0,
-        maxDiscount: maxDiscount ? Number(maxDiscount) : null,
-        validFrom: validFrom ? new Date(validFrom) : new Date(),
-        validUntil: validUntil ? new Date(validUntil) : null,
-        maxUsage: maxUsage ? Number(maxUsage) : null,
+        type: cleanType,
+        amount: numAmount,
+        minSpend: numMinSpend,
+        maxDiscount: numMaxDiscount,
+        validFrom: parsedFrom,
+        validUntil: parsedUntil,
+        maxUsage: numMaxUsage,
         status: status === 'Nonaktif' ? 'Nonaktif' : 'Aktif'
       }
     });
@@ -177,8 +207,8 @@ router.post('/', authenticateToken, async (req: AuthRequest, res: Response) => {
   }
 });
 
-// ─── PUT /api/vouchers/:id : Update voucher ─────────────────────────────────
-router.put('/:id', authenticateToken, async (req: AuthRequest, res: Response) => {
+// ─── PUT /api/vouchers/:id : Update voucher (OWNER / ADMIN / MANAGER) ───────
+router.put('/:id', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'ADMIN', 'Admin', 'MANAGER', 'MANAJER'), requirePermission('pos.discount'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = req.user?.tenantId;
     const { id } = req.params;
@@ -202,16 +232,45 @@ router.put('/:id', authenticateToken, async (req: AuthRequest, res: Response) =>
       return res.status(404).json({ error: 'Voucher tidak ditemukan' });
     }
 
+    const effectiveType = type !== undefined ? (type === 'FIXED' ? 'FIXED' : 'PERCENT') : voucher.type;
+    const effectiveAmount = amount !== undefined ? Number(amount) : voucher.amount;
+    if (!Number.isFinite(effectiveAmount) || effectiveAmount <= 0) {
+      return res.status(400).json({ error: 'Nominal diskon voucher harus lebih dari 0.' });
+    }
+    if (effectiveType === 'PERCENT' && effectiveAmount > 100) {
+      return res.status(400).json({ error: 'Persentase diskon voucher tidak boleh melebihi 100%.' });
+    }
+
     const updateData: any = {};
     if (description !== undefined) updateData.description = description;
-    if (type !== undefined) updateData.type = type === 'FIXED' ? 'FIXED' : 'PERCENT';
-    if (amount !== undefined) updateData.amount = Number(amount);
-    if (minSpend !== undefined) updateData.minSpend = Number(minSpend);
-    if (maxDiscount !== undefined) updateData.maxDiscount = maxDiscount ? Number(maxDiscount) : null;
+    if (type !== undefined) updateData.type = effectiveType;
+    if (amount !== undefined) updateData.amount = effectiveAmount;
+    if (minSpend !== undefined) {
+      const ms = Number(minSpend);
+      if (!Number.isFinite(ms) || ms < 0) return res.status(400).json({ error: 'Minimal belanja tidak boleh negatif.' });
+      updateData.minSpend = ms;
+    }
+    if (maxDiscount !== undefined) {
+      if (maxDiscount === null || String(maxDiscount) === '') {
+        updateData.maxDiscount = null;
+      } else {
+        const md = Number(maxDiscount);
+        if (!Number.isFinite(md) || md <= 0) return res.status(400).json({ error: 'Maksimal diskon harus lebih dari 0.' });
+        updateData.maxDiscount = md;
+      }
+    }
     if (validFrom !== undefined) updateData.validFrom = validFrom ? new Date(validFrom) : new Date();
     if (validUntil !== undefined) updateData.validUntil = validUntil ? new Date(validUntil) : null;
-    if (maxUsage !== undefined) updateData.maxUsage = maxUsage ? Number(maxUsage) : null;
-    if (status !== undefined) updateData.status = status;
+    if (maxUsage !== undefined) {
+      if (maxUsage === null || String(maxUsage) === '') {
+        updateData.maxUsage = null;
+      } else {
+        const mu = Number(maxUsage);
+        if (!Number.isInteger(mu) || mu <= 0) return res.status(400).json({ error: 'Kuota maksimal penggunaan voucher harus bilangan bulat positif (> 0).' });
+        updateData.maxUsage = mu;
+      }
+    }
+    if (status !== undefined) updateData.status = status === 'Nonaktif' ? 'Nonaktif' : 'Aktif';
 
     // Anti-IDOR: gunakan updateMany dengan { id, tenantId } bukan update dengan { id } saja
     if (!tenantId) {
@@ -234,8 +293,8 @@ router.put('/:id', authenticateToken, async (req: AuthRequest, res: Response) =>
   }
 });
 
-// ─── DELETE /api/vouchers/:id : Hapus voucher ───────────────────────────────
-router.delete('/:id', authenticateToken, async (req: AuthRequest, res: Response) => {
+// ─── DELETE /api/vouchers/:id : Hapus voucher (OWNER / ADMIN / MANAGER) ─────
+router.delete('/:id', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'ADMIN', 'Admin', 'MANAGER', 'MANAJER'), requirePermission('pos.discount'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = req.user?.tenantId;
     const { id } = req.params;

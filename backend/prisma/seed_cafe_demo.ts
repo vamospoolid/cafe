@@ -1048,14 +1048,14 @@ async function main() {
   // =============================================
   console.log('\n🪑 Membuat Denah Meja...');
   const tables = [
-    { tableNo: 'A1', name: 'Indoor - Dekat Jendela', capacity: 2, posX: 15, posY: 20, shape: 'square' },
-    { tableNo: 'A2', name: 'Indoor - Dekat Jendela', capacity: 2, posX: 35, posY: 20, shape: 'square' },
-    { tableNo: 'B1', name: 'Indoor - Tengah', capacity: 4, posX: 20, posY: 45, shape: 'circle' },
-    { tableNo: 'B2', name: 'Indoor - Tengah', capacity: 4, posX: 45, posY: 45, shape: 'circle' },
-    { tableNo: 'B3', name: 'Indoor - Tengah', capacity: 4, posX: 70, posY: 45, shape: 'circle' },
-    { tableNo: 'C1', name: 'Outdoor - Garden Area', capacity: 6, posX: 20, posY: 72, shape: 'square' },
-    { tableNo: 'C2', name: 'Outdoor - Garden Area', capacity: 6, posX: 55, posY: 72, shape: 'square' },
-    { tableNo: 'VIP-1', name: 'VIP Room (Private)', capacity: 8, posX: 80, posY: 25, shape: 'square' },
+    { tableNo: 'A1', name: 'Indoor - Dekat Jendela', capacity: 2, posX: 55.0, posY: 4.5, shape: 'square' },
+    { tableNo: 'A2', name: 'Indoor - Dekat Jendela', capacity: 2, posX: 3.0, posY: 26.5, shape: 'square' },
+    { tableNo: 'B1', name: 'Indoor - Tengah', capacity: 4, posX: 16.0, posY: 26.5, shape: 'circle' },
+    { tableNo: 'B2', name: 'Indoor - Tengah', capacity: 4, posX: 29.0, posY: 26.5, shape: 'circle' },
+    { tableNo: 'B3', name: 'Indoor - Tengah', capacity: 4, posX: 42.0, posY: 26.5, shape: 'circle' },
+    { tableNo: 'C1', name: 'Outdoor - Garden Area', capacity: 6, posX: 3.0, posY: 54.0, shape: 'square' },
+    { tableNo: 'C2', name: 'Outdoor - Garden Area', capacity: 6, posX: 16.0, posY: 54.0, shape: 'square' },
+    { tableNo: 'VIP-1', name: 'VIP Room (Private)', capacity: 8, posX: 73.0, posY: 26.5, shape: 'square' },
   ];
 
   for (const t of tables) {

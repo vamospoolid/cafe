@@ -15,6 +15,7 @@ import {
 import { usePOS } from '../../context/POSContext';
 import { toast } from '../../utils/alert';
 import { renderBarcodeSVG } from '../../utils/barcodeSvg';
+import { escapeHtml } from '../../utils/htmlSanitizer';
 
 interface ShelfTagPrinterModalProps {
   isOpen: boolean;
@@ -193,7 +194,7 @@ export const ShelfTagPrinterModal: React.FC<ShelfTagPrinterModalProps> = ({
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Label Rak Toko - ${storeName}</title>
+          <title>Label Rak Toko - ${escapeHtml(storeName)}</title>
           ${styles}
         </head>
         <body>

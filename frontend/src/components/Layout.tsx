@@ -6,19 +6,20 @@ import NotificationBell from './NotificationBell';
 import TenantOutletSwitcher from './TenantOutletSwitcher';
 import OpenShiftModal from './OpenShiftModal';
 import useSocket from '../hooks/useSocket';
-import { 
-  LayoutDashboard, 
-  ShoppingCart, 
-  Package, 
-  Tags, 
-  Truck, 
-  Users, 
-  Wallet, 
-  FileText, 
-  History, 
-  Clock, 
-  Calendar, 
-  Grid, 
+import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
+import {
+  LayoutDashboard,
+  ShoppingCart,
+  Package,
+  Tags,
+  Truck,
+  Users,
+  Wallet,
+  FileText,
+  History,
+  Clock,
+  Calendar,
+  Grid,
   QrCode,
   Layers,
   Bell,
@@ -55,6 +56,7 @@ import {
 import ActivationModal from './ActivationModal';
 import OfflineStatusBar from './OfflineStatusBar';
 import OfflineSyncPanel from './OfflineSyncPanel';
+import { toast } from '../utils/alert';
 
 const Layout = ({ children }: { children: React.ReactNode }) => {
   const [isCollapsed, setIsCollapsed] = useState(() => {
@@ -68,6 +70,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
   const [isActivationModalOpen, setIsActivationModalOpen] = useState(false);
   const [isOfflinePanelOpen, setIsOfflinePanelOpen] = useState(false);
   const [showLaundryAdvancedMenu, setShowLaundryAdvancedMenu] = useState(false);
+  const [renewingSubscription, setRenewingSubscription] = useState(false);
 
   // Periksa status aktivasi lisensi hardware saat booting (Electron Standalone)
   useEffect(() => {
@@ -208,12 +211,15 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
     try {
       const res = await fetch('/api/auth/switch-pin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(posContext?.token ? { Authorization: `Bearer ${posContext.token}` } : {})
+        },
         body: JSON.stringify({ pin: val })
       });
       const data = await res.json();
       if (res.ok) {
-        posContext?.login(data.user, data.token);
+        posContext?.login(data.user, data.token, data.refreshToken);
         setIsPinModalOpen(false);
         setPinInput('');
         window.location.reload();
@@ -245,26 +251,28 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
     setPinInput(prev => prev.slice(0, -1));
   };
 
-  const userRole = posContext?.user?.role || 'OWNER';
+  const userRole = posContext?.user?.role || '';
   const checkAccess = (allowedRoles: string[]) => {
-    if (!userRole) return true;
-    const roleUpper = String(userRole).toUpperCase();
-    // SuperAdmin, Owner, and Admin have universal access
+    if (!userRole) return false;
+    const roleUpper = String(userRole).trim().toUpperCase();
+    // SuperAdmin, Owner, Admin, dan Manager operasional memiliki akses back-office/operasional
     if (roleUpper === 'OWNER' || roleUpper === 'ADMIN' || roleUpper === 'SUPERADMIN') {
       return true;
     }
+    const isManager = roleUpper === 'MANAGER' || roleUpper === 'MANAJER';
     return allowedRoles.some(r => {
-      const ru = r.toUpperCase();
-      if (ru === 'ADMIN' && (roleUpper === 'ADMIN' || roleUpper === 'OWNER' || roleUpper === 'SUPERADMIN')) return true;
-      if (ru === 'KASIR' && (roleUpper === 'KASIR' || roleUpper === 'CASHIER' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
-      if (ru === 'DAPUR' && (roleUpper === 'DAPUR' || roleUpper === 'KITCHEN' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
-      if (ru === 'GUDANG' && (roleUpper === 'GUDANG' || roleUpper === 'WAREHOUSE' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
+      const ru = r.trim().toUpperCase();
+      if (ru === 'ADMIN' && (isManager || roleUpper === 'ADMIN' || roleUpper === 'OWNER' || roleUpper === 'SUPERADMIN')) return true;
+      if (ru === 'KASIR' && (isManager || roleUpper === 'KASIR' || roleUpper === 'CASHIER' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
+      if (ru === 'DAPUR' && (isManager || roleUpper === 'DAPUR' || roleUpper === 'KITCHEN' || roleUpper === 'BARISTA' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
+      if (ru === 'WAITER' && (isManager || roleUpper === 'WAITER' || roleUpper === 'PELAYAN' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
+      if (ru === 'GUDANG' && (isManager || roleUpper === 'GUDANG' || roleUpper === 'WAREHOUSE' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
       return ru === roleUpper;
     });
   };
 
   const renderPlanBadge = (featureKey: string, requiredPlan: 'GROWTH' | 'BUSINESS') => {
-    if (posContext?.user?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN' || posContext?.user?.username === 'developer') {
+    if (posContext?.user?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN') {
       return null;
     }
     const hasAccess = posContext?.hasFeature ? posContext.hasFeature(featureKey) : true;
@@ -272,10 +280,9 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
 
     const isGrowth = requiredPlan === 'GROWTH';
     return (
-      <span 
-        className={`plan-badge ml-auto inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full shrink-0 transition-all ${
-          isGrowth ? 'plan-badge-growth' : 'plan-badge-business'
-        }`}
+      <span
+        className={`plan-badge ml-auto inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full shrink-0 transition-all ${isGrowth ? 'plan-badge-growth' : 'plan-badge-business'
+          }`}
         title={`Fitur ini terkunci di paket Anda. Upgrade ke Paket ${isGrowth ? 'Growth' : 'Business'} untuk mengaktifkan.`}
       >
         <Lock size={10} className="shrink-0" />
@@ -285,7 +292,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
   };
 
   const renderMobileLock = (featureKey: string) => {
-    if (posContext?.user?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN' || posContext?.user?.username === 'developer') {
+    if (posContext?.user?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN') {
       return null;
     }
     const hasAccess = posContext?.hasFeature ? posContext.hasFeature(featureKey) : true;
@@ -320,8 +327,8 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                 </div>
               )}
             </div>
-            
-            <button 
+
+            <button
               type="button"
               onClick={toggleSidebar}
               className="sidebar-collapse-btn text-purple-300 hover:text-white hover:bg-white/10 p-1.5 rounded-lg transition-all"
@@ -330,54 +337,54 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
               {isCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
             </button>
           </div>
-        
+
           <nav className="nav-menu">
             {isLaundry ? (
               <>
                 {checkAccess(['Admin']) && (
-                  <NavLink to="/dashboard" title="Dashboard" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                  <NavLink to="/dashboard" title="Dashboard" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <LayoutDashboard size={20} className="shrink-0" />
                     <span>Dashboard</span>
                   </NavLink>
                 )}
                 {checkAccess(['Admin', 'Kasir']) && (
-                  <NavLink to="/pos" title="POS Laundry" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                  <NavLink to="/pos" title="POS Laundry" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <ShoppingCart size={20} className="shrink-0" />
                     <span>POS</span>
                   </NavLink>
                 )}
                 {checkAccess(['Admin', 'Kasir']) && (
-                  <NavLink to="/riwayat" title="Daftar Order Laundry" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                  <NavLink to="/riwayat" title="Daftar Order Laundry" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <ClipboardList size={20} className="shrink-0" />
                     <span>Order</span>
                   </NavLink>
                 )}
                 {checkAccess(['Admin', 'Kasir']) && (
-                  <NavLink to="/laundry-kanban" title="Produksi & Rak Cucian" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                  <NavLink to="/laundry-kanban" title="Produksi & Rak Cucian" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <Layers size={20} className="shrink-0 text-cyan-400" />
                     <span>Produksi</span>
                   </NavLink>
                 )}
                 {checkAccess(['Admin', 'Kasir']) && (
-                  <NavLink to="/crm" title="Pelanggan & Member Laundry" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                  <NavLink to="/crm" title="Pelanggan & Member Laundry" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <Users size={20} className="shrink-0" />
                     <span>Pelanggan</span>
                   </NavLink>
                 )}
                 {checkAccess(['Admin', 'Kasir']) && (
-                  <NavLink to="/laundry-kurir" title="Kurir Antar-Jemput & QRIS" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                  <NavLink to="/laundry-kurir" title="Kurir Antar-Jemput & QRIS" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <Bike size={20} className="shrink-0 text-blue-400" />
                     <span>Kurir</span>
                   </NavLink>
                 )}
                 {checkAccess(['Admin']) && (
-                  <NavLink to="/laporan" title="Laporan Finansial & Tonase Laundry" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                  <NavLink to="/laporan" title="Laporan Finansial & Tonase Laundry" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <FileText size={20} className="shrink-0" />
                     <span>Laporan</span>
                   </NavLink>
                 )}
                 {checkAccess(['Admin']) && (
-                  <NavLink to="/pengaturan" title="Pengaturan Laundry" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                  <NavLink to="/pengaturan" title="Pengaturan Laundry" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <Settings size={20} className="shrink-0" />
                     <span>Pengaturan</span>
                   </NavLink>
@@ -399,37 +406,37 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                 {(showLaundryAdvancedMenu || isCollapsed) && (
                   <>
                     {checkAccess(['Admin']) && (
-                      <NavLink to="/produk" title="Katalog Layanan Laundry" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <NavLink to="/produk" title="Katalog Layanan Laundry" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                         <Package size={18} className="shrink-0" />
                         <span>Katalog Layanan</span>
                       </NavLink>
                     )}
                     {checkAccess(['Admin', 'Kasir']) && (
-                      <NavLink to="/kas" title="Arus Kas / Petty Cash" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <NavLink to="/kas" title="Arus Kas / Petty Cash" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                         <Wallet size={18} className="shrink-0" />
                         <span>Kas &amp; Petty Cash</span>
                       </NavLink>
                     )}
                     {checkAccess(['Admin', 'Kasir']) && (
-                      <NavLink to="/shift" title="History Shift Kasir" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <NavLink to="/shift" title="History Shift Kasir" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                         <Clock size={18} className="shrink-0" />
                         <span>History Shift</span>
                       </NavLink>
                     )}
                     {checkAccess(['Admin']) && (
-                      <NavLink to="/gudang" title="Stok Deterjen & Parfum" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <NavLink to="/gudang" title="Stok Deterjen & Parfum" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                         <Boxes size={18} className="shrink-0" />
                         <span>Stok Deterjen</span>
                       </NavLink>
                     )}
                     {checkAccess(['Admin']) && (
-                      <NavLink to="/karyawan" title="Karyawan & Staf" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <NavLink to="/karyawan" title="Karyawan & Staf" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                         <Users size={18} className="shrink-0" />
                         <span>Karyawan</span>
                       </NavLink>
                     )}
                     {checkAccess(['Admin']) && (
-                      <NavLink to="/cabang" title="Cabang & Outlet" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <NavLink to="/cabang" title="Cabang & Outlet" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                         <Store size={18} className="shrink-0" />
                         <span>Cabang &amp; Outlet</span>
                       </NavLink>
@@ -448,8 +455,8 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                   </>
                 )}
 
-                {Boolean((posContext?.user as any)?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN' || (posContext?.user?.role === 'OWNER' && (posContext?.user?.username === 'admin' || posContext?.user?.username === 'ahmad')) || posContext?.user?.username === 'admin') && (
-                  <NavLink to="/platform-admin" title="Master SaaS Console" className={({isActive}) => `nav-item ${isActive ? 'active' : ''} text-indigo-400 hover:text-indigo-300 font-bold`}>
+                {Boolean((posContext?.user as any)?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN') && (
+                  <NavLink to="/platform-admin" title="Master SaaS Console" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''} text-indigo-400 hover:text-indigo-300 font-bold`}>
                     <Sliders size={20} className="shrink-0 text-indigo-400" />
                     <span>Master SaaS Console</span>
                   </NavLink>
@@ -457,265 +464,265 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
               </>
             ) : (
               <>
-            {checkAccess(['Admin']) && (
-              <NavLink to="/dashboard" title="Dashboard" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <LayoutDashboard size={20} className="shrink-0" />
-                <span>Dashboard</span>
-              </NavLink>
-            )}
-            {checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/pos" title={isRental ? "POS Sewa Busana" : "POS / Penjualan"} className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <ShoppingCart size={20} className="shrink-0" />
-                <span>{isRental ? 'POS Sewa Busana' : 'POS / Penjualan'}</span>
-              </NavLink>
-            )}
-            {isBengkel && checkAccess(['Admin', 'Kasir']) && (
-              <>
-                <NavLink to="/bengkel/board" title="Papan SPK (Servis)" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <Layers size={20} className="shrink-0 text-purple-400" />
-                  <span>Papan SPK (Servis)</span>
-                </NavLink>
-                <NavLink to="/bengkel/pengadaan" title="Pengadaan & Defecta" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <ClipboardList size={20} className="shrink-0 text-amber-400" />
-                  <span>Pengadaan Sparepart</span>
-                </NavLink>
-                <NavLink to="/bengkel/kendaraan" title="Riwayat Kendaraan" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <Car size={20} className="shrink-0 text-blue-400" />
-                  <span>Riwayat Kendaraan</span>
-                </NavLink>
-                <NavLink to="/bengkel/jasa" title="Katalog Jasa & Tarif" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <Wrench size={20} className="shrink-0 text-emerald-400" />
-                  <span>Katalog Jasa Servis</span>
-                </NavLink>
-                <NavLink to="/bengkel/mekanik" title="Mekanik & Komisi" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <Users size={20} className="shrink-0 text-indigo-400" />
-                  <span>Mekanik &amp; Komisi</span>
-                </NavLink>
-                <NavLink to="/bengkel/invoices" title="Invoice B2B / Faktur" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <FileText size={20} className="shrink-0 text-violet-400" />
-                  <span>Invoice B2B</span>
-                </NavLink>
-              </>
-            )}
-            {isRetail && checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/retail/surat-jalan" title="Surat Jalan & Armada" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Truck size={20} className="shrink-0 text-purple-400" />
-                <span>Surat Jalan (DO)</span>
-              </NavLink>
-            )}
-            {isRental && checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/rental-calendar" title="Kalender Sewa" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Calendar size={20} className="shrink-0 text-amber-400" />
-                <span>Kalender Sewa</span>
-              </NavLink>
-            )}
-            {isRental && checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/rental-kanban" title="Papan Status Sewa" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Layers size={20} className="shrink-0 text-amber-400" />
-                <span>Status Sewa (Kanban)</span>
-              </NavLink>
-            )}
-            {isRental && checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/rental-inventory" title="Inventaris Busana" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Shirt size={20} className="shrink-0 text-yellow-400" />
-                <span>Inventaris Busana</span>
-              </NavLink>
-            )}
-            {isKDSEnabled && checkAccess(['Admin', 'Dapur']) && (
-              <NavLink to="/kds" title="Dapur (KDS)" className={({isActive}) => `nav-item relative ${isActive ? 'active' : ''}`}>
-                <ChefHat size={20} className="shrink-0" />
-                <span>Dapur (KDS)</span>
-                {kdsCount > 0 && (
-                  <span className="badge-count" style={{ 
-                    backgroundColor: '#ef4444', 
-                    color: 'white', 
-                    fontSize: '0.7rem', 
-                    fontWeight: 800, 
-                    padding: '2px 6px', 
-                    borderRadius: '9999px',
-                    marginLeft: 'auto',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    minWidth: '18px',
-                    height: '18px',
-                    lineHeight: 1
-                  }}>
-                    {kdsCount}
-                  </span>
-                )}
-              </NavLink>
-            )}
-            {!isRental && checkAccess(['Admin']) && (
-              <NavLink to="/produk" title={profile.itemTerm || 'Produk'} className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Package size={20} className="shrink-0" />
-                <span>{profile.itemTerm || 'Produk'}</span>
-              </NavLink>
-            )}
-            {isCafe && checkAccess(['Admin']) && (
-              <NavLink to="/ai-menu-studio" title="Scan Menu AI Studio" className={({isActive}) => `nav-item relative ${isActive ? 'active' : ''}`}>
-                <Sparkles size={20} className="shrink-0 text-amber-400" />
-                <span>Scan Menu AI</span>
-                <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-gradient-to-r from-amber-500 to-indigo-600 text-white ml-auto shadow-xs">
-                  AI
-                </span>
-              </NavLink>
-            )}
-            {profile.enableTables && isCafe && checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/reservasi" title="Reservasi" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Calendar size={20} className="shrink-0" />
-                <span>Reservasi</span>
-              </NavLink>
-            )}
-            {isLaundry && checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/laundry-kanban" title="Papan Status Cucian & Rak" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Layers size={20} className="shrink-0 text-cyan-400" />
-                <span>Papan Status Cucian</span>
-              </NavLink>
-            )}
-            {profile.enableTables && isCafe && checkAccess(['Admin', 'Kasir', 'Dapur']) && (
-              <NavLink to="/meja" title={profile.tableTerm || 'Nomor Meja'} className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Grid size={20} className="shrink-0" />
-                <span>{profile.tableTerm || 'Nomor Meja'}</span>
-              </NavLink>
-            )}
-            {profile.enableTables && isCafe && checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/qrcode" title="Generate QR Code" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <QrCode size={20} className="shrink-0" />
-                <span>Generate QR Code</span>
-              </NavLink>
-            )}
-            {checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/kas" title="Arus Kas / Petty Cash" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Wallet size={20} className="shrink-0" />
-                <span>Arus Kas / Petty Cash</span>
-              </NavLink>
-            )}
-
-            {/* Group Pembelian */}
-            {checkAccess(['Admin', 'Dapur']) && (
-              <>
-                <div className="sidebar-section-title">
-                  <span>Pembelian</span>
-                </div>
-                <NavLink to="/supplier" title="Supplier" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <Truck size={20} className="shrink-0" />
-                  <span>Supplier</span>
-                </NavLink>
-                {localStorage.getItem('feature_enable_po') === 'true' && (
-                  <NavLink to="/purchase-order" title="Purchase Order" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                    <ClipboardList size={20} className="shrink-0" />
-                    <span>Purchase Order</span>
-                    {renderPlanBadge('warehouse.management', 'BUSINESS')}
+                {checkAccess(['Admin']) && (
+                  <NavLink to="/dashboard" title="Dashboard" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <LayoutDashboard size={20} className="shrink-0" />
+                    <span>Dashboard</span>
                   </NavLink>
                 )}
-                <NavLink to="/gudang" title="Gudang Pusat" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <Boxes size={20} className="shrink-0" />
-                  <span>Gudang Pusat</span>
-                  {renderPlanBadge('warehouse.management', 'BUSINESS')}
-                </NavLink>
-                {isCafe && posContext?.settings && (posContext.settings as any).ingredientTrackingEnabled && (
-                  <NavLink to="/bahan-baku" title="Bahan Baku" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                    <PackageSearch size={20} className="shrink-0" />
-                    <span>Bahan Baku</span>
+                {checkAccess(['Admin', 'Kasir', 'Waiter']) && (
+                  <NavLink to="/pos" title={isRental ? "POS Sewa Busana" : "POS / Penjualan"} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <ShoppingCart size={20} className="shrink-0" />
+                    <span>{isRental ? 'POS Sewa Busana' : 'POS / Penjualan'}</span>
                   </NavLink>
                 )}
-              </>
-            )}
-
-            <div className="sidebar-section-title">
-              <span>SDM</span>
-            </div>
-
-            {checkAccess(['Admin']) && (
-              <NavLink to="/karyawan" title="Pengguna & Karyawan" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Users size={20} className="shrink-0" />
-                <span>Pengguna & Karyawan</span>
-              </NavLink>
-            )}
-            {checkAccess(['Admin']) && (
-              <NavLink to="/crm" title="CRM & Member" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Award size={20} className="shrink-0" />
-                <span>CRM & Member</span>
-                {renderPlanBadge('crm.loyalty', 'GROWTH')}
-              </NavLink>
-            )}
-            {checkAccess(['Admin']) && (
-              <NavLink to="/absensi" title="Absensi Karyawan" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Fingerprint size={20} className="shrink-0" />
-                <span>Absensi Karyawan</span>
-                {renderPlanBadge('hr.attendance', 'GROWTH')}
-              </NavLink>
-            )}
-            {checkAccess(['Admin']) && (
-              <NavLink to="/kasbon" title="Kasbon Karyawan" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <CreditCard size={20} className="shrink-0" />
-                <span>Kasbon Karyawan</span>
-                {renderPlanBadge('finance.loans', 'BUSINESS')}
-              </NavLink>
-            )}
-            {checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/riwayat" title="Riwayat Transaksi" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <History size={20} className="shrink-0" />
-                <span>Riwayat Transaksi</span>
-              </NavLink>
-            )}
-            {checkAccess(['Admin', 'Kasir']) && (
-              <NavLink to="/shift" title="History Shift" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <Clock size={20} className="shrink-0" />
-                <span>History Shift</span>
-              </NavLink>
-            )}
-            {checkAccess(['Admin']) && (
-              <NavLink to="/laporan" title="Laporan" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                <FileText size={20} className="shrink-0" />
-                <span>Laporan</span>
-              </NavLink>
-            )}
-            
-            {checkAccess(['Admin']) && (
-              <>
-                <div className="sidebar-section-divider"></div>
-                <NavLink to="/audit-log" title="Audit Trail Log" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <ShieldAlert size={20} className="shrink-0" />
-                  <span>Audit Trail Log</span>
-                </NavLink>
-                <NavLink to="/pengaturan" title="Pengaturan Sistem" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <Settings size={20} className="shrink-0" />
-                  <span>Pengaturan Sistem</span>
-                </NavLink>
-                <NavLink to="/cabang" title="Cabang & Tenant Hub" className={({isActive}) => `nav-item ${isActive ? 'active' : ''}`}>
-                  <Store size={20} className="shrink-0" />
-                  <span>Cabang &amp; Tenant Hub</span>
-                  {renderPlanBadge('multi_outlet', 'BUSINESS')}
-                </NavLink>
-
-                {/* Direct Shortcut to Offline & Sync Hub */}
-                <button
-                  type="button"
-                  onClick={() => setIsOfflinePanelOpen(true)}
-                  title="Pusat Mode Offline & Sinkronisasi"
-                  className="nav-item text-amber-300 hover:text-amber-200 w-full text-left flex items-center justify-between cursor-pointer"
-                >
-                  <div className="flex items-center gap-3">
-                    <Wifi size={20} className="shrink-0 text-amber-400" />
-                    <span>Mode Offline &amp; Sync</span>
-                  </div>
-                  {Boolean(posContext?.offlineQueueCount && posContext.offlineQueueCount > 0) && (
-                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-slate-950">
-                      {posContext?.offlineQueueCount}
+                {isBengkel && checkAccess(['Admin', 'Kasir']) && (
+                  <>
+                    <NavLink to="/bengkel/board" title="Papan SPK (Servis)" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <Layers size={20} className="shrink-0 text-purple-400" />
+                      <span>Papan SPK (Servis)</span>
+                    </NavLink>
+                    <NavLink to="/bengkel/pengadaan" title="Pengadaan & Defecta" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <ClipboardList size={20} className="shrink-0 text-amber-400" />
+                      <span>Pengadaan Sparepart</span>
+                    </NavLink>
+                    <NavLink to="/bengkel/kendaraan" title="Riwayat Kendaraan" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <Car size={20} className="shrink-0 text-blue-400" />
+                      <span>Riwayat Kendaraan</span>
+                    </NavLink>
+                    <NavLink to="/bengkel/jasa" title="Katalog Jasa & Tarif" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <Wrench size={20} className="shrink-0 text-emerald-400" />
+                      <span>Katalog Jasa Servis</span>
+                    </NavLink>
+                    <NavLink to="/bengkel/mekanik" title="Mekanik & Komisi" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <Users size={20} className="shrink-0 text-indigo-400" />
+                      <span>Mekanik &amp; Komisi</span>
+                    </NavLink>
+                    <NavLink to="/bengkel/invoices" title="Invoice B2B / Faktur" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <FileText size={20} className="shrink-0 text-violet-400" />
+                      <span>Invoice B2B</span>
+                    </NavLink>
+                  </>
+                )}
+                {isRetail && checkAccess(['Admin', 'Kasir']) && (
+                  <NavLink to="/retail/surat-jalan" title="Surat Jalan & Armada" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Truck size={20} className="shrink-0 text-purple-400" />
+                    <span>Surat Jalan (DO)</span>
+                  </NavLink>
+                )}
+                {isRental && checkAccess(['Admin', 'Kasir']) && (
+                  <NavLink to="/rental-calendar" title="Kalender Sewa" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Calendar size={20} className="shrink-0 text-amber-400" />
+                    <span>Kalender Sewa</span>
+                  </NavLink>
+                )}
+                {isRental && checkAccess(['Admin', 'Kasir']) && (
+                  <NavLink to="/rental-kanban" title="Papan Status Sewa" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Layers size={20} className="shrink-0 text-amber-400" />
+                    <span>Status Sewa (Kanban)</span>
+                  </NavLink>
+                )}
+                {isRental && checkAccess(['Admin', 'Kasir']) && (
+                  <NavLink to="/rental-inventory" title="Inventaris Busana" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Shirt size={20} className="shrink-0 text-yellow-400" />
+                    <span>Inventaris Busana</span>
+                  </NavLink>
+                )}
+                {isKDSEnabled && checkAccess(['Admin', 'Dapur', 'Waiter']) && (
+                  <NavLink to="/kds" title="Dapur (KDS)" className={({ isActive }) => `nav-item relative ${isActive ? 'active' : ''}`}>
+                    <ChefHat size={20} className="shrink-0" />
+                    <span>Dapur (KDS)</span>
+                    {kdsCount > 0 && (
+                      <span className="badge-count" style={{
+                        backgroundColor: '#ef4444',
+                        color: 'white',
+                        fontSize: '0.7rem',
+                        fontWeight: 800,
+                        padding: '2px 6px',
+                        borderRadius: '9999px',
+                        marginLeft: 'auto',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        minWidth: '18px',
+                        height: '18px',
+                        lineHeight: 1
+                      }}>
+                        {kdsCount}
+                      </span>
+                    )}
+                  </NavLink>
+                )}
+                {!isRental && checkAccess(['Admin']) && (
+                  <NavLink to="/produk" title={profile.itemTerm || 'Produk'} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Package size={20} className="shrink-0" />
+                    <span>{profile.itemTerm || 'Produk'}</span>
+                  </NavLink>
+                )}
+                {isCafe && checkAccess(['Admin']) && (
+                  <NavLink to="/ai-menu-studio" title="Scan Menu AI Studio" className={({ isActive }) => `nav-item relative ${isActive ? 'active' : ''}`}>
+                    <Sparkles size={20} className="shrink-0 text-amber-400" />
+                    <span>Scan Menu AI</span>
+                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-gradient-to-r from-amber-500 to-indigo-600 text-white ml-auto shadow-xs">
+                      AI
                     </span>
-                  )}
-                </button>
-
-                {Boolean((posContext?.user as any)?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN' || (posContext?.user?.role === 'OWNER' && (posContext?.user?.username === 'admin' || posContext?.user?.username === 'ahmad')) || posContext?.user?.username === 'admin') && (
-                  <NavLink to="/platform-admin" title="Master SaaS Console" className={({isActive}) => `nav-item ${isActive ? 'active' : ''} text-indigo-400 hover:text-indigo-300 font-bold`}>
-                    <Sliders size={20} className="shrink-0 text-indigo-400" />
-                    <span>Master SaaS Console</span>
                   </NavLink>
                 )}
-              </>
-            )}
+                {profile.enableTables && isCafe && checkAccess(['Admin', 'Kasir', 'Waiter']) && (
+                  <NavLink to="/reservasi" title="Reservasi" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Calendar size={20} className="shrink-0" />
+                    <span>Reservasi</span>
+                  </NavLink>
+                )}
+                {isLaundry && checkAccess(['Admin', 'Kasir']) && (
+                  <NavLink to="/laundry-kanban" title="Papan Status Cucian & Rak" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Layers size={20} className="shrink-0 text-cyan-400" />
+                    <span>Papan Status Cucian</span>
+                  </NavLink>
+                )}
+                {profile.enableTables && isCafe && checkAccess(['Admin', 'Kasir', 'Dapur', 'Waiter']) && (
+                  <NavLink to="/meja" title={profile.tableTerm || 'Nomor Meja'} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Grid size={20} className="shrink-0" />
+                    <span>{profile.tableTerm || 'Nomor Meja'}</span>
+                  </NavLink>
+                )}
+                {profile.enableTables && isCafe && checkAccess(['Admin', 'Kasir']) && (
+                  <NavLink to="/qrcode" title="Generate QR Code" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <QrCode size={20} className="shrink-0" />
+                    <span>Generate QR Code</span>
+                  </NavLink>
+                )}
+                {checkAccess(['Admin', 'Kasir']) && (
+                  <NavLink to="/kas" title="Arus Kas / Petty Cash" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Wallet size={20} className="shrink-0" />
+                    <span>Arus Kas / Petty Cash</span>
+                  </NavLink>
+                )}
+
+                {/* Group Pembelian */}
+                {checkAccess(['Admin', 'Dapur']) && (
+                  <>
+                    <div className="sidebar-section-title">
+                      <span>Pembelian</span>
+                    </div>
+                    <NavLink to="/supplier" title="Supplier" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <Truck size={20} className="shrink-0" />
+                      <span>Supplier</span>
+                    </NavLink>
+                    {localStorage.getItem('feature_enable_po') === 'true' && (
+                      <NavLink to="/purchase-order" title="Purchase Order" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <ClipboardList size={20} className="shrink-0" />
+                        <span>Purchase Order</span>
+                        {renderPlanBadge('warehouse.management', 'BUSINESS')}
+                      </NavLink>
+                    )}
+                    <NavLink to="/gudang" title="Gudang Pusat" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <Boxes size={20} className="shrink-0" />
+                      <span>Gudang Pusat</span>
+                      {renderPlanBadge('warehouse.management', 'BUSINESS')}
+                    </NavLink>
+                    {isCafe && posContext?.settings && (posContext.settings as any).ingredientTrackingEnabled && (
+                      <NavLink to="/bahan-baku" title="Bahan Baku" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <PackageSearch size={20} className="shrink-0" />
+                        <span>Bahan Baku</span>
+                      </NavLink>
+                    )}
+                  </>
+                )}
+
+                <div className="sidebar-section-title">
+                  <span>SDM</span>
+                </div>
+
+                {checkAccess(['Admin']) && (
+                  <NavLink to="/karyawan" title="Pengguna & Karyawan" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Users size={20} className="shrink-0" />
+                    <span>Pengguna & Karyawan</span>
+                  </NavLink>
+                )}
+                {checkAccess(['Admin']) && (
+                  <NavLink to="/crm" title="CRM & Member" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Award size={20} className="shrink-0" />
+                    <span>CRM & Member</span>
+                    {renderPlanBadge('crm.loyalty', 'GROWTH')}
+                  </NavLink>
+                )}
+                {checkAccess(['Admin']) && (
+                  <NavLink to="/absensi" title="Absensi Karyawan" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Fingerprint size={20} className="shrink-0" />
+                    <span>Absensi Karyawan</span>
+                    {renderPlanBadge('hr.attendance', 'GROWTH')}
+                  </NavLink>
+                )}
+                {checkAccess(['Admin']) && (
+                  <NavLink to="/kasbon" title="Kasbon Karyawan" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <CreditCard size={20} className="shrink-0" />
+                    <span>Kasbon Karyawan</span>
+                    {renderPlanBadge('finance.loans', 'BUSINESS')}
+                  </NavLink>
+                )}
+                {checkAccess(['Admin', 'Kasir']) && (
+                  <NavLink to="/riwayat" title="Riwayat Transaksi" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <History size={20} className="shrink-0" />
+                    <span>Riwayat Transaksi</span>
+                  </NavLink>
+                )}
+                {checkAccess(['Admin', 'Kasir']) && (
+                  <NavLink to="/shift" title="History Shift" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <Clock size={20} className="shrink-0" />
+                    <span>History Shift</span>
+                  </NavLink>
+                )}
+                {checkAccess(['Admin']) && (
+                  <NavLink to="/laporan" title="Laporan" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                    <FileText size={20} className="shrink-0" />
+                    <span>Laporan</span>
+                  </NavLink>
+                )}
+
+                {checkAccess(['Admin']) && (
+                  <>
+                    <div className="sidebar-section-divider"></div>
+                    <NavLink to="/audit-log" title="Audit Trail Log" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <ShieldAlert size={20} className="shrink-0" />
+                      <span>Audit Trail Log</span>
+                    </NavLink>
+                    <NavLink to="/pengaturan" title="Pengaturan Sistem" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <Settings size={20} className="shrink-0" />
+                      <span>Pengaturan Sistem</span>
+                    </NavLink>
+                    <NavLink to="/cabang" title="Cabang & Tenant Hub" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                      <Store size={20} className="shrink-0" />
+                      <span>Cabang &amp; Tenant Hub</span>
+                      {renderPlanBadge('multi_outlet', 'BUSINESS')}
+                    </NavLink>
+
+                    {/* Direct Shortcut to Offline & Sync Hub */}
+                    <button
+                      type="button"
+                      onClick={() => setIsOfflinePanelOpen(true)}
+                      title="Pusat Mode Offline & Sinkronisasi"
+                      className="nav-item text-amber-300 hover:text-amber-200 w-full text-left flex items-center justify-between cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3">
+                        <Wifi size={20} className="shrink-0 text-amber-400" />
+                        <span>Mode Offline &amp; Sync</span>
+                      </div>
+                      {Boolean(posContext?.offlineQueueCount && posContext.offlineQueueCount > 0) && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-slate-950">
+                          {posContext?.offlineQueueCount}
+                        </span>
+                      )}
+                    </button>
+
+                    {Boolean((posContext?.user as any)?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN') && (
+                      <NavLink to="/platform-admin" title="Master SaaS Console" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''} text-indigo-400 hover:text-indigo-300 font-bold`}>
+                        <Sliders size={20} className="shrink-0 text-indigo-400" />
+                        <span>Master SaaS Console</span>
+                      </NavLink>
+                    )}
+                  </>
+                )}
               </>
             )}
           </nav>
@@ -741,7 +748,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
           <div className="flex items-center gap-3">
             {!isMobile ? (
               <>
-                <button 
+                <button
                   type="button"
                   className="icon-btn hover:bg-slate-100 p-2 rounded-xl text-slate-600 hover:text-indigo-600 transition-colors"
                   onClick={toggleSidebar}
@@ -771,13 +778,13 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                 <div className="flex flex-col min-w-0">
                   <h1 className="text-base font-extrabold text-slate-900 leading-tight truncate">{pageTitle}</h1>
                   <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider truncate mt-0.5">
-                    {posContext?.settings?.storeName || 'VAMOS POOL & CAFE'}
+                    {posContext?.settings?.storeName || 'Outlet Kasir'}
                   </span>
                 </div>
               </div>
             )}
           </div>
-          
+
           <div className="topbar-actions flex items-center gap-2 sm:gap-3">
             {/* Shift Kasir Quick Widget */}
             {posContext?.activeShift ? (
@@ -816,20 +823,18 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             <button
               type="button"
               onClick={() => setIsOfflinePanelOpen(true)}
-              className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-full select-none shadow-xs transition-all active:scale-95 cursor-pointer ${
-                posContext?.isOnline
-                  ? (posContext?.offlineQueueCount && posContext.offlineQueueCount > 0)
-                    ? 'text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300'
-                    : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
-                  : 'text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-300 animate-pulse'
-              }`}
+              className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-full select-none shadow-xs transition-all active:scale-95 cursor-pointer ${posContext?.isOnline
+                ? (posContext?.offlineQueueCount && posContext.offlineQueueCount > 0)
+                  ? 'text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-300'
+                  : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+                : 'text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-300 animate-pulse'
+                }`}
               title="Status Jaringan & Antrean Transaksi - Klik untuk buka Pusat Sinkronisasi Offline"
             >
-              <span className={`w-2 h-2 rounded-full ${
-                posContext?.isOnline
-                  ? (posContext?.offlineQueueCount && posContext.offlineQueueCount > 0) ? 'bg-amber-500' : 'bg-emerald-500'
-                  : 'bg-rose-500'
-              }`} />
+              <span className={`w-2 h-2 rounded-full ${posContext?.isOnline
+                ? (posContext?.offlineQueueCount && posContext.offlineQueueCount > 0) ? 'bg-amber-500' : 'bg-emerald-500'
+                : 'bg-rose-500'
+                }`} />
               <span className="flex items-center gap-1">
                 {posContext?.isOnline ? (
                   posContext?.offlineQueueCount && posContext.offlineQueueCount > 0
@@ -840,7 +845,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                 )}
               </span>
             </button>
-            
+
             <NotificationBell />
 
             {/* Quick Logout Button (Selalu Tampak di Header) */}
@@ -853,8 +858,8 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
               <LogOut size={15} className="text-rose-500" />
               <span className="hidden sm:inline">Keluar</span>
             </button>
-            
-            <div 
+
+            <div
               className="user-profile relative cursor-pointer hover:bg-gray-100/80 rounded-xl p-1 sm:px-2 transition-colors select-none"
               onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
             >
@@ -870,16 +875,15 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                   <ChevronDown size={16} className={`text-muted transition-transform duration-200 ${isUserMenuOpen ? 'rotate-180' : ''}`} />
                 </>
               )}
-              
+
               {/* Dropdown Menu (Click & Hover Support) */}
-              <div className={`absolute right-0 top-full mt-1.5 w-56 bg-white rounded-2xl shadow-xl border border-slate-100 transition-all z-50 overflow-hidden ${
-                isUserMenuOpen ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'
-              }`}>
+              <div className={`absolute right-0 top-full mt-1.5 w-56 bg-white rounded-2xl shadow-xl border border-slate-100 transition-all z-50 overflow-hidden ${isUserMenuOpen ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'
+                }`}>
                 <div className="px-4 py-3 bg-slate-50 border-b border-slate-100">
                   <p className="text-xs font-extrabold text-slate-900 truncate">{posContext?.user?.name || posContext?.user?.username}</p>
                   <p className="text-[10px] text-indigo-600 font-bold uppercase tracking-wider mt-0.5">{posContext?.user?.role || 'Staff'}</p>
                 </div>
-                {Boolean((posContext?.user as any)?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN' || (posContext?.user?.role === 'OWNER' && (posContext?.user?.username === 'admin' || posContext?.user?.username === 'ahmad')) || posContext?.user?.username === 'admin') && (
+                {Boolean((posContext?.user as any)?.isPlatformAdmin || posContext?.user?.role === 'SUPERADMIN') && (
                   <NavLink
                     to="/platform-admin"
                     onClick={() => setIsUserMenuOpen(false)}
@@ -889,14 +893,14 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                     <span>Master SaaS Console</span>
                   </NavLink>
                 )}
-                <button 
+                <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); setIsUserMenuOpen(false); setIsPinModalOpen(true); }}
                   className="w-full text-left px-4 py-2.5 text-xs text-slate-700 hover:bg-slate-50 font-bold transition-colors border-b border-slate-100 flex items-center gap-2.5 cursor-pointer"
                 >
                   <Fingerprint size={16} className="text-indigo-600" /> Ganti Kasir (PIN Cepat)
                 </button>
-                <button 
+                <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); setIsUserMenuOpen(false); setIsOfflinePanelOpen(true); }}
                   className="w-full text-left px-4 py-2.5 text-xs text-amber-700 hover:bg-amber-50 font-bold transition-colors border-b border-slate-100 flex items-center justify-between cursor-pointer"
@@ -910,14 +914,14 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                     </span>
                   )}
                 </button>
-                <button 
+                <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); setIsUserMenuOpen(false); setIsActivationModalOpen(true); }}
                   className="w-full text-left px-4 py-2.5 text-xs text-purple-700 hover:bg-purple-50 font-bold transition-colors border-b border-slate-100 flex items-center gap-2.5 cursor-pointer"
                 >
                   <Key size={16} className="text-purple-600" /> Aktivasi Lisensi Beli-Putus
                 </button>
-                <button 
+                <button
                   type="button"
                   onClick={(e) => { e.stopPropagation(); setIsUserMenuOpen(false); posContext?.logout(); }}
                   className="w-full text-left px-4 py-2.5 text-xs text-rose-600 hover:bg-rose-50 font-bold transition-colors flex items-center gap-2.5 cursor-pointer"
@@ -928,12 +932,65 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             </div>
           </div>
         </header>
-        
+
         <OfflineStatusBar />
 
-        <div className={`page-content flex-1 min-h-0 w-full flex flex-col ${
-          isPOSPage ? 'overflow-hidden pb-[62px] md:pb-0' : 'overflow-y-auto overflow-x-hidden pb-24 md:pb-0'
-        }`} style={{ WebkitOverflowScrolling: 'touch' }}>
+        {posContext?.subscriptionStatus?.isReadOnly && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-amber-900 font-semibold">
+              <ShieldAlert size={16} className="text-amber-600 shrink-0" />
+              <span>
+                <strong>Mode Baca-Saja (Read-Only):</strong>{' '}
+                {posContext.subscriptionStatus.message ||
+                  `Masa aktif paket ${posContext.subscriptionStatus.planName || ''} telah berakhir. Anda masih dapat melihat & mengekspor data, tetapi pembuatan transaksi/perubahan sementara dinonaktifkan.`}
+              </span>
+            </div>
+            {checkAccess(['Admin']) && (
+              <button
+                type="button"
+                disabled={renewingSubscription}
+                onClick={async () => {
+                  setRenewingSubscription(true);
+                  try {
+                    const res = await fetch('/api/payments/saas/create-invoice', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${posContext?.token || ''}`
+                      },
+                      body: JSON.stringify({
+                        planCode: posContext?.subscriptionStatus?.planCode || 'STARTER',
+                        billingCycle: 'MONTHLY'
+                      })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (res.ok) {
+                      const redirectUrl = data.snapRedirectUrl || data.redirectUrl || data.invoice?.snapRedirectUrl;
+                      if (redirectUrl) {
+                        toast(`Invoice ${data.invoice?.invoiceNumber || ''} dibuat. Membuka halaman pembayaran...`, 'success');
+                        safeOpenExternalUrl(redirectUrl);
+                      } else {
+                        toast(`Tagihan langganan ${data.invoice?.invoiceNumber || ''} berhasil dibuat. Silakan selesaikan pembayaran pada menu Billing.`, 'success');
+                      }
+                    } else {
+                      toast(data.error || 'Gagal membuat invoice perpanjangan langganan.', 'error');
+                    }
+                  } catch {
+                    toast('Gagal menghubungi server untuk membuat invoice langganan.', 'error');
+                  } finally {
+                    setRenewingSubscription(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-bold shadow-2xs transition-colors cursor-pointer shrink-0"
+              >
+                {renewingSubscription ? 'Memproses...' : 'Perpanjang Langganan'}
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className={`page-content flex-1 min-h-0 w-full flex flex-col ${isPOSPage ? 'overflow-hidden pb-[62px] md:pb-0' : 'overflow-y-auto overflow-x-hidden pb-24 md:pb-0'
+          }`} style={{ WebkitOverflowScrolling: 'touch' }}>
           {children}
         </div>
       </main>
@@ -945,20 +1002,19 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             <div className="w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center mb-4">
               <Fingerprint size={24} />
             </div>
-            
+
             <h3 className="text-base font-bold text-slate-800">Ganti Kasir Cepat</h3>
             <p className="text-[11px] text-slate-400 mt-1 mb-4 text-center">Masukkan 6 digit PIN kasir Anda untuk bertukar sesi dengan cepat.</p>
 
             {/* PIN Dots Display */}
             <div className="flex gap-3 my-4">
               {[...Array(6)].map((_, i) => (
-                <div 
-                  key={i} 
-                  className={`w-3.5 h-3.5 rounded-full border-2 transition-all ${
-                    i < pinInput.length 
-                      ? 'bg-indigo-600 border-indigo-600 scale-110 shadow-sm' 
-                      : 'border-slate-200 bg-slate-50'
-                  }`}
+                <div
+                  key={i}
+                  className={`w-3.5 h-3.5 rounded-full border-2 transition-all ${i < pinInput.length
+                    ? 'bg-indigo-600 border-indigo-600 scale-110 shadow-sm'
+                    : 'border-slate-200 bg-slate-50'
+                    }`}
                 ></div>
               ))}
             </div>
@@ -1049,23 +1105,20 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             <NavLink
               to="/dashboard"
               className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-2xl transition-all active:scale-90 ${
-                  isActive
-                    ? 'text-emerald-700'
-                    : 'text-slate-400'
+                `flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-2xl transition-all active:scale-90 ${isActive
+                  ? 'text-emerald-700'
+                  : 'text-slate-400'
                 }`
               }
             >
               {({ isActive }) => (
                 <>
-                  <div className={`flex items-center justify-center rounded-2xl transition-all ${
-                    isActive ? 'bg-emerald-100 px-4 py-1' : 'px-4 py-1'
-                  }`}>
+                  <div className={`flex items-center justify-center rounded-2xl transition-all ${isActive ? 'bg-emerald-100 px-4 py-1' : 'px-4 py-1'
+                    }`}>
                     <LayoutGrid size={22} strokeWidth={isActive ? 2.5 : 2} />
                   </div>
-                  <span className={`text-[11px] leading-none transition-all ${
-                    isActive ? 'font-bold' : 'font-medium'
-                  }`}>Home</span>
+                  <span className={`text-[11px] leading-none transition-all ${isActive ? 'font-bold' : 'font-medium'
+                    }`}>Home</span>
                 </>
               )}
             </NavLink>
@@ -1074,18 +1127,16 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             <NavLink
               to={isLaundry ? "/laundry-kanban" : (isRental ? "/rental-kanban" : (profile.enableTables && isCafe ? "/meja" : "/produk"))}
               className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-2xl transition-all active:scale-90 ${
-                  isActive
-                    ? (isLaundry ? 'text-cyan-700' : isRental ? 'text-amber-700' : 'text-emerald-700')
-                    : 'text-slate-400'
+                `flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-2xl transition-all active:scale-90 ${isActive
+                  ? (isLaundry ? 'text-cyan-700' : isRental ? 'text-amber-700' : 'text-emerald-700')
+                  : 'text-slate-400'
                 }`
               }
             >
               {({ isActive }) => (
                 <>
-                  <div className={`flex items-center justify-center rounded-2xl transition-all ${
-                    isActive ? (isLaundry ? 'bg-cyan-100 text-cyan-700 px-4 py-1' : isRental ? 'bg-amber-100 text-amber-700 px-4 py-1' : 'bg-emerald-100 px-4 py-1') : 'px-4 py-1'
-                  }`}>
+                  <div className={`flex items-center justify-center rounded-2xl transition-all ${isActive ? (isLaundry ? 'bg-cyan-100 text-cyan-700 px-4 py-1' : isRental ? 'bg-amber-100 text-amber-700 px-4 py-1' : 'bg-emerald-100 px-4 py-1') : 'px-4 py-1'
+                    }`}>
                     {isLaundry ? (
                       <Layers size={22} strokeWidth={isActive ? 2.5 : 2} className={isActive ? 'text-cyan-700' : ''} />
                     ) : isRental ? (
@@ -1096,9 +1147,8 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                       <Package size={22} strokeWidth={isActive ? 2.5 : 2} />
                     )}
                   </div>
-                  <span className={`text-[11px] leading-none transition-all ${
-                    isActive ? 'font-bold' : 'font-medium'
-                  }`}>{isLaundry ? 'Rak Cucian' : (isRental ? 'Kanban' : ((profile.enableTables && isCafe) ? 'Meja' : 'Produk'))}</span>
+                  <span className={`text-[11px] leading-none transition-all ${isActive ? 'font-bold' : 'font-medium'
+                    }`}>{isLaundry ? 'Rak Cucian' : (isRental ? 'Kanban' : ((profile.enableTables && isCafe) ? 'Meja' : 'Produk'))}</span>
                 </>
               )}
             </NavLink>
@@ -1114,7 +1164,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                   shadow-[0_6px_24px_rgba(16,185,129,0.45)]
                   border-[3.5px] border-white
                   active:scale-90 transition-all
-                  ${ isActive ? 'ring-2 ring-offset-1 ring-emerald-400' : '' }`
+                  ${isActive ? 'ring-2 ring-offset-1 ring-emerald-400' : ''}`
                 }
               >
                 <ShoppingCart size={22} strokeWidth={2.5} className="text-white" />
@@ -1126,23 +1176,20 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             <NavLink
               to="/riwayat"
               className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-2xl transition-all active:scale-90 ${
-                  isActive
-                    ? 'text-emerald-700'
-                    : 'text-slate-400'
+                `flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-2xl transition-all active:scale-90 ${isActive
+                  ? 'text-emerald-700'
+                  : 'text-slate-400'
                 }`
               }
             >
               {({ isActive }) => (
                 <>
-                  <div className={`flex items-center justify-center rounded-2xl transition-all ${
-                    isActive ? 'bg-emerald-100 px-4 py-1' : 'px-4 py-1'
-                  }`}>
+                  <div className={`flex items-center justify-center rounded-2xl transition-all ${isActive ? 'bg-emerald-100 px-4 py-1' : 'px-4 py-1'
+                    }`}>
                     <History size={22} strokeWidth={isActive ? 2.5 : 2} />
                   </div>
-                  <span className={`text-[11px] leading-none transition-all ${
-                    isActive ? 'font-bold' : 'font-medium'
-                  }`}>Riwayat</span>
+                  <span className={`text-[11px] leading-none transition-all ${isActive ? 'font-bold' : 'font-medium'
+                    }`}>Riwayat</span>
                 </>
               )}
             </NavLink>
@@ -1151,20 +1198,17 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             <button
               type="button"
               onClick={() => setIsMoreMenuOpen(true)}
-              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-2xl transition-all active:scale-90 focus:outline-none ${
-                isMoreMenuOpen
-                  ? 'text-emerald-700'
-                  : 'text-slate-400'
-              }`}
+              className={`flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-2xl transition-all active:scale-90 focus:outline-none ${isMoreMenuOpen
+                ? 'text-emerald-700'
+                : 'text-slate-400'
+                }`}
             >
-              <div className={`flex items-center justify-center rounded-2xl transition-all ${
-                isMoreMenuOpen ? 'bg-emerald-100 px-4 py-1' : 'px-4 py-1'
-              }`}>
+              <div className={`flex items-center justify-center rounded-2xl transition-all ${isMoreMenuOpen ? 'bg-emerald-100 px-4 py-1' : 'px-4 py-1'
+                }`}>
                 <Menu size={22} strokeWidth={isMoreMenuOpen ? 2.5 : 2} />
               </div>
-              <span className={`text-[11px] leading-none transition-all ${
-                isMoreMenuOpen ? 'font-bold' : 'font-medium'
-              }`}>Lainnya</span>
+              <span className={`text-[11px] leading-none transition-all ${isMoreMenuOpen ? 'font-bold' : 'font-medium'
+                }`}>Lainnya</span>
             </button>
 
           </div>
@@ -1196,7 +1240,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                 </div>
                 <div>
                   <p className="font-extrabold text-sm text-slate-800 leading-tight">Menu Lengkap</p>
-                  <p className="text-[10px] text-slate-400 font-medium">{posContext?.settings?.storeName || 'VAMOS POOL & CAFE'}</p>
+                  <p className="text-[10px] text-slate-400 font-medium">{posContext?.settings?.storeName || 'Outlet Kasir'}</p>
                 </div>
               </div>
               <button

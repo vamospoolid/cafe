@@ -561,17 +561,8 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
       }
     });
 
-    // 9. Daily Omzet Bonus Tier Calculation
-    const defaultTiers = [
-      { min: 0, max: 2499999, bonus: 0, label: '< Rp 2.5 Juta' },
-      { min: 2500000, max: 2999999, bonus: 5000, label: 'Rp 2.5 - 3 Juta' },
-      { min: 3000000, max: 3999999, bonus: 10000, label: 'Rp 3 - 4 Juta' },
-      { min: 4000000, max: 4999999, bonus: 15000, label: 'Rp 4 - 5 Juta' },
-      { min: 5000000, max: 5999999, bonus: 20000, label: 'Rp 5 - 6 Juta' },
-      { min: 6000000, max: 999999999, bonus: 25000, label: '≥ Rp 6 Juta' }
-    ];
-
-    let activeTiers: any[] = defaultTiers;
+    // 9. Daily Omzet Bonus Tier Calculation (FASE 1: Tanpa hardcode Rp 2.5 Juta — murni dari Settings per tenant)
+    let activeTiers: any[] = [];
     const settings = await prisma.settings.findFirst({
       where: tenantWhere(tenantId)
     });
@@ -579,7 +570,6 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
       try {
         const parsed = JSON.parse(settings.dailyOmzetTiers);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // Normalize tiers list to ensure min, max, bonus, label
           const sorted = [...parsed].sort((a: any, b: any) => {
             const aMin = Number(a.min ?? a.minOmzet ?? 0);
             const bMin = Number(b.min ?? b.minOmzet ?? 0);
@@ -590,8 +580,9 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
       } catch (e) {}
     }
 
-    let currentTier: any = activeTiers[0];
-    let nextTier: any = null;
+    const isTargetConfigured = Boolean(settings?.enableDailyOmzetBonus) && activeTiers.length > 0;
+    let currentTier: any = activeTiers[0] || null;
+    let nextTier: any = activeTiers[0] || null;
 
     for (let i = 0; i < activeTiers.length; i++) {
       const t = activeTiers[i];
@@ -602,24 +593,33 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
       }
     }
 
-    const nextGoalAmount = nextTier ? Number(nextTier.min ?? nextTier.minOmzet ?? 0) : null;
-    const currentTierMin = Number(currentTier?.min ?? currentTier?.minOmzet ?? 0);
+    const nextGoalAmount = isTargetConfigured && nextTier ? Number(nextTier.min ?? nextTier.minOmzet ?? 0) : null;
+    const currentTierMin = isTargetConfigured && currentTier && totalRevenue >= Number(currentTier.min ?? currentTier.minOmzet ?? 0)
+      ? Number(currentTier.min ?? currentTier.minOmzet ?? 0)
+      : 0;
     const remainingToNext = nextGoalAmount ? Math.max(0, nextGoalAmount - totalRevenue) : 0;
     
-    let progressPercent = 100;
-    if (nextGoalAmount && nextGoalAmount > currentTierMin) {
+    let progressPercent = isTargetConfigured ? 100 : 0;
+    if (isTargetConfigured && nextGoalAmount && nextGoalAmount > currentTierMin) {
       const range = nextGoalAmount - currentTierMin;
       const progress = totalRevenue - currentTierMin;
       progressPercent = Math.min(100, Math.max(0, Math.round((progress / range) * 100)));
     }
 
     const omzetBonusTier = {
-      enabled: settings?.enableDailyOmzetBonus ?? true,
-      currentBonus: Number(currentTier?.bonus || 0),
-      currentTierLabel: currentTier?.label || `Tier >= Rp ${(currentTierMin / 1000000).toFixed(1)} Juta`,
+      configured: isTargetConfigured,
+      enabled: Boolean(settings?.enableDailyOmzetBonus) && isTargetConfigured,
+      currentBonus: isTargetConfigured && currentTier && totalRevenue >= Number(currentTier.min ?? currentTier.minOmzet ?? 0)
+        ? Number(currentTier.bonus || 0)
+        : 0,
+      currentTierLabel: !isTargetConfigured
+        ? 'Target Omzet Belum Diatur'
+        : (currentTier && totalRevenue >= Number(currentTier.min ?? currentTier.minOmzet ?? 0))
+          ? (currentTier.label || `Tier ≥ Rp ${(currentTierMin / 1000000).toFixed(1)} Juta`)
+          : 'Menuju Target Tier 1',
       nextGoalAmount,
       remainingToNext,
-      nextTierBonus: nextTier ? Number(nextTier.bonus || 0) : 0,
+      nextTierBonus: isTargetConfigured && nextTier ? Number(nextTier.bonus || 0) : 0,
       progressPercent
     };
 
@@ -1246,10 +1246,11 @@ router.get('/accounting', authenticateToken, async (req: Request, res: Response)
       orderBy: { createdAt: 'desc' }
     });
 
-    // 2. Fetch CashFlows in range
+    // 2. Fetch Approved CashFlows in range (exclude PENDING/REJECTED)
     const cashFlows = await prisma.cashFlow.findMany({
       where: {
         date: { gte: start, lte: end },
+        status: 'APPROVED',
         ...tenantWhere(tenantId)
       },
       orderBy: { date: 'desc' }
@@ -1290,7 +1291,26 @@ router.get('/accounting', authenticateToken, async (req: Request, res: Response)
     const opexBreakdown: Record<string, number> = {};
     const otherRevenueBreakdown: Record<string, number> = {};
 
+    // Kecualikan entri rekap shift internal, pelunasan piutang, dan uang muka/refund DP reservasi agar tidak terjadi double-counting dengan omset Order
+    const isExcludedFromPnL = (cf: any): boolean => {
+      if (cf.cashPocket === 'SHIFT_RECAP') return true;
+      const cat = String(cf.category || '').trim().toLowerCase();
+      return (
+        cat.startsWith('saldo awal shift') ||
+        cat.startsWith('omset pos') ||
+        cat.startsWith('penutupan shift') ||
+        cat.startsWith('rekap shift') ||
+        cat.startsWith('setoran shift') ||
+        cat.startsWith('uang muka reservasi') ||
+        cat.startsWith('dp reservasi') ||
+        cat.startsWith('refund dp reservasi') ||
+        cat.startsWith('pelunasan piutang') ||
+        cat.startsWith('pembayaran piutang')
+      );
+    };
+
     cashFlows.forEach(cf => {
+      if (isExcludedFromPnL(cf)) return;
       if (cf.type === 'Pemasukan') {
         otherRevenue += cf.amount;
         const cat = cf.category || 'Lain-lain';
@@ -2097,13 +2117,7 @@ router.get('/daily-omzet-bonus', authenticateToken, async (req: Request, res: Re
     });
     const enableDailyOmzetBonus = settings?.enableDailyOmzetBonus ?? true;
     
-    let tiers: Array<{ minOmzet: number; bonus: number; label?: string }> = [
-      { minOmzet: 6000000, bonus: 25000, label: 'Tier >= 6.0 Juta' },
-      { minOmzet: 5000000, bonus: 20000, label: 'Tier >= 5.0 Juta' },
-      { minOmzet: 4000000, bonus: 15000, label: 'Tier >= 4.0 Juta' },
-      { minOmzet: 3000000, bonus: 10000, label: 'Tier >= 3.0 Juta' },
-      { minOmzet: 2500000, bonus: 5000,  label: 'Tier >= 2.5 Juta' }
-    ];
+    let tiers: Array<{ minOmzet: number; bonus: number; label?: string }> = [];
 
     if (settings?.dailyOmzetTiers) {
       try {
