@@ -60,11 +60,22 @@ export const VehicleHistory: React.FC = () => {
       .finally(() => setLoadingHistory(false));
   }, [selectedPlate, token]);
 
-  // Derived metrics for selected vehicle
+  // Derived metrics for selected vehicle (ignore CANCELLED SPK)
   const historyList = historyData?.history || [];
-  const totalSpending = historyList.reduce((acc: number, wo: any) => acc + (wo.totalAmount || 0), 0);
-  const latestKm = historyList[0]?.currentKm || historyData?.vehicle?.currentKm || historyData?.vehicle?.odometer || null;
+  const validHistoryList = historyList.filter((wo: any) => wo.status !== 'CANCELLED');
+  const totalSpending = validHistoryList.reduce((acc: number, wo: any) => acc + (Number(wo.totalAmount) || 0), 0);
+  const latestKmWo = validHistoryList.find((wo: any) => (wo.odometer || wo.currentKm) > 0);
+  const latestKm = latestKmWo?.odometer || latestKmWo?.currentKm || historyData?.vehicle?.odometer || historyData?.vehicle?.currentKm || null;
   const isSelectedMotor = historyData?.vehicle?.vehicleType?.toUpperCase() === 'MOTOR';
+
+  const normalizeWaPhone = (raw: string) => {
+    const digits = String(raw || '').replace(/[^0-9]/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('0')) return '62' + digits.slice(1);
+    if (digits.startsWith('62')) return digits;
+    if (digits.startsWith('8')) return '62' + digits;
+    return digits;
+  };
 
   // Category counts and filtering
   const motorCount = vehicles.filter(v => (v.vehicleType || 'MOTOR').toUpperCase() === 'MOTOR').length;
@@ -311,7 +322,8 @@ export const VehicleHistory: React.FC = () => {
                     {/* Oil Reminder Badge & Quick WA Action */}
                     {(() => {
                       const rem = v.oilReminder;
-                      if (!rem || rem.daysSinceLastService === null) return null;
+                      const remDays = rem?.daysSince ?? rem?.daysSinceLastService ?? null;
+                      if (!rem || remDays === null) return null;
                       const isOverdue = oilInterval === 2 ? rem.isDue2Months : rem.isDue3Months;
                       const isDueSoon = oilInterval === 2 ? rem.isDueSoon2Months : rem.isDueSoon3Months;
 
@@ -329,7 +341,7 @@ export const VehicleHistory: React.FC = () => {
                               {isOverdue ? 'Waktunya Ganti Oli!' : 'Segera Ganti Oli'}
                             </span>
                             <span className="text-[10px] font-normal opacity-75 shrink-0">
-                              ({rem.daysSinceLastService} hr lalu)
+                              ({remDays} hr lalu)
                             </span>
                           </div>
 
@@ -471,9 +483,9 @@ export const VehicleHistory: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap">
-                      {historyData?.vehicle?.customer?.phone && (
+                      {historyData?.vehicle?.customer?.phone && normalizeWaPhone(historyData.vehicle.customer.phone) && (
                         <a
-                          href={`https://wa.me/${historyData.vehicle.customer.phone.replace(/[^0-9]/g, '')}`}
+                          href={`https://wa.me/${normalizeWaPhone(historyData.vehicle.customer.phone)}`}
                           target="_blank"
                           rel="noreferrer"
                           className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition shadow-sm cursor-pointer"
@@ -483,7 +495,7 @@ export const VehicleHistory: React.FC = () => {
                         </a>
                       )}
                       <button
-                        onClick={() => navigate('/bengkel/spk/new')}
+                        onClick={() => navigate(`/bengkel/spk/new${selectedPlate ? `?plate=${encodeURIComponent(selectedPlate)}` : ''}`)}
                         className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-black transition shadow-sm cursor-pointer active:scale-95"
                       >
                         <Plus size={13} /> SPK Baru
@@ -495,13 +507,14 @@ export const VehicleHistory: React.FC = () => {
 
               {/* OIL MAINTENANCE CYCLE & REMINDER CARD */}
               {(() => {
-                const rem = historyData?.oilReminder;
+                const rem = historyData?.vehicle?.oilReminder || historyData?.oilReminder;
                 const cycleDays = oilInterval === 2 ? 60 : 90;
-                const daysSince = rem?.daysSinceLastService ?? null;
+                const daysSince = rem?.daysSince ?? rem?.daysSinceLastService ?? null;
+                const lastServiceDate = rem?.lastServiceDate || validHistoryList[0]?.createdAt || null;
                 const nextDueDate = rem ? (oilInterval === 2 ? rem.nextDue2Months : rem.nextDue3Months) : null;
                 const isOverdue = rem ? (oilInterval === 2 ? rem.isDue2Months : rem.isDue3Months) : false;
                 const isDueSoon = rem ? (oilInterval === 2 ? rem.isDueSoon2Months : rem.isDueSoon3Months) : false;
-                const lastOil = rem?.lastOilPartName || null;
+                const lastOil = rem?.lastOilPart || rem?.lastOilPartName || null;
                 const progress = daysSince !== null ? Math.min(100, Math.round((daysSince / cycleDays) * 100)) : 0;
                 const daysDiff = daysSince !== null ? daysSince - cycleDays : 0;
 
@@ -604,7 +617,7 @@ export const VehicleHistory: React.FC = () => {
                           <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/80">
                             <div className="text-[10px] font-semibold text-slate-400 uppercase">Servis Terakhir</div>
                             <div className="font-bold text-slate-800 mt-0.5">
-                              {rem?.lastServiceDate ? new Date(rem.lastServiceDate).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-'}
+                              {lastServiceDate ? new Date(lastServiceDate).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-'}
                             </div>
                             <div className="text-[10px] text-slate-500 font-medium">({daysSince} hari yang lalu)</div>
                           </div>
@@ -651,7 +664,7 @@ export const VehicleHistory: React.FC = () => {
                             onClick={() => {
                               setSelectedOilModalVehicle({
                                 ...historyData?.vehicle,
-                                oilReminder: historyData?.oilReminder
+                                oilReminder: historyData?.vehicle?.oilReminder || historyData?.oilReminder
                               });
                               setIsOilModalOpen(true);
                             }}
@@ -672,7 +685,7 @@ export const VehicleHistory: React.FC = () => {
                 <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-sm">
                   <div className="text-[10px] sm:text-xs font-semibold text-slate-500 mb-0.5">Total Kunjungan</div>
                   <div className="text-base sm:text-xl font-black text-purple-700">
-                    {historyList.length} <span className="text-[10px] sm:text-xs font-bold">Kali</span>
+                    {validHistoryList.length} <span className="text-[10px] sm:text-xs font-bold">Kali</span>
                   </div>
                 </div>
                 <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-sm">
@@ -737,14 +750,22 @@ export const VehicleHistory: React.FC = () => {
 
                           {/* Odometer & Status */}
                           <div className="flex items-center justify-between gap-2 mb-2 text-xs">
-                            {wo.currentKm ? (
+                            {(wo.odometer || wo.currentKm) ? (
                               <div className="flex items-center gap-1.5 text-slate-600 font-mono text-[11px]">
                                 <Gauge size={13} className="text-purple-600 shrink-0" />
-                                <span>Odometer: <strong className="text-slate-800">{wo.currentKm.toLocaleString()} KM</strong></span>
+                                <span>Odometer: <strong className="text-slate-800">{Number(wo.odometer || wo.currentKm).toLocaleString('id-ID')} KM</strong></span>
                               </div>
                             ) : <div></div>}
                             {wo.status && (
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                wo.status === 'CANCELLED'
+                                  ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                  : wo.status === 'PAID' || wo.status === 'DELIVERED'
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                    : wo.status === 'WAITING_PARTS'
+                                      ? 'bg-orange-100 text-orange-800 border-orange-200'
+                                      : 'bg-blue-100 text-blue-800 border-blue-200'
+                              }`}>
                                 {wo.status}
                               </span>
                             )}
@@ -820,7 +841,7 @@ export const VehicleHistory: React.FC = () => {
         }}
         vehicle={selectedOilModalVehicle || (historyData?.vehicle ? {
           ...historyData.vehicle,
-          oilReminder: historyData.oilReminder
+          oilReminder: historyData.vehicle.oilReminder || historyData.oilReminder
         } : null)}
         token={token}
         storeName={settings?.storeName || 'Bengkel Kami'}

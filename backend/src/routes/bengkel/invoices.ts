@@ -1,25 +1,39 @@
 import { Router, Response } from 'express';
 import prisma from '../../db';
-import { AuthRequest } from '../../middlewares/authMiddleware';
+import { AuthRequest, requirePermission } from '../../middlewares/authMiddleware';
+import { AuditLogger } from '../../services/AuditLogger';
+import { isBengkelSupervisor, applyWorkOrderCommissions } from '../../utils/bengkelPricing';
 
 const router = Router();
 
-// Helper generate Invoice Number: INV-YYYYMM-001
-async function generateInvoiceNumber(tenantId: string): Promise<string> {
+// Strict B2B Invoice state machine — PAID and VOID are terminal (prevents infinite commission/cashflow loop!)
+const INVOICE_TRANSITIONS: Record<string, string[]> = {
+  DRAFT: ['SENT', 'PARTIALLY_PAID', 'PAID', 'VOID'],
+  SENT: ['PARTIALLY_PAID', 'PAID', 'OVERDUE', 'VOID'],
+  PARTIALLY_PAID: ['PAID', 'OVERDUE', 'VOID'],
+  OVERDUE: ['PARTIALLY_PAID', 'PAID', 'VOID'],
+  PAID: [],
+  VOID: []
+};
+
+// Helper generate Invoice Number: INV-YYYYMM-001 (atomic with advisory lock inside tx)
+async function generateInvoiceNumber(tenantId: string, tx: any = prisma): Promise<string> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`bengkel_inv:${tenantId}`}))`;
   const now = new Date();
   const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
   const prefix = `INV-${ym}-`;
-  
-  const last = await prisma.workOrderInvoice.findFirst({
+
+  const last = await tx.workOrderInvoice.findFirst({
     where: {
       tenantId,
       invoiceNumber: { startsWith: prefix }
     },
-    orderBy: { invoiceNumber: 'desc' }
+    orderBy: { invoiceNumber: 'desc' },
+    select: { invoiceNumber: true }
   });
 
   let seq = 1;
-  if (last && last.invoiceNumber) {
+  if (last?.invoiceNumber) {
     const parts = last.invoiceNumber.split('-');
     if (parts.length >= 3) {
       const lastSeq = parseInt(parts[2], 10);
@@ -31,21 +45,22 @@ async function generateInvoiceNumber(tenantId: string): Promise<string> {
 }
 
 // GET /api/bengkel/invoices
-router.get('/', async (req: AuthRequest, res: Response) => {
+router.get('/', requirePermission(['pos.view', 'reports.view']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const { status, customerId, search } = req.query;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    const { status, customerId, search, limit, page } = req.query;
+    const takeLimit = Math.min(200, Math.max(1, parseInt(String(limit || '100'), 10) || 100));
+    const pageNum = Math.max(1, parseInt(String(page || '1'), 10) || 1);
 
     const where: any = { tenantId };
-
     if (status && typeof status === 'string' && status !== 'ALL') {
       where.status = status;
     }
-
     if (customerId) {
-      where.customerId = parseInt(String(customerId), 10);
+      const cid = parseInt(String(customerId), 10);
+      if (!isNaN(cid)) where.customerId = cid;
     }
-
     if (search && typeof search === 'string') {
       where.OR = [
         { invoiceNumber: { contains: search, mode: 'insensitive' } },
@@ -71,7 +86,9 @@ router.get('/', async (req: AuthRequest, res: Response) => {
           }
         }
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
+      skip: (pageNum - 1) * takeLimit,
+      take: takeLimit
     });
 
     res.json(invoices);
@@ -82,9 +99,10 @@ router.get('/', async (req: AuthRequest, res: Response) => {
 });
 
 // GET /api/bengkel/invoices/:id
-router.get('/:id', async (req: AuthRequest, res: Response) => {
+router.get('/:id', requirePermission(['pos.view', 'reports.view']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     const { id } = req.params;
 
     const invoice = await prisma.workOrderInvoice.findFirst({
@@ -95,11 +113,7 @@ router.get('/:id', async (req: AuthRequest, res: Response) => {
           include: {
             workOrder: {
               include: {
-                services: {
-                  include: {
-                    serviceType: true
-                  }
-                },
+                services: { include: { serviceType: true } },
                 parts: {
                   include: {
                     product: { select: { id: true, name: true, barcode: true } }
@@ -123,57 +137,87 @@ router.get('/:id', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// POST /api/bengkel/invoices (Generate invoice dari satu atau lebih SPK)
-router.post('/', async (req: AuthRequest, res: Response) => {
+// POST /api/bengkel/invoices (Generate invoice dari satu atau lebih SPK belum lunas)
+router.post('/', requirePermission('pos.create'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     const { customerId, billingName, billingAddress, billingNpwp, workOrderIds, taxRate, dueDate, notes } = req.body;
 
-    if (!billingName || !workOrderIds || !Array.isArray(workOrderIds) || workOrderIds.length === 0) {
+    if (!billingName || !Array.isArray(workOrderIds) || workOrderIds.length === 0) {
       return res.status(400).json({ error: 'Nama penagihan dan minimal 1 SPK wajib dipilih' });
     }
 
-    // Double validate work orders belong to tenant
-    const workOrders = await prisma.workOrder.findMany({
-      where: {
-        id: { in: workOrderIds },
-        tenantId
-      }
-    });
-
-    if (workOrders.length !== workOrderIds.length) {
-      return res.status(400).json({ error: 'Beberapa SPK tidak valid atau milik tenant lain' });
+    const uniqueWoIds = Array.from(new Set(workOrderIds.map((w: any) => String(w))));
+    const parsedTaxRate = taxRate != null ? Number(taxRate) : 0;
+    if (!Number.isFinite(parsedTaxRate) || parsedTaxRate < 0 || parsedTaxRate > 0.5) {
+      return res.status(400).json({ error: 'Tarif pajak invoice tidak valid (harus 0 sampai 0.50)', code: 'INVALID_TAX_RATE' });
     }
-
-    const cancelledWo = workOrders.find(wo => wo.status === 'CANCELLED');
-    if (cancelledWo) {
-      return res.status(400).json({
-        error: `SPK ${cancelledWo.spkNumber} berstatus BATAL (CANCELLED) dan tidak dapat dimasukkan ke dalam invoice penagihan.`
-      });
-    }
-
-    // IDOR Protection: Verifikasi customerId milik tenant
-    let verifiedCustomerId: number | null = null;
-    if (customerId) {
-      const cIdNum = parseInt(String(customerId), 10);
-      const cust = await prisma.customer.findFirst({
-        where: { id: cIdNum, tenantId }
-      });
-      if (cust) {
-        verifiedCustomerId = cust.id;
-      }
-    }
-
-    // Calculate subtotal from work orders
-    const subtotal = workOrders.reduce((sum, wo) => sum + wo.totalAmount, 0);
-    const parsedTaxRate = taxRate != null ? parseFloat(taxRate) : 0;
-    const taxAmount = subtotal * parsedTaxRate;
-    const totalAmount = subtotal + taxAmount;
-
-    const invoiceNumber = await generateInvoiceNumber(tenantId);
 
     const invoice = await prisma.$transaction(async (tx) => {
-      const inv = await tx.workOrderInvoice.create({
+      const workOrders = await tx.workOrder.findMany({
+        where: {
+          id: { in: uniqueWoIds },
+          tenantId
+        }
+      });
+
+      if (workOrders.length !== uniqueWoIds.length) {
+        throw Object.assign(new Error('Beberapa SPK tidak valid atau milik tenant lain'), {
+          statusCode: 400,
+          code: 'FOREIGN_SPK_REJECTED'
+        });
+      }
+
+      const invalidWo = workOrders.find((wo) => ['CANCELLED', 'PAID', 'DELIVERED'].includes(wo.status));
+      if (invalidWo) {
+        throw Object.assign(
+          new Error(`SPK ${invalidWo.spkNumber} berstatus ${invalidWo.status} dan tidak dapat dimasukkan ke dalam invoice baru.`),
+          { statusCode: 400, code: 'SPK_NOT_BILLABLE' }
+        );
+      }
+
+      // Cegah SPK yang sama masuk ke lebih dari 1 invoice aktif (anti double-billing & double-commission)
+      const alreadyInvoiced = await tx.workOrderInvoiceItem.findFirst({
+        where: {
+          workOrderId: { in: uniqueWoIds },
+          invoice: {
+            tenantId,
+            status: { notIn: ['VOID'] }
+          }
+        },
+        include: {
+          invoice: { select: { invoiceNumber: true } },
+          workOrder: { select: { spkNumber: true } }
+        }
+      });
+      if (alreadyInvoiced) {
+        throw Object.assign(
+          new Error(`SPK ${alreadyInvoiced.workOrder?.spkNumber} sudah terdaftar pada Invoice ${alreadyInvoiced.invoice?.invoiceNumber}.`),
+          { statusCode: 400, code: 'SPK_ALREADY_INVOICED' }
+        );
+      }
+
+      let verifiedCustomerId: number | null = null;
+      if (customerId !== undefined && customerId !== null && customerId !== '') {
+        const cIdNum = parseInt(String(customerId), 10);
+        if (isNaN(cIdNum)) throw Object.assign(new Error('ID pelanggan tidak valid'), { statusCode: 400 });
+        const cust = await tx.customer.findFirst({ where: { id: cIdNum, tenantId } });
+        if (!cust) {
+          throw Object.assign(new Error('Pelanggan tidak ditemukan pada bengkel ini'), {
+            statusCode: 404,
+            code: 'FOREIGN_CUSTOMER_REJECTED'
+          });
+        }
+        verifiedCustomerId = cust.id;
+      }
+
+      const subtotal = workOrders.reduce((sum, wo) => sum + Number(wo.totalAmount || 0), 0);
+      const taxAmount = Math.round(subtotal * parsedTaxRate);
+      const totalAmount = subtotal + taxAmount;
+      const invoiceNumber = await generateInvoiceNumber(tenantId, tx);
+
+      return tx.workOrderInvoice.create({
         data: {
           tenantId,
           invoiceNumber,
@@ -186,11 +230,12 @@ router.post('/', async (req: AuthRequest, res: Response) => {
           taxAmount,
           totalAmount,
           paidAmount: 0,
-          dueDate: dueDate ? new Date(dueDate) : null,
+          dueDate: dueDate && !isNaN(new Date(dueDate).getTime()) ? new Date(dueDate) : null,
           status: 'DRAFT',
           notes: notes ? String(notes).trim() : null,
           workOrders: {
-            create: workOrders.map(wo => ({
+            create: workOrders.map((wo) => ({
+              tenantId,
               workOrderId: wo.id,
               amount: wo.totalAmount
             }))
@@ -200,94 +245,136 @@ router.post('/', async (req: AuthRequest, res: Response) => {
           workOrders: true
         }
       });
-
-      return inv;
     });
 
+    AuditLogger.log({
+      tenantId,
+      action: 'BENGKEL_INVOICE_CREATED',
+      resource: 'WORK_ORDER_INVOICE',
+      resourceId: invoice.invoiceNumber,
+      description: `Invoice B2B ${invoice.invoiceNumber} dibuat untuk ${invoice.billingName} (Rp ${invoice.totalAmount})`,
+      severity: 'INFO'
+    }, req).catch(() => { });
+
     res.status(201).json(invoice);
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error creating invoice:', error);
-    res.status(500).json({ error: 'Gagal membuat invoice' });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Gagal membuat invoice', code: error.code });
   }
 });
 
-// PATCH /api/bengkel/invoices/:id/status
-router.patch('/:id/status', async (req: AuthRequest, res: Response) => {
+// PATCH /api/bengkel/invoices/:id/status (Strict state machine + Atomic anti-TOCTOU)
+router.patch('/:id/status', requirePermission(['pos.create', 'cashflow.manage', 'pos.void']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const currentUserId = Number((req as any).user?.id || 1);
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    const currentUserId = Number(req.user?.id);
+    if (!currentUserId) return res.status(401).json({ error: 'Sesi pengguna tidak valid' });
+
     const { id } = req.params;
     const { status, paidAmount } = req.body;
+    const targetStatus = String(status || '').trim().toUpperCase();
 
-    const existing = await prisma.workOrderInvoice.findFirst({
-      where: { id: String(id), tenantId },
-      include: {
-        workOrders: {
-          include: {
-            workOrder: {
-              include: { services: true }
+    if (!targetStatus) {
+      return res.status(400).json({ error: 'Status invoice tujuan wajib diisi' });
+    }
+
+    if ((targetStatus === 'PAID' || targetStatus === 'VOID') && !isBengkelSupervisor(req.user)) {
+      return res.status(403).json({
+        error: 'Hanya Owner/Manager yang dapat menandai Invoice B2B sebagai PAID atau VOID.',
+        code: 'FORBIDDEN_SUPERVISOR_ONLY'
+      });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.workOrderInvoice.findFirst({
+        where: { id: String(id), tenantId },
+        include: {
+          workOrders: {
+            include: {
+              workOrder: {
+                include: { services: true }
+              }
             }
           }
         }
-      }
-    });
-
-    if (!existing) {
-      return res.status(404).json({ error: 'Invoice tidak ditemukan' });
-    }
-
-    const targetStatus = status || existing.status;
-    const isBecomingPaid = targetStatus === 'PAID' && existing.status !== 'PAID';
-    const effectivePaid = paidAmount !== undefined ? parseFloat(paidAmount) : (isBecomingPaid ? existing.totalAmount : existing.paidAmount);
-
-    const updated = await prisma.$transaction(async (tx) => {
-      const inv = await tx.workOrderInvoice.update({
-        where: { id: existing.id },
-        data: {
-          status: targetStatus,
-          paidAmount: effectivePaid
-        }
       });
 
-      // Jika invoice LUNAS: Update seluruh SPK terkait ke PAID, cairkan komisi mekanik, catat Arus Kas
+      if (!existing) {
+        throw Object.assign(new Error('Invoice tidak ditemukan'), { statusCode: 404 });
+      }
+
+      const allowed = INVOICE_TRANSITIONS[existing.status] || [];
+      if (!allowed.includes(targetStatus)) {
+        throw Object.assign(
+          new Error(`Transisi status invoice tidak diizinkan: ${existing.status} -> ${targetStatus}`),
+          { statusCode: 400, code: 'INVALID_INVOICE_TRANSITION' }
+        );
+      }
+
+      const isBecomingPaid = targetStatus === 'PAID';
+      let nextPaidAmount = Number(existing.paidAmount || 0);
+      if (paidAmount !== undefined && paidAmount !== null && paidAmount !== '') {
+        const pNum = Math.round(Number(paidAmount));
+        if (!Number.isFinite(pNum) || pNum < 0) {
+          throw Object.assign(new Error('Nominal pembayaran invoice tidak valid'), { statusCode: 400 });
+        }
+        nextPaidAmount = Math.min(existing.totalAmount, pNum);
+      } else if (isBecomingPaid) {
+        nextPaidAmount = existing.totalAmount;
+      }
+
+      const incrementalCash = Math.max(0, nextPaidAmount - Number(existing.paidAmount || 0));
+
+      // Atomic transition claim (anti-TOCTOU race on concurrent PAID requests!)
+      const claimed = await tx.workOrderInvoice.updateMany({
+        where: { id: existing.id, tenantId, status: existing.status },
+        data: {
+          status: targetStatus,
+          paidAmount: nextPaidAmount
+        }
+      });
+      if (claimed.count === 0) {
+        throw Object.assign(new Error('Status invoice telah berubah oleh transaksi lain'), {
+          statusCode: 409,
+          code: 'INVOICE_CONCURRENT_CONFLICT'
+        });
+      }
+
       if (isBecomingPaid) {
         for (const item of existing.workOrders) {
           const wo = item.workOrder;
           if (!wo) continue;
 
-          // 1. Update status SPK ke PAID
-          await tx.workOrder.update({
-            where: { id: wo.id },
+          // Atomic SPK claim: ONLY credit commission if SPK wasn't already PAID/DELIVERED
+          const woClaimed = await tx.workOrder.updateMany({
+            where: {
+              id: wo.id,
+              tenantId,
+              status: { notIn: ['PAID', 'DELIVERED', 'CANCELLED'] }
+            },
             data: {
               status: 'PAID',
               paidAmount: wo.totalAmount
             }
           });
 
-          // 2. Cairkan komisi mekanik
-          for (const s of wo.services) {
-            if (!s.mechanicId) continue;
-            const profile = await tx.mechanicProfile.findFirst({
-              where: { userId: s.mechanicId, tenantId }
-            });
-            if (profile && profile.commissionType !== 'NONE' && profile.commissionRate > 0) {
-              const commission = s.subtotal * profile.commissionRate;
-              await tx.mechanicProfile.update({
-                where: { id: profile.id },
-                data: { pendingCommission: { increment: commission } }
-              });
-            }
+          if (woClaimed.count > 0) {
+            await applyWorkOrderCommissions(tx, tenantId, wo, 1);
           }
         }
+      }
 
-        // 3. Catat pemasukan ke CashFlow (Pemasukan Rekening Bank)
+      if ((isBecomingPaid || targetStatus === 'PARTIALLY_PAID') && incrementalCash > 0) {
         await tx.cashFlow.create({
           data: {
             tenantId,
+            outletId: (req as any).outletId || null,
             type: 'Pemasukan',
             category: 'PELUNASAN_INVOICE_B2B',
             cashPocket: 'BANK_ACCOUNT',
-            amount: effectivePaid || existing.totalAmount,
+            status: 'APPROVED',
+            amount: incrementalCash,
             description: `Pelunasan Invoice B2B #${existing.invoiceNumber} (${existing.billingName})`,
             userId: currentUserId,
             date: new Date()
@@ -295,31 +382,42 @@ router.patch('/:id/status', async (req: AuthRequest, res: Response) => {
         });
       }
 
-      return inv;
+      const fresh = await tx.workOrderInvoice.findFirst({
+        where: { id: existing.id, tenantId }
+      });
+      return fresh!;
     });
 
-    // Real-time broadcast
+    AuditLogger.log({
+      tenantId,
+      action: `BENGKEL_INVOICE_${targetStatus}`,
+      resource: 'WORK_ORDER_INVOICE',
+      resourceId: updated.invoiceNumber,
+      description: `Status Invoice B2B ${updated.invoiceNumber} diubah ke ${targetStatus} (Paid: Rp ${updated.paidAmount})`,
+      severity: targetStatus === 'VOID' ? 'WARNING' : 'INFO'
+    }, req).catch(() => { });
+
     req.app.get('io')?.to(`tenant:${tenantId}`).emit('bengkel:invoice_updated', {
       invoiceId: updated.id,
       status: updated.status
     });
 
     res.json(updated);
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error updating invoice status:', error);
-    res.status(500).json({ error: 'Gagal memperbarui status invoice' });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Gagal memperbarui status invoice', code: error.code });
   }
 });
 
 /**
- * Background Automation: Periksa invoice yang melewati dueDate dan set status menjadi OVERDUE
+ * Background Automation: Periksa invoice terkirim yang melewati dueDate -> OVERDUE (bukan DRAFT!)
  */
 export async function runBengkelInvoiceOverdueCheck(): Promise<{ count: number }> {
   try {
     const now = new Date();
     const result = await prisma.workOrderInvoice.updateMany({
       where: {
-        status: { in: ['SENT', 'DRAFT', 'PARTIALLY_PAID'] },
+        status: { in: ['SENT', 'PARTIALLY_PAID'] },
         dueDate: { lt: now }
       },
       data: {
@@ -337,4 +435,3 @@ export async function runBengkelInvoiceOverdueCheck(): Promise<{ count: number }
 }
 
 export default router;
-

@@ -22,7 +22,7 @@ toast.error = (title: string) => toast(title, 'error');
 toast.info = (title: string) => toast(title, 'info');
 toast.warning = (title: string) => toast(title, 'warning');
 
-export const confirmAlert = (title: string, text?: string) => {
+export const confirmAlert = (title: string, text?: string, confirmButtonText: string = 'Ya, Lanjutkan') => {
   return Swal.fire({
     title,
     text,
@@ -30,7 +30,7 @@ export const confirmAlert = (title: string, text?: string) => {
     showCancelButton: true,
     confirmButtonColor: '#7C3AED',
     cancelButtonColor: '#94a3b8',
-    confirmButtonText: 'Ya, Lanjutkan',
+    confirmButtonText,
     cancelButtonText: 'Batal',
     customClass: {
       popup: 'rounded-2xl',

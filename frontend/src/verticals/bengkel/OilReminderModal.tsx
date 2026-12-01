@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
-import { 
-  X, Phone, Send, Copy, Check, Droplets, Calendar, Clock, 
+import {
+  X, Phone, Send, Copy, Check, Droplets, Calendar, Clock,
   Car, Bike, AlertCircle, MessageCircle, ExternalLink, Sparkles
 } from 'lucide-react';
 import { toast } from '../../utils/alert';
@@ -38,12 +38,12 @@ export const OilReminderModal: React.FC<OilReminderModalProps> = ({
 
   // Extract last service date
   const lastServiceDateRaw = vehicle?.lastService?.date || vehicle?.workOrders?.[0]?.createdAt || vehicle?.oilReminder?.lastServiceDate || null;
-  const lastDateFormatted = lastServiceDateRaw 
+  const lastDateFormatted = lastServiceDateRaw
     ? new Date(lastServiceDateRaw).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })
     : 'Servis Terakhir';
 
   const daysSince = vehicle?.oilReminder?.daysSince ?? (
-    lastServiceDateRaw 
+    lastServiceDateRaw
       ? Math.max(0, Math.floor((Date.now() - new Date(lastServiceDateRaw).getTime()) / (1000 * 60 * 60 * 24)))
       : null
   );
@@ -97,13 +97,13 @@ export const OilReminderModal: React.FC<OilReminderModalProps> = ({
 
   // Clean phone number for wa.me
   const cleanDigits = customerPhone.replace(/[^0-9]/g, '');
-  const internationalPhone = cleanDigits.startsWith('0') 
-    ? '62' + cleanDigits.slice(1) 
-    : cleanDigits.startsWith('62') 
-    ? cleanDigits 
-    : cleanDigits.startsWith('8') 
-    ? '62' + cleanDigits 
-    : cleanDigits;
+  const internationalPhone = cleanDigits.startsWith('0')
+    ? '62' + cleanDigits.slice(1)
+    : cleanDigits.startsWith('62')
+      ? cleanDigits
+      : cleanDigits.startsWith('8')
+        ? '62' + cleanDigits
+        : cleanDigits;
 
   const waLink = internationalPhone
     ? `https://wa.me/${internationalPhone}?text=${encodeURIComponent(customMessage)}`
@@ -162,11 +162,11 @@ export const OilReminderModal: React.FC<OilReminderModalProps> = ({
   };
 
   return (
-    <div 
+    <div
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fade-in"
       onClick={onClose}
     >
-      <div 
+      <div
         className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-200 animate-in slide-in-from-bottom duration-200"
         onClick={e => e.stopPropagation()}
       >
@@ -212,12 +212,11 @@ export const OilReminderModal: React.FC<OilReminderModalProps> = ({
               </div>
             </div>
 
-            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
-              daysSince !== null && daysSince >= 60
-                ? 'bg-rose-100 text-rose-800 border-rose-200'
-                : 'bg-amber-100 text-amber-800 border-amber-200'
-            }`}>
-              {daysSince !== null && daysSince >= 60 ? 'Waktunya Servis' : 'Segera Servis'}
+            <span className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${daysSince !== null && daysSince >= intervalMonths * 30
+              ? 'bg-rose-100 text-rose-800 border-rose-200'
+              : 'bg-amber-100 text-amber-800 border-amber-200'
+              }`}>
+              {daysSince !== null && daysSince >= intervalMonths * 30 ? 'Waktunya Servis' : 'Segera Servis'}
             </span>
           </div>
 
@@ -263,11 +262,10 @@ export const OilReminderModal: React.FC<OilReminderModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleIntervalChange(2)}
-                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    intervalMonths === 2
-                      ? 'bg-purple-700 text-white border-purple-700 shadow-sm'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
+                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${intervalMonths === 2
+                    ? 'bg-purple-700 text-white border-purple-700 shadow-sm'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
                 >
                   <Clock size={13} />
                   <span>2 Bulan Sekali (Motor Harian)</span>
@@ -275,11 +273,10 @@ export const OilReminderModal: React.FC<OilReminderModalProps> = ({
                 <button
                   type="button"
                   onClick={() => handleIntervalChange(3)}
-                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                    intervalMonths === 3
-                      ? 'bg-purple-700 text-white border-purple-700 shadow-sm'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
+                  className={`py-2 px-3 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${intervalMonths === 3
+                    ? 'bg-purple-700 text-white border-purple-700 shadow-sm'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
                 >
                   <Clock size={13} />
                   <span>3 Bulan Sekali (Mobil / Santai)</span>

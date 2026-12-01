@@ -1,10 +1,11 @@
 import { Router, Response } from 'express';
 import prisma from '../../db';
-import { AuthRequest } from '../../middlewares/authMiddleware';
+import { AuthRequest, requirePermission } from '../../middlewares/authMiddleware';
+import { AuditLogger } from '../../services/AuditLogger';
+import { isBengkelSupervisor } from '../../utils/bengkelPricing';
 
 const router = Router();
 
-// Helper untuk menghitung jatuh tempo berdasarkan termin
 function calculateDueDate(baseDate: Date, paymentTerm: string, customDueDate?: string | null): Date {
   const date = new Date(baseDate);
   switch (paymentTerm) {
@@ -23,22 +24,24 @@ function calculateDueDate(baseDate: Date, paymentTerm: string, customDueDate?: s
       date.setDate(date.getDate() + 60);
       return date;
     case 'CUSTOM':
-      return customDueDate ? new Date(customDueDate) : new Date(date.setDate(date.getDate() + 30));
+      return customDueDate && !isNaN(new Date(customDueDate).getTime())
+        ? new Date(customDueDate)
+        : new Date(date.setDate(date.getDate() + 30));
     default:
       date.setDate(date.getDate() + 30);
       return date;
   }
 }
 
-// GET /api/bengkel/supplier-invoices/summary - Ringkasan Finansial Hutang Nota
-router.get('/summary', async (req: AuthRequest, res: Response) => {
+// GET /api/bengkel/supplier-invoices/summary
+router.get('/summary', requirePermission(['inventory.po', 'warehouse.view', 'warehouse.inbound', 'reports.view']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     const now = new Date();
     const sevenDaysLater = new Date();
     sevenDaysLater.setDate(now.getDate() + 7);
 
-    // 1. Ambil semua nota yang belum lunas
     const activeInvoices = await prisma.supplierInvoice.findMany({
       where: {
         tenantId,
@@ -61,7 +64,6 @@ router.get('/summary', async (req: AuthRequest, res: Response) => {
     for (const inv of activeInvoices) {
       totalDebt += inv.remainingAmount;
       const due = new Date(inv.dueDate);
-
       if (due < now) {
         overdueCount++;
         overdueAmount += inv.remainingAmount;
@@ -71,7 +73,6 @@ router.get('/summary', async (req: AuthRequest, res: Response) => {
       }
     }
 
-    // 2. Total pembayaran bulan ini
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const paymentsThisMonth = await prisma.supplierInvoicePayment.aggregate({
       where: {
@@ -98,14 +99,16 @@ router.get('/summary', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// GET /api/bengkel/supplier-invoices - Daftar Faktur Masuk
-router.get('/', async (req: AuthRequest, res: Response) => {
+// GET /api/bengkel/supplier-invoices
+router.get('/', requirePermission(['inventory.po', 'warehouse.view', 'warehouse.inbound', 'reports.view']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     const { status, supplierId, search, limit = '100', offset = '0' } = req.query;
+    const takeLimit = Math.min(200, Math.max(1, parseInt(String(limit), 10) || 100));
+    const skipOffset = Math.max(0, parseInt(String(offset), 10) || 0);
 
     const where: any = { tenantId };
-
     if (status && typeof status === 'string' && status !== 'ALL') {
       if (status === 'OVERDUE') {
         const now = new Date();
@@ -117,11 +120,10 @@ router.get('/', async (req: AuthRequest, res: Response) => {
         where.status = status;
       }
     }
-
     if (supplierId) {
-      where.supplierId = parseInt(String(supplierId), 10);
+      const sid = parseInt(String(supplierId), 10);
+      if (!isNaN(sid)) where.supplierId = sid;
     }
-
     if (search && typeof search === 'string' && search.trim()) {
       const q = search.trim();
       where.OR = [
@@ -135,9 +137,7 @@ router.get('/', async (req: AuthRequest, res: Response) => {
       prisma.supplierInvoice.findMany({
         where,
         include: {
-          supplier: {
-            select: { id: true, name: true, phone: true, contact: true }
-          },
+          supplier: { select: { id: true, name: true, phone: true, contact: true } },
           items: {
             select: {
               id: true,
@@ -148,46 +148,34 @@ router.get('/', async (req: AuthRequest, res: Response) => {
               subtotal: true
             }
           },
-          payments: {
-            orderBy: { paymentDate: 'desc' }
-          }
+          payments: { orderBy: { paymentDate: 'desc' } }
         },
-        orderBy: [
-          { status: 'asc' }, // Prioritaskan UNPAID/OVERDUE di atas
-          { dueDate: 'asc' }
-        ],
-        take: parseInt(String(limit), 10),
-        skip: parseInt(String(offset), 10)
+        orderBy: [{ status: 'asc' }, { dueDate: 'asc' }],
+        take: takeLimit,
+        skip: skipOffset
       }),
       prisma.supplierInvoice.count({ where })
     ]);
 
-    // Dinamis update status OVERDUE jika waktu sudah lewat saat di-query
     const now = new Date();
-    const formatted = invoices.map(inv => {
+    const formatted = invoices.map((inv) => {
       const isPastDue = new Date(inv.dueDate) < now && inv.remainingAmount > 0;
       const effectiveStatus = isPastDue && inv.status !== 'PAID' ? 'OVERDUE' : inv.status;
-      return {
-        ...inv,
-        status: effectiveStatus,
-        isOverdue: isPastDue
-      };
+      return { ...inv, status: effectiveStatus, isOverdue: isPastDue };
     });
 
-    res.json({
-      invoices: formatted,
-      totalCount
-    });
+    res.json({ invoices: formatted, totalCount });
   } catch (error) {
     console.error('Error fetching supplier invoices:', error);
     res.status(500).json({ error: 'Gagal mengambil data faktur pembelian' });
   }
 });
 
-// GET /api/bengkel/supplier-invoices/:id - Detail Faktur
-router.get('/:id', async (req: AuthRequest, res: Response) => {
+// GET /api/bengkel/supplier-invoices/:id
+router.get('/:id', requirePermission(['inventory.po', 'warehouse.view', 'warehouse.inbound', 'reports.view']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
     const { id } = req.params;
 
     const invoice = await prisma.supplierInvoice.findFirst({
@@ -197,20 +185,11 @@ router.get('/:id', async (req: AuthRequest, res: Response) => {
         items: {
           include: {
             product: {
-              select: {
-                id: true,
-                name: true,
-                barcode: true,
-                stock: true,
-                brand: true,
-                storageLocation: true
-              }
+              select: { id: true, name: true, barcode: true, stock: true, brand: true, storageLocation: true }
             }
           }
         },
-        payments: {
-          orderBy: { paymentDate: 'desc' }
-        }
+        payments: { orderBy: { paymentDate: 'desc' } }
       }
     });
 
@@ -225,12 +204,13 @@ router.get('/:id', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// POST /api/bengkel/supplier-invoices - Simpan Faktur Masuk + Update Stok & HPP
-router.post('/', async (req: AuthRequest, res: Response) => {
+// POST /api/bengkel/supplier-invoices (Simpan Faktur Masuk + Update Stok & HPP Moving Average Akurat)
+router.post('/', requirePermission(['inventory.po', 'warehouse.inbound']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const user = (req as any).user;
-    const userId = user?.id;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    const currentUserId = Number(req.user?.id);
+    if (!currentUserId) return res.status(401).json({ error: 'Sesi pengguna tidak valid' });
 
     const {
       supplierId,
@@ -239,15 +219,14 @@ router.post('/', async (req: AuthRequest, res: Response) => {
       paymentTerm = 'NET_30',
       customDueDate,
       taxAmount = 0,
+      cashPocket,
       notes,
       receivedBy,
       proofImageUrl,
       items = []
     } = req.body;
 
-    if (!supplierId) {
-      return res.status(400).json({ error: 'Supplier wajib dipilih' });
-    }
+    if (!supplierId) return res.status(400).json({ error: 'Supplier wajib dipilih' });
     if (!invoiceNumber || !String(invoiceNumber).trim()) {
       return res.status(400).json({ error: 'Nomor nota / faktur fisik supplier wajib diisi' });
     }
@@ -255,15 +234,31 @@ router.post('/', async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ error: 'Minimal 1 suku cadang wajib dimasukkan ke dalam nota' });
     }
 
-    // 1. Verifikasi Supplier milik tenant ini
-    const supplier = await prisma.supplier.findFirst({
-      where: { id: parseInt(String(supplierId), 10), tenantId }
-    });
-    if (!supplier) {
-      return res.status(404).json({ error: 'Supplier tidak ditemukan atau tidak memiliki akses' });
+    const parsedSupplierId = parseInt(String(supplierId), 10);
+    if (isNaN(parsedSupplierId)) return res.status(400).json({ error: 'ID supplier tidak valid' });
+
+    const parsedTax = Number(taxAmount);
+    if (!Number.isFinite(parsedTax) || parsedTax < 0) {
+      return res.status(400).json({ error: 'Nominal pajak tidak boleh negatif' });
     }
 
-    // 2. Cek apakah nomor nota ini sudah pernah diinput untuk supplier yang sama
+    // Validate item qty & buyPrice strictly
+    for (const item of items) {
+      const q = Number(item?.qty);
+      const bp = Number(item?.buyPrice);
+      const pid = parseInt(String(item?.productId), 10);
+      if (isNaN(pid) || !Number.isInteger(q) || q < 1 || !Number.isFinite(bp) || bp < 0) {
+        return res.status(400).json({ error: 'Item faktur tidak valid (productId, qty >= 1, dan buyPrice >= 0 wajib benar).' });
+      }
+    }
+
+    const supplier = await prisma.supplier.findFirst({
+      where: { id: parsedSupplierId, tenantId }
+    });
+    if (!supplier) {
+      return res.status(404).json({ error: 'Supplier tidak ditemukan atau tidak memiliki akses', code: 'FOREIGN_SUPPLIER_REJECTED' });
+    }
+
     const existing = await prisma.supplierInvoice.findFirst({
       where: {
         tenantId,
@@ -273,80 +268,60 @@ router.post('/', async (req: AuthRequest, res: Response) => {
     });
     if (existing) {
       return res.status(400).json({
-        error: `Nomor nota "${invoiceNumber}" dari supplier ${supplier.name} sudah pernah dicatat sebelumnya (ID: ${existing.id}).`
+        error: `Nomor nota "${invoiceNumber}" dari supplier ${supplier.name} sudah pernah dicatat sebelumnya.`
       });
     }
 
-    // 3. Validasi & Ambil data semua produk yang diinput
-    const productIds = items.map(i => parseInt(String(i.productId), 10));
+    const productIds = Array.from(new Set(items.map((i: any) => parseInt(String(i.productId), 10))));
     const validProducts = await prisma.product.findMany({
-      where: {
-        id: { in: productIds },
-        tenantId
-      }
+      where: { id: { in: productIds }, tenantId, deletedAt: null }
     });
-
-    if (validProducts.length !== new Set(productIds).size) {
-      return res.status(400).json({ error: 'Beberapa suku cadang tidak ditemukan dalam katalog tenant ini' });
+    if (validProducts.length !== productIds.length) {
+      return res.status(404).json({ error: 'Beberapa suku cadang tidak ditemukan dalam katalog bengkel ini', code: 'FOREIGN_PRODUCT_REJECTED' });
     }
 
-    const prodMap = new Map(validProducts.map(p => [p.id, p]));
+    const prodMap = new Map(validProducts.map((p) => [p.id, p]));
 
-    // 4. Kalkulasi Subtotal & Total
     let subtotal = 0;
-    const processedItems: Array<{
-      productId: number;
-      partName: string;
-      qty: number;
-      buyPrice: number;
-      subtotal: number;
-      oldStock: number;
-      oldBuyPrice: number;
-      newBuyPrice: number;
-    }> = [];
+    const lineItems: Array<{ productId: number; partName: string; qty: number; buyPrice: number; subtotal: number }> = [];
+    // Aggregate duplicate productId lines so Moving Average HPP is mathematically exact
+    const productAgg = new Map<number, { totalQty: number; totalCost: number }>();
 
     for (const item of items) {
       const pid = parseInt(String(item.productId), 10);
       const prod = prodMap.get(pid)!;
-      const qty = Math.max(1, parseInt(String(item.qty), 10) || 1);
-      const buyPrice = Math.max(0, parseFloat(String(item.buyPrice)) || 0);
+      const qty = parseInt(String(item.qty), 10);
+      const buyPrice = Math.round(Number(item.buyPrice));
       const itemSubtotal = qty * buyPrice;
-
       subtotal += itemSubtotal;
 
-      // Rumus Moving Average HPP
-      const oldStock = Math.max(0, prod.stock || 0);
-      const oldBuyPrice = prod.buyPrice || 0;
-      const weightedHPP = (oldStock + qty > 0)
-        ? Math.round(((oldStock * oldBuyPrice) + (qty * buyPrice)) / (oldStock + qty))
-        : buyPrice;
-
-      processedItems.push({
+      lineItems.push({
         productId: pid,
-        partName: item.partName || prod.name,
+        partName: item.partName ? String(item.partName).trim() : prod.name,
         qty,
         buyPrice,
-        subtotal: itemSubtotal,
-        oldStock,
-        oldBuyPrice,
-        newBuyPrice: weightedHPP
+        subtotal: itemSubtotal
       });
+
+      const prevAgg = productAgg.get(pid) || { totalQty: 0, totalCost: 0 };
+      prevAgg.totalQty += qty;
+      prevAgg.totalCost += itemSubtotal;
+      productAgg.set(pid, prevAgg);
     }
 
-    const parsedTax = Math.max(0, parseFloat(String(taxAmount)) || 0);
-    const totalAmount = subtotal + parsedTax;
-
-    const parsedInvoiceDate = new Date(invoiceDate);
+    const totalAmount = subtotal + Math.round(parsedTax);
+    const parsedInvoiceDate = !isNaN(new Date(invoiceDate).getTime()) ? new Date(invoiceDate) : new Date();
     const dueDate = calculateDueDate(parsedInvoiceDate, paymentTerm, customDueDate);
 
     const isCash = paymentTerm === 'CASH';
     const initialPaid = isCash ? totalAmount : 0;
     const initialRemaining = isCash ? 0 : totalAmount;
     const initialStatus = isCash ? 'PAID' : 'UNPAID';
+    const resolvedCashPocket = cashPocket && ['LACI_KASIR', 'KAS_OPERASIONAL', 'BANK_ACCOUNT'].includes(String(cashPocket).toUpperCase())
+      ? String(cashPocket).toUpperCase()
+      : 'LACI_KASIR';
 
-    // 5. Eksekusi Atomik Transaction
     const result = await prisma.$transaction(async (tx) => {
-      // 5.1. Buat Faktur Supplier
       const inv = await tx.supplierInvoice.create({
         data: {
           tenantId,
@@ -356,7 +331,7 @@ router.post('/', async (req: AuthRequest, res: Response) => {
           paymentTerm,
           dueDate,
           subtotal,
-          taxAmount: parsedTax,
+          taxAmount: Math.round(parsedTax),
           totalAmount,
           paidAmount: initialPaid,
           remainingAmount: initialRemaining,
@@ -365,7 +340,8 @@ router.post('/', async (req: AuthRequest, res: Response) => {
           receivedBy: receivedBy ? String(receivedBy).trim() : null,
           proofImageUrl: proofImageUrl ? String(proofImageUrl).trim() : null,
           items: {
-            create: processedItems.map(p => ({
+            create: lineItems.map((p) => ({
+              tenantId,
               productId: p.productId,
               partName: p.partName,
               qty: p.qty,
@@ -374,23 +350,27 @@ router.post('/', async (req: AuthRequest, res: Response) => {
             }))
           }
         },
-        include: {
-          items: true
-        }
+        include: { items: true }
       });
 
-      // 5.2. Update Stok & HPP Moving Average untuk masing-masing Produk
-      for (const item of processedItems) {
-        await tx.product.update({
-          where: { id: item.productId },
+      // Update Stock & Moving Average HPP using aggregated per-product totals
+      for (const [pid, agg] of productAgg.entries()) {
+        const freshProd = await tx.product.findFirst({ where: { id: pid, tenantId } });
+        const oldStock = Math.max(0, freshProd?.stock || 0);
+        const oldBuyPrice = Number(freshProd?.buyPrice || 0);
+        const weightedHPP = (oldStock + agg.totalQty > 0)
+          ? Math.round(((oldStock * oldBuyPrice) + agg.totalCost) / (oldStock + agg.totalQty))
+          : Math.round(agg.totalCost / Math.max(1, agg.totalQty));
+
+        await tx.product.updateMany({
+          where: { id: pid, tenantId },
           data: {
-            stock: { increment: item.qty },
-            buyPrice: item.newBuyPrice
+            stock: { increment: agg.totalQty },
+            buyPrice: weightedHPP
           }
         });
       }
 
-      // 5.3. Jika Pembayaran Tunai (CASH / COD), langsung buat record Payment & Potong Kas Keluar
       if (isCash) {
         await tx.supplierInvoicePayment.create({
           data: {
@@ -399,28 +379,23 @@ router.post('/', async (req: AuthRequest, res: Response) => {
             amount: totalAmount,
             paymentMethod: 'CASH',
             paymentDate: parsedInvoiceDate,
-            notes: `Pembayaran tunai langsung (COD) saat barang diterima`,
+            notes: 'Pembayaran tunai langsung (COD) saat barang diterima',
             referenceNo: `COD-${inv.invoiceNumber}`
           }
         });
 
-        let effectiveUserId = userId ? parseInt(String(userId), 10) : null;
-        if (!effectiveUserId) {
-          const firstUser = await tx.user.findFirst({
-            where: { memberships: { some: { tenantId } } },
-            select: { id: true }
-          });
-          effectiveUserId = firstUser?.id || 1;
-        }
-
         await tx.cashFlow.create({
           data: {
             tenantId,
+            outletId: (req as any).outletId || null,
             type: 'Pengeluaran',
             category: 'Pembelian Stok - Tunai (COD)',
+            cashPocket: resolvedCashPocket,
+            status: 'APPROVED',
             amount: totalAmount,
             description: `Pembelian Suku Cadang Tunai Nota #${inv.invoiceNumber} (${supplier.name})`,
-            userId: effectiveUserId
+            userId: currentUserId,
+            date: parsedInvoiceDate
           }
         });
       }
@@ -428,24 +403,34 @@ router.post('/', async (req: AuthRequest, res: Response) => {
       return inv;
     });
 
+    AuditLogger.log({
+      tenantId,
+      action: 'SUPPLIER_INVOICE_CREATED',
+      resource: 'SUPPLIER_INVOICE',
+      resourceId: result.invoiceNumber,
+      description: `Faktur pembelian #${result.invoiceNumber} (${supplier.name}) Rp ${result.totalAmount} (${paymentTerm})`,
+      severity: 'INFO'
+    }, req).catch(() => {});
+
     res.status(201).json({
       message: `Faktur pembelian #${result.invoiceNumber} berhasil disimpan. Stok suku cadang telah bertambah.`,
       invoice: result
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error creating supplier invoice:', error);
-    res.status(500).json({ error: 'Gagal menyimpan faktur pembelian suku cadang' });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Gagal menyimpan faktur pembelian suku cadang' });
   }
 });
 
-// POST /api/bengkel/supplier-invoices/:id/payments - Pembayaran / Cicilan Hutang Nota
-router.post('/:id/payments', async (req: AuthRequest, res: Response) => {
+// POST /api/bengkel/supplier-invoices/:id/payments (Atomic anti-TOCTOU overpayment protection)
+router.post('/:id/payments', requirePermission(['inventory.po', 'cashflow.manage']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const user = (req as any).user;
-    const userId = user?.id;
-    const { id } = req.params;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    const currentUserId = Number(req.user?.id);
+    if (!currentUserId) return res.status(401).json({ error: 'Sesi pengguna tidak valid' });
 
+    const { id } = req.params;
     const {
       amount,
       paymentMethod = 'BANK_TRANSFER',
@@ -454,50 +439,50 @@ router.post('/:id/payments', async (req: AuthRequest, res: Response) => {
       notes
     } = req.body;
 
-    const payAmount = parseFloat(String(amount));
-    if (isNaN(payAmount) || payAmount <= 0) {
+    const payAmount = Math.round(Number(amount));
+    if (!Number.isFinite(payAmount) || payAmount <= 0) {
       return res.status(400).json({ error: 'Nominal pembayaran harus lebih besar dari 0' });
     }
-
-    // 1. Verifikasi Faktur milik Tenant
-    const invoice = await prisma.supplierInvoice.findFirst({
-      where: { id: String(id), tenantId },
-      include: { supplier: true }
-    });
-
-    if (!invoice) {
-      return res.status(404).json({ error: 'Faktur tidak ditemukan atau tidak memiliki akses' });
-    }
-
-    if (invoice.status === 'PAID' || invoice.remainingAmount <= 0) {
-      return res.status(400).json({ error: 'Faktur ini sudah lunas seluruhnya' });
-    }
-
-    if (payAmount > invoice.remainingAmount) {
-      return res.status(400).json({
-        error: `Nominal pembayaran (Rp ${payAmount.toLocaleString('id-ID')}) melebihi sisa hutang (Rp ${invoice.remainingAmount.toLocaleString('id-ID')})`
-      });
-    }
-
-    const newPaidAmount = invoice.paidAmount + payAmount;
-    const newRemainingAmount = Math.max(0, invoice.totalAmount - newPaidAmount);
-    const newStatus = newRemainingAmount <= 0 ? 'PAID' : 'PARTIAL';
+    const parsedPayDate = !isNaN(new Date(paymentDate).getTime()) ? new Date(paymentDate) : new Date();
 
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Catat pembayaran
+      // Serialize concurrent payments/deletes on the same SupplierInvoice
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`sup_inv:${tenantId}:${String(id)}`}))`;
+
+      const invoice = await tx.supplierInvoice.findFirst({
+        where: { id: String(id), tenantId },
+        include: { supplier: true }
+      });
+
+      if (!invoice) {
+        throw Object.assign(new Error('Faktur tidak ditemukan atau tidak memiliki akses'), { statusCode: 404 });
+      }
+      if (invoice.status === 'PAID' || invoice.remainingAmount <= 0) {
+        throw Object.assign(new Error('Faktur ini sudah lunas seluruhnya'), { statusCode: 400, code: 'INVOICE_ALREADY_PAID' });
+      }
+      if (payAmount > invoice.remainingAmount) {
+        throw Object.assign(
+          new Error(`Nominal pembayaran (Rp ${payAmount.toLocaleString('id-ID')}) melebihi sisa hutang (Rp ${invoice.remainingAmount.toLocaleString('id-ID')})`),
+          { statusCode: 400, code: 'OVERPAYMENT_REJECTED' }
+        );
+      }
+
+      const newPaidAmount = invoice.paidAmount + payAmount;
+      const newRemainingAmount = Math.max(0, invoice.totalAmount - newPaidAmount);
+      const newStatus = newRemainingAmount <= 0 ? 'PAID' : 'PARTIAL';
+
       const payment = await tx.supplierInvoicePayment.create({
         data: {
           tenantId,
           invoiceId: invoice.id,
           amount: payAmount,
           paymentMethod,
-          paymentDate: new Date(paymentDate),
+          paymentDate: parsedPayDate,
           referenceNo: referenceNo ? String(referenceNo).trim() : null,
           notes: notes ? String(notes).trim() : null
         }
       });
 
-      // 2. Perbarui status dan sisa hutang faktur
       const updatedInvoice = await tx.supplierInvoice.update({
         where: { id: invoice.id },
         data: {
@@ -507,92 +492,112 @@ router.post('/:id/payments', async (req: AuthRequest, res: Response) => {
         }
       });
 
-      // 3. Catat di Arus Kas jika uang keluar dari kas/bank toko (bukan dana talangan owner di luar pembukuan)
       if (paymentMethod !== 'DANA_PRIBADI_OWNER') {
-        let effectiveUserId = userId ? parseInt(String(userId), 10) : null;
-        if (!effectiveUserId) {
-          const firstUser = await tx.user.findFirst({
-            where: { memberships: { some: { tenantId } } },
-            select: { id: true }
-          });
-          effectiveUserId = firstUser?.id || 1;
-        }
-
-        const methodLabel = paymentMethod === 'CASH' ? 'Kas Laci Kasir' : 'Transfer Bank';
+        const isCashMethod = String(paymentMethod).toUpperCase() === 'CASH';
+        const methodLabel = isCashMethod ? 'Kas Laci Kasir' : 'Transfer Bank';
         await tx.cashFlow.create({
           data: {
             tenantId,
+            outletId: (req as any).outletId || null,
             type: 'Pengeluaran',
             category: 'Pembayaran Hutang Supplier',
+            cashPocket: isCashMethod ? 'LACI_KASIR' : 'BANK_ACCOUNT',
+            status: 'APPROVED',
             amount: payAmount,
             description: `Pelunasan/Cicilan Hutang Nota #${invoice.invoiceNumber} (${invoice.supplier.name}) via ${methodLabel}${referenceNo ? ` [Ref: ${referenceNo}]` : ''}`,
-            userId: effectiveUserId
+            userId: currentUserId,
+            date: parsedPayDate
           }
         });
       }
 
-      return { payment, updatedInvoice };
+      return { payment, updatedInvoice, invoiceNumber: invoice.invoiceNumber, newStatus, newRemainingAmount };
     });
 
+    AuditLogger.log({
+      tenantId,
+      action: 'SUPPLIER_INVOICE_PAYMENT',
+      resource: 'SUPPLIER_INVOICE',
+      resourceId: result.invoiceNumber,
+      description: `Pembayaran Rp ${payAmount} (${paymentMethod}) untuk faktur #${result.invoiceNumber}`,
+      severity: 'INFO'
+    }, req).catch(() => {});
+
     res.status(201).json({
-      message: newStatus === 'PAID'
-        ? `Faktur #${invoice.invoiceNumber} telah LUNAS.`
-        : `Pembayaran Rp ${payAmount.toLocaleString('id-ID')} berhasil dicatat. Sisa hutang: Rp ${newRemainingAmount.toLocaleString('id-ID')}`,
+      message: result.newStatus === 'PAID'
+        ? `Faktur #${result.invoiceNumber} telah LUNAS.`
+        : `Pembayaran Rp ${payAmount.toLocaleString('id-ID')} berhasil dicatat. Sisa hutang: Rp ${result.newRemainingAmount.toLocaleString('id-ID')}`,
       payment: result.payment,
       invoice: result.updatedInvoice
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error processing supplier invoice payment:', error);
-    res.status(500).json({ error: 'Gagal memproses pembayaran faktur supplier' });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Gagal memproses pembayaran faktur supplier', code: error.code });
   }
 });
 
-// DELETE /api/bengkel/supplier-invoices/:id - Batalkan / Hapus Faktur (Rollback Stok)
-router.delete('/:id', async (req: AuthRequest, res: Response) => {
+// DELETE /api/bengkel/supplier-invoices/:id (Supervisor only + atomic lock & stock check)
+router.delete('/:id', requirePermission(['inventory.po', 'pos.void']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    if (!isBengkelSupervisor(req.user)) {
+      return res.status(403).json({ error: 'Hanya Owner/Manager yang dapat menghapus faktur pembelian supplier.', code: 'FORBIDDEN_SUPERVISOR_ONLY' });
+    }
     const { id } = req.params;
 
-    const invoice = await prisma.supplierInvoice.findFirst({
-      where: { id: String(id), tenantId },
-      include: {
-        items: true,
-        payments: true
-      }
-    });
+    const deletedNumber = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`sup_inv:${tenantId}:${String(id)}`}))`;
 
-    if (!invoice) {
-      return res.status(404).json({ error: 'Faktur tidak ditemukan' });
-    }
-
-    if (invoice.payments.length > 0) {
-      return res.status(400).json({
-        error: 'Faktur yang sudah memiliki riwayat pembayaran tidak dapat dihapus langsung. Batalkan pembayaran terlebih dahulu.'
+      const invoice = await tx.supplierInvoice.findFirst({
+        where: { id: String(id), tenantId },
+        include: { items: true, payments: true }
       });
-    }
 
-    // Rollback stok suku cadang
-    await prisma.$transaction(async (tx) => {
+      if (!invoice) {
+        throw Object.assign(new Error('Faktur tidak ditemukan'), { statusCode: 404 });
+      }
+      if (invoice.payments.length > 0) {
+        throw Object.assign(
+          new Error('Faktur yang sudah memiliki riwayat pembayaran tidak dapat dihapus langsung.'),
+          { statusCode: 400 }
+        );
+      }
+
       for (const item of invoice.items) {
-        await tx.product.update({
-          where: { id: item.productId },
-          data: {
-            stock: { decrement: item.qty }
-          }
+        const decremented = await tx.product.updateMany({
+          where: { id: item.productId, tenantId, stock: { gte: item.qty } },
+          data: { stock: { decrement: item.qty } }
         });
+        if (decremented.count === 0) {
+          throw Object.assign(
+            new Error(`Stok "${item.partName}" sudah terpakai/terjual sebagian sehingga faktur tidak dapat dibatalkan penuh.`),
+            { statusCode: 400, code: 'STOCK_ALREADY_CONSUMED' }
+          );
+        }
       }
 
-      await tx.supplierInvoice.delete({
-        where: { id: invoice.id }
+      await tx.supplierInvoice.deleteMany({
+        where: { id: invoice.id, tenantId }
       });
+      return invoice.invoiceNumber;
     });
+
+    AuditLogger.log({
+      tenantId,
+      action: 'SUPPLIER_INVOICE_DELETED',
+      resource: 'SUPPLIER_INVOICE',
+      resourceId: deletedNumber,
+      description: `Faktur pembelian #${deletedNumber} dihapus dan stok dikembalikan`,
+      severity: 'WARNING'
+    }, req).catch(() => {});
 
     res.json({
-      message: `Faktur #${invoice.invoiceNumber} berhasil dihapus dan penambahan stok telah dikembalikan.`
+      message: `Faktur #${deletedNumber} berhasil dihapus dan penambahan stok telah dikembalikan.`
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error deleting supplier invoice:', error);
-    res.status(500).json({ error: 'Gagal menghapus faktur supplier' });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Gagal menghapus faktur supplier', code: error.code });
   }
 });
 

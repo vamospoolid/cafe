@@ -36,7 +36,7 @@ export const BengkelMechanicLeaderboard: React.FC<BengkelMechanicLeaderboardProp
             </h3>
           </div>
           <button
-            onClick={() => navigate('/bengkel/mechanics')}
+            onClick={() => navigate('/bengkel/mekanik')}
             className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 flex items-center gap-0.5 cursor-pointer"
           >
             <span>Semua</span>

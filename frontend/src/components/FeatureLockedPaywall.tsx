@@ -6,6 +6,7 @@ import {
   Award, Calendar, Grid, MessageCircle, Store
 } from 'lucide-react';
 import { usePOS } from '../context/POSContext';
+import { useVertical } from '../context/VerticalContext';
 
 interface FeatureLockedPaywallProps {
   featureKey: string;
@@ -171,26 +172,88 @@ const FEATURE_REGISTRY: Record<string, FeatureMeta> = {
   }
 };
 
+const BENGKEL_FEATURE_OVERRIDES: Record<string, Partial<FeatureMeta>> = {
+  'hr.attendance': {
+    title: 'Absensi GPS Geofencing & Selfie Mekanik',
+    heroHeadline: 'Cegah Titip Absen & Pantau Jam Kerja Mekanik Real-Time',
+    description: 'Validasi kehadiran mekanik, service advisor, dan kasir dengan koordinat GPS bengkel dan foto selfie langsung dari HP atau tablet kasir.',
+    highlights: [
+      { title: 'Geofencing Radius Bengkel', desc: 'Mekanik & staf hanya bisa clock-in saat berada di lokasi bengkel.' },
+      { title: 'Verifikasi Selfie Anti-Fraud', desc: 'Menghilangkan risiko titip absen antar mekanik.' },
+      { title: 'Rekap Jam Kerja & Keterlambatan', desc: 'Otomatis terhubung ke perhitungan gaji & tunjangan mekanik.' }
+    ]
+  },
+  'crm.loyalty': {
+    title: 'CRM Pelanggan, Riwayat Nopol & Voucher Bengkel',
+    heroHeadline: 'Tingkatkan Kunjungan Servis Rutin Pelanggan Hingga 40%',
+    description: 'Kelola database pelanggan, plat nomor kendaraan, riwayat ganti oli, poin loyalitas, dan kupon voucher diskon servis bengkel Anda.',
+    highlights: [
+      { title: 'Riwayat Servis & Nopol Terpusat', desc: 'Lacak seluruh SPK, odometer, dan jadwal ganti oli setiap kendaraan.' },
+      { title: 'Voucher & Poin Servis Rutin', desc: 'Tarik pelanggan kembali servis berkala dengan kupon diskon dan poin loyalitas.' },
+      { title: 'Tier Harga Umum / Mitra / Grosir', desc: 'Atur level pelanggan bengkel rekanan dan armada fleet secara otomatis.' }
+    ]
+  },
+  'finance.loans': {
+    title: 'Kasbon & Pinjaman Mekanik Terintegrasi',
+    heroHeadline: 'Catat Kasbon Mekanik & Potong Otomatis di Slip Gaji',
+    description: 'Tinggalkan catatan kasbon kertas yang rawan selisih. Pinjaman mekanik/staf tercatat rapi dan otomatis terpotong saat gajian bulanan.',
+    highlights: [
+      { title: 'Persetujuan Kasbon Transparan', desc: 'Pencatatan pinjaman mekanik dari kas bengkel atau kas owner.' },
+      { title: 'Potong Gaji Otomatis (Payroll)', desc: 'Sisa kasbon langsung dikurangkan pada rekap gaji & komisi bulanan.' },
+      { title: 'Buku Piutang Karyawan Rapi', desc: 'Saldo pinjaman setiap mekanik selalu akurat dan mudah diaudit.' }
+    ]
+  },
+  'warehouse.management': {
+    title: 'Gudang Sparepart & Distribusi Stok Multi-Cabang',
+    heroHeadline: 'Kelola Gudang Utama Sparepart & Distribusi ke Seluruh Cabang Bengkel',
+    description: 'Kendalikan rantai pasok suku cadang dan pelumas bengkel multi-cabang Anda. Buat Purchase Order distributor, terima faktur barang, dan kirim stok antar cabang dengan surat jalan digital.',
+    highlights: [
+      { title: 'Transfer Sparepart Antar Cabang', desc: 'Permintaan suku cadang dari cabang dan pengiriman dari gudang pusat.' },
+      { title: 'Purchase Order (PO) Distributor', desc: 'Pemesanan oli & sparepart partai besar dengan pelacakan penerimaan stok.' },
+      { title: 'Monitoring Stok Terpusat', desc: 'Pantau ketersediaan suku cadang fast-moving di seluruh cabang bengkel.' }
+    ]
+  },
+  'multi_outlet': {
+    title: 'Multi-Cabang Bengkel Terpusat',
+    heroHeadline: 'Kelola Banyak Cabang Bengkel dalam Satu Dashboard Eksekutif',
+    description: 'Buka cabang bengkel baru tanpa ribet. Pantau omzet jasa & sparepart tiap cabang, komisi mekanik, dan stok suku cadang dari satu akun terpusat.',
+    highlights: [
+      { title: 'Konsolidasi Omzet & Laba Cabang', desc: 'Pantau performa SPK, jasa servis, dan penjualan part tiap cabang real-time.' },
+      { title: 'Manajemen Mekanik & Kasir Terisolasi', desc: 'Atur penempatan kasir, service advisor, mekanik, dan kepala bengkel per cabang.' },
+      { title: 'Ekspansi Jaringan Bengkel Cepat', desc: 'Tambah cabang baru instan tanpa perlu instalasi sistem ulang.' }
+    ]
+  }
+};
+
 export const FeatureLockedPaywall: React.FC<FeatureLockedPaywallProps> = ({ featureKey }) => {
   const navigate = useNavigate();
   const { tenantPlan } = usePOS();
+  const { isBengkel } = useVertical();
 
-  const meta = FEATURE_REGISTRY[featureKey] || {
+  const baseMeta = FEATURE_REGISTRY[featureKey] || {
     title: 'Modul Ekosistem Premium',
     category: 'FITUR LANJUTAN SAAS',
     requiredPlan: 'GROWTH',
     requiredPlanName: 'Paket Growth',
     priceTag: 'Rp 165.000 / bln',
     icon: <Sparkles className="text-amber-500" size={32} />,
-    heroHeadline: 'Tingkatkan Performa Bisnis Kafe Anda ke Level Berikutnya',
-    description: 'Modul ini dirancang khusus untuk meningkatkan efisiensi operasional, mencegah kebocoran finansial, dan mempercepat pertumbuhan kafe Anda.',
+    heroHeadline: isBengkel
+      ? 'Tingkatkan Performa Bengkel Anda ke Level Berikutnya'
+      : 'Tingkatkan Performa Bisnis Anda ke Level Berikutnya',
+    description: isBengkel
+      ? 'Modul ini dirancang khusus untuk mempercepat alur SPK, mencegah kebocoran stok sparepart & kas, serta mengoptimalkan produktivitas mekanik.'
+      : 'Modul ini dirancang khusus untuk meningkatkan efisiensi operasional, mencegah kebocoran finansial, dan mempercepat pertumbuhan usaha Anda.',
     highlights: [
       { title: 'Otomasi Operasional Bisnis', desc: 'Hemat waktu dan tenaga dengan sistem terintegrasi Codenusa POS.' },
       { title: 'Laporan Real-Time', desc: 'Akses data akurat kapan saja dan di mana saja langsung dari dashboard.' },
-      { title: 'Dukungan Prioritas 24/7', desc: 'Didampingi tim customer care khusus untuk kelancaran operasional toko.' }
+      { title: 'Dukungan Prioritas 24/7', desc: 'Didampingi tim customer care khusus untuk kelancaran operasional outlet.' }
     ],
     badgeColor: 'from-indigo-600 to-purple-600'
   };
+
+  const meta: FeatureMeta = isBengkel && BENGKEL_FEATURE_OVERRIDES[featureKey]
+    ? { ...baseMeta, ...BENGKEL_FEATURE_OVERRIDES[featureKey] }
+    : baseMeta;
 
   const handleUpgradeClick = () => {
     navigate('/pengaturan');

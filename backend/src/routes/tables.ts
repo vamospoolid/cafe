@@ -303,7 +303,7 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
           if (Array.isArray(joined)) {
             joined.forEach((id: any) => occupiedTableIds.add(Number(id)));
           }
-        } catch (_) {}
+        } catch (_) { }
       }
     }
 
@@ -353,9 +353,9 @@ router.post('/', authenticateToken, requirePermission('tables.manage'), async (r
       return res.status(400).json({ error: 'Tenant context tidak tersedia. Silakan login ulang.', code: 'MISSING_TENANT_CONTEXT' });
     }
     const { tableNo, name, capacity, status, qrUrl } = req.body;
-    
+
     if (!tableNo) return res.status(400).json({ error: 'Table Number is required' });
-    
+
     const table = await prisma.table.create({
       data: {
         tenantId,
@@ -390,9 +390,9 @@ router.put('/layout', authenticateToken, requirePermission('tables.manage'), asy
     }
 
     const updates = await prisma.$transaction(
-      layouts.map((lay: any) => 
+      layouts.map((lay: any) =>
         prisma.table.updateMany({
-          where: { 
+          where: {
             id: Number(lay.id),
             tenantId
           },
@@ -422,7 +422,7 @@ router.put('/:id', authenticateToken, requirePermission('tables.manage'), async 
       return res.status(400).json({ error: 'Tenant context tidak tersedia. Silakan login ulang.', code: 'MISSING_TENANT_CONTEXT' });
     }
     const { tableNo, name, capacity, status, qrUrl } = req.body;
-    
+
     const existing = await prisma.table.findFirst({
       where: {
         id: tableId,
@@ -471,7 +471,7 @@ router.delete('/:id', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'ADM
     if (!tenantId) {
       return res.status(400).json({ error: 'Tenant context tidak tersedia. Silakan login ulang.', code: 'MISSING_TENANT_CONTEXT' });
     }
-    
+
     const existing = await prisma.table.findFirst({
       where: {
         id: tableId,
@@ -485,28 +485,28 @@ router.delete('/:id', authenticateToken, requireRole('SUPERADMIN', 'OWNER', 'ADM
 
     // Optional check if table has active orders
     const allPendingOrders = await prisma.order.findMany({
-      where: { 
+      where: {
         status: 'Pending',
         tenantId
       },
       select: { id: true, tableId: true, joinedTableIds: true }
     });
-    
+
     const hasActiveOrders = allPendingOrders.some(o => {
       if (o.tableId === tableId) return true;
       if (o.joinedTableIds) {
         try {
           const ids = typeof o.joinedTableIds === 'string' ? JSON.parse(o.joinedTableIds) : o.joinedTableIds;
           if (Array.isArray(ids) && ids.includes(tableId)) return true;
-        } catch (e) {}
+        } catch (e) { }
       }
       return false;
     });
-    
+
     if (hasActiveOrders) {
       return res.status(400).json({ error: 'Tidak dapat menghapus meja yang sedang memiliki pesanan aktif.' });
     }
-    
+
     // Anti-IDOR: gunakan updateMany dengan { id, tenantId } untuk soft-delete
     const softDeleteResult = await prisma.table.updateMany({
       where: { id: tableId, tenantId },
@@ -565,7 +565,7 @@ router.post('/:id/clear', authenticateToken, requirePermission('tables.manage'),
         try {
           const ids = typeof o.joinedTableIds === 'string' ? JSON.parse(o.joinedTableIds) : o.joinedTableIds;
           if (Array.isArray(ids) && ids.includes(tableId)) return true;
-        } catch (e) {}
+        } catch (e) { }
       }
       return false;
     });

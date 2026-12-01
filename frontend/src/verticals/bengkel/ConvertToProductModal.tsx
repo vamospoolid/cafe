@@ -28,6 +28,7 @@ export const ConvertToProductModal: React.FC<ConvertToProductModalProps> = ({
   const [categoryId, setCategoryId] = useState<string>('');
   const [buyPrice, setBuyPrice] = useState<string>('');
   const [sellPriceRetail, setSellPriceRetail] = useState<string>('');
+  const [retailPriceTouched, setRetailPriceTouched] = useState<boolean>(false);
   const [sellPriceMitra, setSellPriceMitra] = useState<string>('');
   const [sellPriceGrosir, setSellPriceGrosir] = useState<string>('');
   const [stock, setStock] = useState<number>(partRequest?.requestedQty || 1);
@@ -54,8 +55,10 @@ export const ConvertToProductModal: React.FC<ConvertToProductModalProps> = ({
   React.useEffect(() => {
     if (isOpen && partRequest) {
       setStock(partRequest.requestedQty || 1);
+      setMinStock(2);
       setBuyPrice('');
       setSellPriceRetail('');
+      setRetailPriceTouched(false);
       setSellPriceMitra('');
       setSellPriceGrosir('');
       setBarcode('');
@@ -204,9 +207,11 @@ export const ConvertToProductModal: React.FC<ConvertToProductModalProps> = ({
                 min="0"
                 value={buyPrice}
                 onChange={(e) => {
-                  setBuyPrice(e.target.value);
-                  if (!sellPriceRetail && e.target.value) {
-                    setSellPriceRetail(String(Math.round(Number(e.target.value) * 1.25)));
+                  const val = e.target.value;
+                  setBuyPrice(val);
+                  if (!retailPriceTouched) {
+                    const num = Number(val);
+                    setSellPriceRetail(val && num > 0 ? String(Math.round(num * 1.25)) : '');
                   }
                 }}
                 placeholder="Rp 0"
@@ -215,15 +220,33 @@ export const ConvertToProductModal: React.FC<ConvertToProductModalProps> = ({
             </div>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                Harga Jual UMUM (Retail) <span className="text-rose-500">*</span>
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block font-bold text-slate-700">
+                  Harga Jual UMUM (Retail) <span className="text-rose-500">*</span>
+                </label>
+                {Number(buyPrice) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRetailPriceTouched(false);
+                      setSellPriceRetail(String(Math.round(Number(buyPrice) * 1.25)));
+                    }}
+                    className="text-[10px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                    title="Hitung ulang otomatis margin +25% dari HPP"
+                  >
+                    +25% HPP
+                  </button>
+                )}
+              </div>
               <input
                 type="number"
                 min="0"
                 required
                 value={sellPriceRetail}
-                onChange={(e) => setSellPriceRetail(e.target.value)}
+                onChange={(e) => {
+                  setRetailPriceTouched(true);
+                  setSellPriceRetail(e.target.value);
+                }}
                 placeholder="Rp 0"
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
               />

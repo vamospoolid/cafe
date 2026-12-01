@@ -51,6 +51,12 @@ UPDATE "WarehouseSaleItem" wsi SET "tenantId" = ws."tenantId"
   FROM "WarehouseSale" ws WHERE wsi."saleId" = ws."id" AND wsi."tenantId" IS NULL AND ws."tenantId" IS NOT NULL;
 UPDATE "EmployeeLoanPayment" elp SET "tenantId" = el."tenantId"
   FROM "EmployeeLoan" el WHERE elp."loanId" = el."id" AND elp."tenantId" IS NULL AND el."tenantId" IS NOT NULL;
+UPDATE "WorkOrderReturnItem" wri SET "tenantId" = wr."tenantId"
+  FROM "WorkOrderReturn" wr WHERE wri."returnId" = wr."id" AND wri."tenantId" IS NULL AND wr."tenantId" IS NOT NULL;
+UPDATE "WorkOrderInvoiceItem" wii SET "tenantId" = wi."tenantId"
+  FROM "WorkOrderInvoice" wi WHERE wii."invoiceId" = wi."id" AND wii."tenantId" IS NULL AND wi."tenantId" IS NOT NULL;
+UPDATE "SupplierInvoiceItem" sii SET "tenantId" = si."tenantId"
+  FROM "SupplierInvoice" si WHERE sii."invoiceId" = si."id" AND sii."tenantId" IS NULL AND si."tenantId" IS NOT NULL;
 
 -- Trigger otomatis untuk mengisi tenantId pada nested child insert yang lupa menyertakan tenantId
 -- (Jika tenantId sudah diisi tenant lain, trigger TIDAK menimpanya sehingga RLS WITH CHECK tetap menolak!)
@@ -128,13 +134,16 @@ DECLARE
     'WorkOrderService',
     'WorkOrderPart',
     'WorkOrderReturn',
+    'WorkOrderReturnItem',
     'ServiceType',
     'Vehicle',
     'MechanicProfile',
     'CommissionPayout',
     'WorkOrderInvoice',
+    'WorkOrderInvoiceItem',
     'PartRequest',
     'SupplierInvoice',
+    'SupplierInvoiceItem',
     'SupplierInvoicePayment',
     'ProductUOM',
     'ProductPriceTier',

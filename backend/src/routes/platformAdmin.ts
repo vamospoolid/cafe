@@ -8,6 +8,7 @@ import { BackupService } from '../services/BackupService';
 import { backupCronService } from '../services/BackupCronService';
 import { emitToTenant } from '../index';
 import { featureService } from '../services/FeatureService';
+import { resolveEffectiveMaxProducts } from '../services/QuotaService';
 import { DemoSeederService } from '../services/DemoSeederService';
 import fs from 'fs';
 import path from 'path';
@@ -175,7 +176,7 @@ router.get('/overview', authenticateToken, requirePlatformAdmin, async (_req: Au
       // 2. Upsell Radar (High Quota Saturation >= 80% or Full)
       const maxOutlets = plan?.maxOutlets ?? 1;
       const maxUsers = plan?.maxUsers ?? 3;
-      const maxProducts = plan?.maxProducts ?? 100;
+      const maxProducts = resolveEffectiveMaxProducts(planCode, plan?.maxProducts, (t as any).businessType);
 
       const usedOutlets = t._count.outlets;
       const usedUsers = t._count.memberships;
@@ -357,7 +358,7 @@ router.get('/tenants', authenticateToken, requirePlatformAdmin, async (_req: Aut
           planCode: currentSub.plan?.code || 'GROWTH',
           maxOutlets: currentSub.plan?.maxOutlets ?? 1,
           maxUsers: currentSub.plan?.maxUsers ?? 3,
-          maxProducts: currentSub.plan?.maxProducts ?? 100,
+          maxProducts: resolveEffectiveMaxProducts(currentSub.plan?.code, currentSub.plan?.maxProducts, (t as any).businessType),
           billingCycle: currentSub.billingCycle,
           currentPeriodEnd: currentSub.currentPeriodEnd
         } : (t.plan ? {
@@ -367,7 +368,7 @@ router.get('/tenants', authenticateToken, requirePlatformAdmin, async (_req: Aut
           planCode: t.plan.code,
           maxOutlets: t.plan.maxOutlets,
           maxUsers: t.plan.maxUsers,
-          maxProducts: t.plan.maxProducts,
+          maxProducts: resolveEffectiveMaxProducts(t.plan.code, t.plan.maxProducts, (t as any).businessType),
           billingCycle: 'MONTHLY',
           currentPeriodEnd: t.trialEndsAt
         } : null),
@@ -1217,10 +1218,10 @@ router.get('/database-stats', authenticateToken, requirePlatformAdmin, async (_r
       prisma.cashFlow.count().catch(() => 0)
     ]);
 
-    const totalRecords = 
-      tenantCount + outletCount + userCount + orderCount + 
-      productCount + categoryCount + ingredientCount + ingredientLogCount + 
-      invoiceCount + subscriptionCount + paymentTxCount + auditLogCount + 
+    const totalRecords =
+      tenantCount + outletCount + userCount + orderCount +
+      productCount + categoryCount + ingredientCount + ingredientLogCount +
+      invoiceCount + subscriptionCount + paymentTxCount + auditLogCount +
       tableCount + cashFlowCount;
 
     return res.json({
@@ -1270,7 +1271,7 @@ router.get('/database-backup', authenticateToken, requirePlatformAdmin, async (r
 
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const clientIp = req.ip || req.socket?.remoteAddress || 'Unknown IP';
-    
+
     await AuditLogger.log({
       tenantId: 'PLATFORM_GLOBAL',
       action: 'DATABASE_BACKUP_EXPORT',
@@ -1316,7 +1317,7 @@ router.get('/database-backup', authenticateToken, requirePlatformAdmin, async (r
 
         pgDumpProcess.on('error', () => {
           fileStream.close();
-          try { if (fs.existsSync(tempDumpPath)) fs.unlinkSync(tempDumpPath); } catch (_) {}
+          try { if (fs.existsSync(tempDumpPath)) fs.unlinkSync(tempDumpPath); } catch (_) { }
           exportFullPlatformJsonSnapshot(res, timestamp);
         });
 
@@ -1324,10 +1325,10 @@ router.get('/database-backup', authenticateToken, requirePlatformAdmin, async (r
           fileStream.close();
           if (code === 0 && fs.existsSync(tempDumpPath) && fs.statSync(tempDumpPath).size > 100) {
             return res.download(tempDumpPath, `codenusa-platform-backup-${timestamp}.sql`, () => {
-              try { if (fs.existsSync(tempDumpPath)) fs.unlinkSync(tempDumpPath); } catch (_) {}
+              try { if (fs.existsSync(tempDumpPath)) fs.unlinkSync(tempDumpPath); } catch (_) { }
             });
           } else {
-            try { if (fs.existsSync(tempDumpPath)) fs.unlinkSync(tempDumpPath); } catch (_) {}
+            try { if (fs.existsSync(tempDumpPath)) fs.unlinkSync(tempDumpPath); } catch (_) { }
             exportFullPlatformJsonSnapshot(res, timestamp);
           }
         });
@@ -1817,19 +1818,36 @@ router.get('/backups/download/:fileName', authenticateToken, requirePlatformAdmi
 
 /**
  * ─── LOCAL SAAS DEVELOPER CONTROLLER ENDPOINTS ────────────────────────────
- * Memudahkan pengontrolan sistem SaaS secara lokal (localhost / testing)
+ * KEAMANAN: Seluruh endpoint /local-dev/* DIBLOKIR KERAS di mode production (403)
+ * dan wajib autentikasi Platform SuperAdmin pada mode development lokal.
  */
+const requireLocalDevOnly = (req: Request, res: Response, next: any) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(403).json({
+      error: 'Endpoint developer lokal dinonaktifkan di lingkungan produksi.',
+      code: 'LOCAL_DEV_DISABLED_IN_PRODUCTION'
+    });
+  }
+  const remoteIp = String(req.socket?.remoteAddress || req.ip || '');
+  const isLoopback =
+    remoteIp === '127.0.0.1' ||
+    remoteIp === '::1' ||
+    remoteIp === '::ffff:127.0.0.1';
+  if (!isLoopback) {
+    return res.status(403).json({
+      error: 'Endpoint developer lokal hanya dapat diakses dari loopback localhost.',
+      code: 'LOCAL_DEV_LOOPBACK_ONLY'
+    });
+  }
+  return next();
+};
 
 /**
  * POST /api/platform-admin/local-dev/quick-login
- * 1-Click SuperAdmin login untuk pengujian lokal tanpa input password manual
+ * 1-Click SuperAdmin login HANYA untuk pengujian lokal (diblokir di produksi)
  */
-router.post('/local-dev/quick-login', async (req: Request, res: Response) => {
+router.post('/local-dev/quick-login', requireLocalDevOnly, async (_req: Request, res: Response) => {
   try {
-    const isLocal = req.hostname === 'localhost' || req.hostname === '127.0.0.1' || process.env.NODE_ENV !== 'production' || req.headers.host?.includes('localhost');
-    if (!isLocal) {
-      return res.status(403).json({ error: 'Quick login hanya tersedia pada lingkungan pengembangan lokal.' });
-    }
 
     // Cari SuperAdmin user yang ada
     let adminUser = await prisma.user.findFirst({
@@ -1896,8 +1914,10 @@ router.post('/local-dev/quick-login', async (req: Request, res: Response) => {
 
 /**
  * GET /api/platform-admin/local-dev/status
- * Telemetri lengkap PostgreSQL, memori, dan rincian tenant per vertikal
+ * Telemetri lengkap PostgreSQL, memori, dan rincian tenant per vertikal (Local Dev + Platform Admin only)
  */
+router.use('/local-dev', requireLocalDevOnly, authenticateToken, requirePlatformAdmin);
+
 router.get('/local-dev/status', async (_req: Request, res: Response) => {
   try {
     const t0 = performance.now();

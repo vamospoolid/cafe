@@ -28,20 +28,69 @@ async function main() {
   console.log('   SEED DEMO DATA - JAKARTA MOTOR (BENGKEL)');
   console.log('================================================\n');
 
-  // --- 1. Ambil Tenant ---
-  const tenant = await prisma.tenant.findUnique({ where: { slug: BENGKEL_TENANT_SLUG } });
-  if (!tenant) {
-    throw new Error(`❌ Tenant dengan slug "${BENGKEL_TENANT_SLUG}" tidak ditemukan. Pastikan tenant sudah ada di database.`);
-  }
-  console.log(`✅ Tenant ditemukan: [${tenant.id}] ${tenant.name}`);
+  // --- 1. Ambil atau Buat Tenant Demo Jakarta Motor secara Idempoten (sinkron dengan LandingPageView) ---
+  let tenant = await prisma.tenant.findUnique({ where: { slug: BENGKEL_TENANT_SLUG } });
+  const defaultPlan = await prisma.plan.findFirst({ where: { code: 'BUSINESS' } })
+    || await prisma.plan.findFirst({ where: { code: 'GROWTH' } })
+    || await prisma.plan.findFirst();
 
-  await prisma.tenant.update({
-    where: { id: tenant.id },
-    data: {
-      name: 'Jakarta Motor',
-      businessType: 'BENGKEL',
-      logoUrl: '/logo-jakartamotor.png'
-    }
+  if (!tenant) {
+    tenant = await prisma.tenant.create({
+      data: {
+        name: 'Jakarta Motor',
+        slug: BENGKEL_TENANT_SLUG,
+        ownerName: 'Owner Jakarta Motor',
+        phone: '081298765432',
+        businessType: 'BENGKEL',
+        logoUrl: '/logo-jakartamotor.png',
+        status: 'ACTIVE',
+        planId: defaultPlan?.id || null
+      }
+    });
+    console.log(`✅ Tenant demo baru dibuat: [${tenant.id}] ${tenant.name}`);
+  } else {
+    console.log(`✅ Tenant ditemukan: [${tenant.id}] ${tenant.name}`);
+    tenant = await prisma.tenant.update({
+      where: { id: tenant.id },
+      data: {
+        name: 'Jakarta Motor',
+        businessType: 'BENGKEL',
+        logoUrl: '/logo-jakartamotor.png',
+        status: 'ACTIVE',
+        ...(defaultPlan?.id ? { planId: defaultPlan.id } : {})
+      }
+    });
+  }
+
+  // Pastikan akun login demo owner `jakartamotor` / `123456` ada (sinkron dengan LandingPageView)
+  const demoOwnerPasswordHash = await bcrypt.hash('123456', 10);
+  let ownerRole = await prisma.role.findFirst({ where: { OR: [{ id: 'role-system-owner' }, { name: 'OWNER', tenantId: null }] } });
+  if (!ownerRole) {
+    ownerRole = await prisma.role.upsert({
+      where: { id: 'role-system-owner' },
+      update: {},
+      create: { id: 'role-system-owner', name: 'OWNER', tenantId: null }
+    });
+  }
+  let demoOwner = await prisma.user.findFirst({ where: { username: BENGKEL_TENANT_SLUG } });
+  if (!demoOwner) {
+    demoOwner = await prisma.user.create({
+      data: {
+        tenantId: tenant.id,
+        username: BENGKEL_TENANT_SLUG,
+        name: 'Owner Jakarta Motor',
+        passwordHash: demoOwnerPasswordHash,
+        pin: '123456',
+        role: 'OWNER',
+        employmentType: 'FULL_TIME',
+        status: 'Aktif'
+      }
+    });
+  }
+  await prisma.tenantMembership.upsert({
+    where: { userId_tenantId: { userId: demoOwner.id, tenantId: tenant.id } },
+    update: { status: 'ACTIVE', roleId: ownerRole.id },
+    create: { userId: demoOwner.id, tenantId: tenant.id, roleId: ownerRole.id, pin: '123456', status: 'ACTIVE' }
   });
 
   const existingSettings = await prisma.settings.findFirst({ where: { tenantId: tenant.id } });
@@ -53,6 +102,9 @@ async function main() {
         address: 'Jl. Otista Raya No. 45, Cawang, Jakarta Timur',
         phone: '0812-9876-5432',
         logoUrl: '/logo-jakartamotor.png',
+        taxRate: 0,
+        serviceCharge: 0,
+        ingredientTrackingEnabled: false,
         receiptHeader: 'JAKARTA MOTOR WORKSHOP\nSpesialis Servis Motor Matic, Bebek & Sport',
         receiptFooter: 'Garansi Servis 7 Hari / 500 KM\nTerima kasih atas kepercayaan Anda!'
       }
@@ -65,6 +117,9 @@ async function main() {
         address: 'Jl. Otista Raya No. 45, Cawang, Jakarta Timur',
         phone: '0812-9876-5432',
         logoUrl: '/logo-jakartamotor.png',
+        taxRate: 0,
+        serviceCharge: 0,
+        ingredientTrackingEnabled: false,
         receiptHeader: 'JAKARTA MOTOR WORKSHOP\nSpesialis Servis Motor Matic, Bebek & Sport',
         receiptFooter: 'Garansi Servis 7 Hari / 500 KM\nTerima kasih atas kepercayaan Anda!'
       }
@@ -165,9 +220,9 @@ async function main() {
           name: m.name,
           passwordHash,
           pin: m.pin,
-          role: 'Staff',
+          role: 'MEKANIK',
           status: 'Aktif',
-          permissions: JSON.stringify(['pos.view', 'pos.create'])
+          permissions: JSON.stringify(['pos.view', 'products.view', 'bengkel.spk.work', 'attendance.clock'])
         }
       });
     }

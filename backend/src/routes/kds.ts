@@ -96,7 +96,7 @@ router.get('/active', authenticateToken, requirePermission('kds.view'), async (r
     const stationFilter = req.query.station ? String(req.query.station).trim().toUpperCase() : null;
 
     const activeShift = await prisma.shift.findFirst({
-      where: { 
+      where: {
         status: { in: ['Open', 'OPEN'] },
         tenantId
       }
@@ -184,7 +184,7 @@ router.patch('/:id/status', authenticateToken, requirePermission(['kds.manage', 
     }
 
     const existingOrder = await prisma.order.findFirst({
-      where: { 
+      where: {
         id: Number(id),
         tenantId
       },
@@ -389,7 +389,7 @@ router.get('/last-served', authenticateToken, requirePermission('kds.view'), asy
     const tenantId = user?.tenantId || TenantContext.getTenantId();
 
     const lastServed = await prisma.order.findFirst({
-      where: { 
+      where: {
         kdsStatus: 'Served',
         tenantId
       },
@@ -418,7 +418,7 @@ router.post('/:id/undo', authenticateToken, requirePermission(['kds.manage', 'kd
     const tenantId = (user?.tenantId || TenantContext.getTenantId() || (req.headers['x-tenant-id'] as string)) as string;
 
     const order = await prisma.order.findFirst({
-      where: { 
+      where: {
         id: Number(id),
         tenantId
       }
@@ -447,7 +447,7 @@ router.post('/:id/undo', authenticateToken, requirePermission(['kds.manage', 'kd
 
       return tx.order.update({
         where: { id: order.id },
-        data: { 
+        data: {
           kdsStatus: previousStatus,
           servedAt: null
         },
@@ -476,7 +476,7 @@ router.get('/history', authenticateToken, requirePermission('kds.view'), async (
     const tenantId = user?.tenantId || TenantContext.getTenantId();
 
     const activeShift = await prisma.shift.findFirst({
-      where: { 
+      where: {
         status: 'Open',
         tenantId
       }

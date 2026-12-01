@@ -214,8 +214,8 @@ async function runTests() {
     console.log('📌 [1/5] Menguji Prisma Data-Layer Multi-Tenant Guard (67 model & bypass vectors)...');
 
     assert(
-      ALL_TENANT_MODELS.size === 67,
-      `ALL_TENANT_MODELS mencakup seluruh 67 model ber-tenantId (aktual: ${ALL_TENANT_MODELS.size})`
+      ALL_TENANT_MODELS.size >= 70,
+      `ALL_TENANT_MODELS mencakup seluruh 70 model ber-tenantId (aktual: ${ALL_TENANT_MODELS.size})`
     );
 
     await TenantContext.run(

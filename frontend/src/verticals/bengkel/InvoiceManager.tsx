@@ -1,25 +1,26 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { 
-  FileText, 
-  Plus, 
-  Printer, 
-  Download, 
-  CheckCircle2, 
-  AlertCircle, 
-  Calendar, 
-  Building, 
-  ArrowLeft, 
-  Search, 
-  X, 
-  Check, 
-  Clock, 
-  Receipt, 
+import {
+  FileText,
+  Plus,
+  Printer,
+  Download,
+  CheckCircle2,
+  AlertCircle,
+  Calendar,
+  Building,
+  ArrowLeft,
+  Search,
+  X,
+  Check,
+  Clock,
+  Receipt,
   ChevronRight,
   ShieldAlert,
-  Car
+  Car,
+  Ban
 } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
-import { toast } from '../../utils/alert';
+import { toast, confirmAlert } from '../../utils/alert';
 import { generateWorkOrderInvoicePDF } from '../../utils/pdfGenerator';
 
 export const InvoiceManager: React.FC = () => {
@@ -27,8 +28,9 @@ export const InvoiceManager: React.FC = () => {
   const [invoices, setInvoices] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'UNPAID' | 'PAID'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'UNPAID' | 'PAID' | 'VOID'>('ALL');
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [creatingInvoice, setCreatingInvoice] = useState<boolean>(false);
 
   // Detail Modal / Printable View
   const [selectedInvoice, setSelectedInvoice] = useState<any | null>(null);
@@ -69,20 +71,41 @@ export const InvoiceManager: React.FC = () => {
   const handleOpenCreate = async () => {
     if (!token) return;
     try {
-      // Fetch SPKs with status PAID or DONE to aggregate into invoice
+      // Kumpulkan SPK ID yang sudah masuk invoice aktif (non-VOID) agar tidak ditawarkan lagi
+      const invoicedWoIds = new Set<string>();
+      for (const inv of invoices) {
+        if (inv.status === 'VOID') continue;
+        if (Array.isArray(inv.workOrders)) {
+          for (const item of inv.workOrders) {
+            const woId = item.workOrderId || item.workOrder?.id;
+            if (woId) invoicedWoIds.add(String(woId));
+          }
+        }
+      }
+
+      // Fetch SPKs lalu saring hanya yang masih layak ditagihkan (bukan PAID / DELIVERED / CANCELLED & belum masuk invoice aktif)
       const res = await fetch('/api/bengkel/work-orders?status=ALL', {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
         const data = await res.json();
-        // Saring hanya SPK yang tidak dibatalkan (CANCELLED)
-        const validList = Array.isArray(data) ? data.filter((wo: any) => wo.status !== 'CANCELLED') : [];
+        const validList = Array.isArray(data)
+          ? data
+            .filter((wo: any) => !['CANCELLED', 'PAID', 'DELIVERED'].includes(wo.status) && !invoicedWoIds.has(String(wo.id)))
+            .sort((a: any, b: any) => {
+              // Prioritaskan SPK berstatus DONE di urutan teratas
+              if (a.status === 'DONE' && b.status !== 'DONE') return -1;
+              if (b.status === 'DONE' && a.status !== 'DONE') return 1;
+              return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+            })
+          : [];
         setAvailableWorkOrders(validList);
       }
       setSelectedWoIds([]);
       setBillingName('');
       setBillingAddress('');
       setBillingNpwp('');
+      setTaxRate(0);
       setWoSearchQuery('');
       setShowCreateModal(true);
     } catch (e) {
@@ -93,12 +116,14 @@ export const InvoiceManager: React.FC = () => {
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (creatingInvoice) return;
     if (!billingName.trim() || selectedWoIds.length === 0) {
       toast('Nama penagihan dan minimal 1 SPK wajib dipilih', 'warning');
       return;
     }
 
     try {
+      setCreatingInvoice(true);
       const res = await fetch('/api/bengkel/invoices', {
         method: 'POST',
         headers: {
@@ -126,6 +151,8 @@ export const InvoiceManager: React.FC = () => {
     } catch (e) {
       console.error(e);
       toast('Terjadi kesalahan koneksi', 'error');
+    } finally {
+      setCreatingInvoice(false);
     }
   };
 
@@ -147,6 +174,14 @@ export const InvoiceManager: React.FC = () => {
 
   const handleUpdateStatus = async (invoiceId: string, newStatus: string) => {
     if (!token) return;
+    if (newStatus === 'VOID') {
+      const confirmed = await confirmAlert(
+        'Batalkan (VOID) Invoice?',
+        'Invoice yang dibatalkan tidak dapat diaktifkan kembali, namun SPK di dalamnya dapat dimasukkan ke invoice baru.',
+        'Ya, VOID Invoice'
+      );
+      if (!confirmed.isConfirmed) return;
+    }
     try {
       setUpdatingStatusId(invoiceId);
       const res = await fetch(`/api/bengkel/invoices/${invoiceId}/status`, {
@@ -158,13 +193,15 @@ export const InvoiceManager: React.FC = () => {
         body: JSON.stringify({ status: newStatus })
       });
       if (res.ok) {
-        toast(`Status invoice berhasil diubah menjadi ${newStatus === 'PAID' ? 'LUNAS' : newStatus}`, 'success');
+        const label = newStatus === 'PAID' ? 'LUNAS' : newStatus === 'VOID' ? 'DIBATALKAN (VOID)' : newStatus;
+        toast(`Status invoice berhasil diubah menjadi ${label}`, 'success');
         await fetchInvoices();
         if (selectedInvoice && selectedInvoice.id === invoiceId) {
           setSelectedInvoice((prev: any) => prev ? { ...prev, status: newStatus } : null);
         }
       } else {
-        toast('Gagal memperbarui status invoice', 'error');
+        const err = await res.json().catch(() => ({}));
+        toast(err.error || 'Gagal memperbarui status invoice', 'error');
       }
     } catch (e) {
       console.error(e);
@@ -174,24 +211,26 @@ export const InvoiceManager: React.FC = () => {
     }
   };
 
-  // Metrics
-  const unpaidInvoices = useMemo(() => invoices.filter(i => i.status !== 'PAID'), [invoices]);
+  // Metrics (VOID excluded from unpaid receivables)
+  const unpaidInvoices = useMemo(() => invoices.filter(i => i.status !== 'PAID' && i.status !== 'VOID'), [invoices]);
   const paidInvoices = useMemo(() => invoices.filter(i => i.status === 'PAID'), [invoices]);
+  const voidInvoices = useMemo(() => invoices.filter(i => i.status === 'VOID'), [invoices]);
 
-  const unpaidTotal = useMemo(() => 
+  const unpaidTotal = useMemo(() =>
     unpaidInvoices.reduce((acc, curr) => acc + (Number(curr.totalAmount) || 0), 0)
-  , [unpaidInvoices]);
+    , [unpaidInvoices]);
 
-  const paidTotal = useMemo(() => 
+  const paidTotal = useMemo(() =>
     paidInvoices.reduce((acc, curr) => acc + (Number(curr.totalAmount) || 0), 0)
-  , [paidInvoices]);
+    , [paidInvoices]);
 
   // Filtered invoices
   const filteredInvoices = useMemo(() => {
     return invoices.filter(inv => {
       // Status filter
-      if (statusFilter === 'UNPAID' && inv.status === 'PAID') return false;
+      if (statusFilter === 'UNPAID' && (inv.status === 'PAID' || inv.status === 'VOID')) return false;
       if (statusFilter === 'PAID' && inv.status !== 'PAID') return false;
+      if (statusFilter === 'VOID' && inv.status !== 'VOID') return false;
 
       // Search query
       if (searchQuery.trim()) {
@@ -221,7 +260,7 @@ export const InvoiceManager: React.FC = () => {
   const filteredAvailableWo = useMemo(() => {
     if (!woSearchQuery.trim()) return availableWorkOrders;
     const q = woSearchQuery.toLowerCase().trim();
-    return availableWorkOrders.filter(w => 
+    return availableWorkOrders.filter(w =>
       w.spkNumber?.toLowerCase().includes(q) ||
       w.vehiclePlate?.toLowerCase().includes(q) ||
       w.customerName?.toLowerCase().includes(q)
@@ -322,33 +361,39 @@ export const InvoiceManager: React.FC = () => {
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
           <button
             onClick={() => setStatusFilter('ALL')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
-              statusFilter === 'ALL'
-                ? 'bg-purple-700 text-white shadow-sm'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-            }`}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${statusFilter === 'ALL'
+              ? 'bg-purple-700 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
           >
             Semua ({invoices.length})
           </button>
           <button
             onClick={() => setStatusFilter('UNPAID')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
-              statusFilter === 'UNPAID'
-                ? 'bg-amber-600 text-white shadow-sm'
-                : 'bg-white border border-slate-200 text-amber-700 hover:bg-amber-50'
-            }`}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${statusFilter === 'UNPAID'
+              ? 'bg-amber-600 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-amber-700 hover:bg-amber-50'
+              }`}
           >
             Belum Lunas ({unpaidInvoices.length})
           </button>
           <button
             onClick={() => setStatusFilter('PAID')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
-              statusFilter === 'PAID'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'bg-white border border-slate-200 text-emerald-700 hover:bg-emerald-50'
-            }`}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${statusFilter === 'PAID'
+              ? 'bg-emerald-600 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-emerald-700 hover:bg-emerald-50'
+              }`}
           >
             Lunas ({paidInvoices.length})
+          </button>
+          <button
+            onClick={() => setStatusFilter('VOID')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${statusFilter === 'VOID'
+              ? 'bg-rose-600 text-white shadow-sm'
+              : 'bg-white border border-slate-200 text-rose-700 hover:bg-rose-50'
+              }`}
+          >
+            VOID ({voidInvoices.length})
           </button>
         </div>
       </div>
@@ -374,10 +419,11 @@ export const InvoiceManager: React.FC = () => {
           <div className="block md:hidden space-y-3">
             {filteredInvoices.map((inv) => {
               const isPaid = inv.status === 'PAID';
+              const isVoid = inv.status === 'VOID';
               return (
                 <div
                   key={inv.id}
-                  className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 hover:border-purple-300 transition"
+                  className={`bg-white rounded-xl border border-slate-200 shadow-sm p-4 hover:border-purple-300 transition ${isVoid ? 'opacity-70' : ''}`}
                 >
                   {/* Top Bar: Invoice Number & Status Pill */}
                   <div className="flex items-center justify-between gap-2 mb-2.5">
@@ -385,14 +431,15 @@ export const InvoiceManager: React.FC = () => {
                       {inv.invoiceNumber}
                     </span>
                     <span
-                      className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                        isPaid
-                          ? 'bg-emerald-100 text-emerald-800'
+                      className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full ${isPaid
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : isVoid
+                          ? 'bg-rose-100 text-rose-800'
                           : 'bg-amber-100 text-amber-800'
-                      }`}
+                        }`}
                     >
-                      {isPaid ? <Check size={12} /> : <Clock size={12} />}
-                      {isPaid ? 'LUNAS' : 'BELUM LUNAS'}
+                      {isPaid ? <Check size={12} /> : isVoid ? <Ban size={12} /> : <Clock size={12} />}
+                      {isPaid ? 'LUNAS' : isVoid ? 'VOID' : 'BELUM LUNAS'}
                     </span>
                   </div>
 
@@ -429,17 +476,27 @@ export const InvoiceManager: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {!isPaid && (
-                        <button
-                          onClick={() => handleUpdateStatus(inv.id, 'PAID')}
-                          disabled={updatingStatusId === inv.id}
-                          className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs rounded-lg border border-emerald-200 transition"
-                          title="Tandai Sudah Lunas"
-                        >
-                          <Check size={14} className="inline mr-1" />
-                          Lunas
-                        </button>
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {!isPaid && !isVoid && (
+                        <>
+                          <button
+                            onClick={() => handleUpdateStatus(inv.id, 'PAID')}
+                            disabled={updatingStatusId === inv.id}
+                            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs rounded-lg border border-emerald-200 transition"
+                            title="Tandai Sudah Lunas"
+                          >
+                            <Check size={14} className="inline mr-1" />
+                            Lunas
+                          </button>
+                          <button
+                            onClick={() => handleUpdateStatus(inv.id, 'VOID')}
+                            disabled={updatingStatusId === inv.id}
+                            className="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs rounded-lg border border-rose-200 transition"
+                            title="Batalkan (VOID) Invoice"
+                          >
+                            <Ban size={13} />
+                          </button>
+                        </>
                       )}
                       <button
                         onClick={() => handleViewDetail(inv.id)}
@@ -473,8 +530,9 @@ export const InvoiceManager: React.FC = () => {
                 <tbody className="divide-y divide-slate-100">
                   {filteredInvoices.map((inv) => {
                     const isPaid = inv.status === 'PAID';
+                    const isVoid = inv.status === 'VOID';
                     return (
-                      <tr key={inv.id} className="hover:bg-slate-50/80 transition">
+                      <tr key={inv.id} className={`hover:bg-slate-50/80 transition ${isVoid ? 'opacity-65' : ''}`}>
                         <td className="p-4 font-mono font-bold text-purple-700 whitespace-nowrap">
                           {inv.invoiceNumber}
                         </td>
@@ -503,27 +561,38 @@ export const InvoiceManager: React.FC = () => {
                         </td>
                         <td className="p-4 text-center whitespace-nowrap">
                           <span
-                            className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full ${
-                              isPaid
-                                ? 'bg-emerald-100 text-emerald-700'
+                            className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full ${isPaid
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : isVoid
+                                ? 'bg-rose-100 text-rose-700'
                                 : 'bg-amber-100 text-amber-700'
-                            }`}
+                              }`}
                           >
-                            {isPaid ? <Check size={12} /> : <Clock size={12} />}
-                            {isPaid ? 'LUNAS' : 'BELUM LUNAS'}
+                            {isPaid ? <Check size={12} /> : isVoid ? <Ban size={12} /> : <Clock size={12} />}
+                            {isPaid ? 'LUNAS' : isVoid ? 'VOID' : 'BELUM LUNAS'}
                           </span>
                         </td>
                         <td className="p-4 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-2">
-                            {!isPaid && (
-                              <button
-                                onClick={() => handleUpdateStatus(inv.id, 'PAID')}
-                                disabled={updatingStatusId === inv.id}
-                                className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs rounded-lg border border-emerald-200 transition"
-                                title="Tandai Sudah Lunas"
-                              >
-                                Tandai Lunas
-                              </button>
+                            {!isPaid && !isVoid && (
+                              <>
+                                <button
+                                  onClick={() => handleUpdateStatus(inv.id, 'PAID')}
+                                  disabled={updatingStatusId === inv.id}
+                                  className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs rounded-lg border border-emerald-200 transition"
+                                  title="Tandai Sudah Lunas"
+                                >
+                                  Tandai Lunas
+                                </button>
+                                <button
+                                  onClick={() => handleUpdateStatus(inv.id, 'VOID')}
+                                  disabled={updatingStatusId === inv.id}
+                                  className="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs rounded-lg border border-rose-200 transition"
+                                  title="Batalkan (VOID) Invoice"
+                                >
+                                  VOID
+                                </button>
+                              </>
                             )}
                             <button
                               onClick={() => handleViewDetail(inv.id)}
@@ -550,7 +619,7 @@ export const InvoiceManager: React.FC = () => {
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-3xl w-full p-4 sm:p-8 shadow-2xl my-4 sm:my-8 max-h-[90vh] flex flex-col">
             {/* Modal Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 mb-4 border-b border-slate-200 gap-3">
+            <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between pb-4 mb-4 border-b border-slate-200 gap-3">
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setSelectedInvoice(null)}
@@ -564,16 +633,26 @@ export const InvoiceManager: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 self-end sm:self-auto">
-                {selectedInvoice.status !== 'PAID' && (
-                  <button
-                    onClick={() => handleUpdateStatus(selectedInvoice.id, 'PAID')}
-                    disabled={updatingStatusId === selectedInvoice.id}
-                    className="flex items-center gap-1 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs transition shadow-sm"
-                  >
-                    <Check size={14} />
-                    Tandai Lunas
-                  </button>
+              <div className="flex items-center gap-2 flex-wrap self-end sm:self-auto">
+                {selectedInvoice.status !== 'PAID' && selectedInvoice.status !== 'VOID' && (
+                  <>
+                    <button
+                      onClick={() => handleUpdateStatus(selectedInvoice.id, 'PAID')}
+                      disabled={updatingStatusId === selectedInvoice.id}
+                      className="flex items-center gap-1 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs transition shadow-sm"
+                    >
+                      <Check size={14} />
+                      Tandai Lunas
+                    </button>
+                    <button
+                      onClick={() => handleUpdateStatus(selectedInvoice.id, 'VOID')}
+                      disabled={updatingStatusId === selectedInvoice.id}
+                      className="flex items-center gap-1 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-lg text-xs transition"
+                    >
+                      <Ban size={14} />
+                      VOID
+                    </button>
+                  </>
                 )}
                 <button
                   onClick={async () => {
@@ -623,13 +702,18 @@ export const InvoiceManager: React.FC = () => {
                       Tanggal: {new Date(selectedInvoice.createdAt).toLocaleDateString('id-ID')}
                     </p>
                     <span
-                      className={`inline-block mt-1 text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                        selectedInvoice.status === 'PAID'
-                          ? 'bg-emerald-100 text-emerald-800'
+                      className={`inline-block mt-1 text-[11px] font-bold px-2 py-0.5 rounded-full ${selectedInvoice.status === 'PAID'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : selectedInvoice.status === 'VOID'
+                          ? 'bg-rose-100 text-rose-800'
                           : 'bg-amber-100 text-amber-800'
-                      }`}
+                        }`}
                     >
-                      {selectedInvoice.status === 'PAID' ? 'STATUS: LUNAS' : 'STATUS: MENUNGGU PEMBAYARAN'}
+                      {selectedInvoice.status === 'PAID'
+                        ? 'STATUS: LUNAS'
+                        : selectedInvoice.status === 'VOID'
+                          ? 'STATUS: DIBATALKAN (VOID)'
+                          : 'STATUS: MENUNGGU PEMBAYARAN'}
                     </span>
                   </div>
                 </div>
@@ -667,8 +751,12 @@ export const InvoiceManager: React.FC = () => {
                             {item.workOrder?.vehiclePlate}
                           </td>
                           <td className="p-3 text-slate-600">
-                            {item.workOrder?.services?.map((s: any) => s.serviceName).join(', ') || 'Jasa Servis'}
-                            {item.workOrder?.parts?.length > 0 && ` + ${item.workOrder.parts.length} part`}
+                            <div>{item.workOrder?.services?.map((s: any) => s.serviceName).join(', ') || (item.workOrder?.parts?.length ? '' : 'Jasa Servis')}</div>
+                            {item.workOrder?.parts?.length > 0 && (
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Sparepart: {item.workOrder.parts.map((p: any) => `${p.partName || p.product?.name || 'Part'} (${p.qty}x)`).join(', ')}
+                              </div>
+                            )}
                           </td>
                           <td className="p-3 text-right font-bold text-slate-900 whitespace-nowrap">
                             Rp {item.amount.toLocaleString('id-ID')}
@@ -680,7 +768,16 @@ export const InvoiceManager: React.FC = () => {
                 </div>
 
                 {/* Totals */}
-                <div className="flex justify-end pt-4 border-t border-slate-200">
+                <div className="flex flex-col sm:flex-row justify-between gap-4 pt-4 border-t border-slate-200">
+                  {settings?.bankName && settings?.accountNumber ? (
+                    <div className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 max-w-xs">
+                      <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Pembayaran Transfer Bank</div>
+                      <div className="font-bold text-slate-800">{settings.bankName}</div>
+                      <div className="font-mono font-black text-purple-800">{settings.accountNumber}</div>
+                      {settings.accountName && <div className="text-slate-600">a.n. {settings.accountName}</div>}
+                    </div>
+                  ) : <div />}
+
                   <div className="w-full sm:w-72 space-y-2 text-xs">
                     <div className="flex justify-between text-slate-600">
                       <span>Subtotal SPK</span>
@@ -688,7 +785,7 @@ export const InvoiceManager: React.FC = () => {
                     </div>
                     {selectedInvoice.taxAmount > 0 && (
                       <div className="flex justify-between text-slate-600">
-                        <span>PPN (11%)</span>
+                        <span>PPN ({Math.round((Number(selectedInvoice.taxRate) || (selectedInvoice.subtotal > 0 ? selectedInvoice.taxAmount / selectedInvoice.subtotal : 0.11)) * 100)}%)</span>
                         <span className="font-semibold">Rp {selectedInvoice.taxAmount.toLocaleString('id-ID')}</span>
                       </div>
                     )}
@@ -798,11 +895,10 @@ export const InvoiceManager: React.FC = () => {
                       return (
                         <label
                           key={wo.id}
-                          className={`flex items-center gap-2.5 p-2 rounded-lg cursor-pointer text-xs transition border ${
-                            isChecked
-                              ? 'bg-purple-50/80 border-purple-200 text-purple-900'
-                              : 'bg-white border-slate-100 hover:bg-slate-50 text-slate-700'
-                          }`}
+                          className={`flex items-center gap-2.5 p-2 rounded-lg cursor-pointer text-xs transition border ${isChecked
+                            ? 'bg-purple-50/80 border-purple-200 text-purple-900'
+                            : 'bg-white border-slate-100 hover:bg-slate-50 text-slate-700'
+                            }`}
                         >
                           <input
                             type="checkbox"
@@ -817,9 +913,12 @@ export const InvoiceManager: React.FC = () => {
                             className="rounded text-purple-600 focus:ring-purple-500 h-4 w-4"
                           />
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-mono font-bold text-purple-700">{wo.spkNumber}</span>
                               <span className="font-semibold text-slate-800">({wo.vehiclePlate})</span>
+                              <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${wo.status === 'DONE' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>
+                                {wo.status}
+                              </span>
                             </div>
                             <div className="text-[11px] text-slate-400 truncate">
                               {wo.customerName} {wo.customerPhone ? `• ${wo.customerPhone}` : ''}
@@ -844,7 +943,7 @@ export const InvoiceManager: React.FC = () => {
                   </div>
                   {selectedWoTotal.tax > 0 && (
                     <div className="flex justify-between text-slate-600">
-                      <span>PPN 11%:</span>
+                      <span>PPN {Math.round(taxRate * 100)}%:</span>
                       <span className="font-mono font-semibold">Rp {selectedWoTotal.tax.toLocaleString('id-ID')}</span>
                     </div>
                   )}
@@ -865,10 +964,10 @@ export const InvoiceManager: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={selectedWoIds.length === 0}
+                  disabled={selectedWoIds.length === 0 || creatingInvoice}
                   className="flex-1 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 active:scale-95 disabled:opacity-50 text-white font-bold text-sm shadow-sm transition"
                 >
-                  Terbitkan Invoice
+                  {creatingInvoice ? 'Menerbitkan...' : 'Terbitkan Invoice'}
                 </button>
               </div>
             </form>

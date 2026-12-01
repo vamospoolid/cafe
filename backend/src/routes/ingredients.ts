@@ -189,8 +189,8 @@ router.get('/production-forecast', authenticateToken, requirePermission(['report
       const recipeDetails = prod.recipes.map((r) => {
         const cost = (r.qtyPerServing || 0) * (r.ingredient?.buyPrice || 0);
         calculatedHPP += cost;
-        const possible = r.qtyPerServing > 0 
-          ? Math.floor((r.ingredient?.stock || 0) / r.qtyPerServing) 
+        const possible = r.qtyPerServing > 0
+          ? Math.floor((r.ingredient?.stock || 0) / r.qtyPerServing)
           : 0;
 
         if (possible < maxPortions) {
@@ -304,7 +304,7 @@ router.post('/stock-opname', authenticateToken, requirePermission(['inventory.ad
           const reasonLabel = item.reason || 'Penyesuaian Fisik';
           const noteText = item.notes ? ` - ${item.notes}` : '';
           const lossText = variance < 0 ? ` (Nominal Miss: Rp ${Math.abs(varianceValue).toLocaleString('id-ID')})` : ' (Stok Fisik Lebih)';
-          
+
           await tx.ingredientLog.create({
             data: {
               tenantId,
@@ -380,10 +380,10 @@ router.get('/stock-opname/history', authenticateToken, requirePermission(['repor
 router.get('/low-stock', authenticateToken, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const all = await prisma.ingredient.findMany({ 
+    const all = await prisma.ingredient.findMany({
       where: { tenantId, deletedAt: null },
       include: { supplier: { select: { id: true, name: true } } },
-      orderBy: { stock: 'asc' } 
+      orderBy: { stock: 'asc' }
     });
     const lowStock = all.filter(i => i.stock <= i.minStock);
     res.json(lowStock);
@@ -541,7 +541,7 @@ router.post('/', authenticateToken, requireRole(...INGREDIENT_ADMIN_ROLES), asyn
   try {
     const tenantId = (req as any).tenantId;
     const { name, category, subCategory, unit, stock, minStock, buyPrice, supplierId, purchaseUnit, conversionRatio, warehouseMinStock } = req.body;
-    
+
     // Validasi supplier jika diisi agar tidak IDOR lintas tenant
     let validatedSupplierId: number | null = null;
     if (supplierId) {
@@ -1104,8 +1104,8 @@ router.get('/staff-activity-analytics', authenticateToken, requirePermission(['r
       const itemCost = log.cost || (Math.abs(log.change) * (log.ingredient?.buyPrice || 0));
 
       const isStaffMeal = reasonStr.includes('makan') || reasonStr.includes('konsumsi') || reasonStr.includes('staff meal');
-      const isHumanError = reasonStr.includes('gosong') || reasonStr.includes('salah') || reasonStr.includes('tumpah') || 
-                           reasonStr.includes('kelalaian') || reasonStr.includes('rusak fisik') || reasonStr.includes('over');
+      const isHumanError = reasonStr.includes('gosong') || reasonStr.includes('salah') || reasonStr.includes('tumpah') ||
+        reasonStr.includes('kelalaian') || reasonStr.includes('rusak fisik') || reasonStr.includes('over');
 
       if (logType === 'restock' || logType === 'po') {
         target.restockCount += 1;
@@ -1243,7 +1243,7 @@ router.get('/shopping-analytics', authenticateToken, requirePermission(['reports
     const recommendations = ingredients.map(ing => {
       const totalHorizonUsage = usageMap[ing.id] || 0;
       const dailyBurnRate = Math.round((totalHorizonUsage / horizonDays) * 10) / 10;
-      
+
       let status = 'Aman';
       if (ing.stock === 0) status = 'Kritis (Habis)';
       else if (ing.stock <= ing.minStock) status = 'Menipis';
@@ -1501,7 +1501,7 @@ router.get('/yield-analytics', authenticateToken, requirePermission(['reports.vi
         recommendation = 'Bahan terpotong/rusak namun tidak ada pesanan menu kasir yang tercatat.';
       } else if (actualQty > 0) {
         efficiencyRate = Math.round((theoreticalQty / actualQty) * 1000) / 10;
-        
+
         if (efficiencyRate >= 98 && efficiencyRate <= 102) {
           status = 'Presisi (Sesuai Standar)';
           statusType = 'PERFECT';
@@ -1582,7 +1582,7 @@ router.get('/yield-analytics', authenticateToken, requirePermission(['reports.vi
     const filteredItems = scope === 'KEY_ONLY' ? items.filter(i => i.isKeyIngredient) : items;
 
     // Hitung Skor Akumulasi Toko (Cost-Weighted Store Efficiency)
-    const storeEfficiencyRate = totalActualCost > 0 
+    const storeEfficiencyRate = totalActualCost > 0
       ? Math.min(100, Math.round((totalTheoreticalCost / totalActualCost) * 1000) / 10)
       : 100;
 
@@ -1880,7 +1880,7 @@ router.post('/:id/adjust', authenticateToken, requireRole('Admin', 'Owner', 'OWN
 
       const ingredient = await tx.ingredient.update({
         where: { id: Number(id) },
-        data: { 
+        data: {
           stock: { increment: amount },
           buyPrice: nextBuyPrice
         }
@@ -1890,7 +1890,7 @@ router.post('/:id/adjust', authenticateToken, requireRole('Admin', 'Owner', 'OWN
       if (nextBuyPrice !== current.buyPrice) {
         const diff = nextBuyPrice - current.buyPrice;
         const pct = current.buyPrice > 0 ? Math.abs(Number(((diff / current.buyPrice) * 100).toFixed(1))) : 100;
-        priceNote = diff > 0 
+        priceNote = diff > 0
           ? ` [🔺 HPP Naik +${pct}%: Rp ${current.buyPrice.toLocaleString('id-ID')} ➔ Rp ${nextBuyPrice.toLocaleString('id-ID')}/${current.unit}]`
           : ` [🔻 HPP Turun -${pct}%: Rp ${current.buyPrice.toLocaleString('id-ID')} ➔ Rp ${nextBuyPrice.toLocaleString('id-ID')}/${current.unit}]`;
       }

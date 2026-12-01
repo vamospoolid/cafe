@@ -9,6 +9,35 @@ export interface QuotaCheckResult {
   message?: string;
 }
 
+export const BENGKEL_UNLIMITED_SKU = 999999;
+
+/**
+ * Resolusi batas maksimal SKU/Produk sadar-vertikal:
+ * - BENGKEL: Starter = 500 SKU, Growth = 2.000 SKU, Business & Enterprise = Unlimited (999999)
+ * - Vertikal lain (CAFE, dll): mengikuti batas plan di database (min 50) tanpa mengubah perilaku eksisting.
+ */
+export function resolveEffectiveMaxProducts(
+  planCode: string | null | undefined,
+  planMaxProducts: number | null | undefined,
+  businessType: string | null | undefined
+): number {
+  const code = String(planCode || 'STARTER').toUpperCase();
+  const vertical = String(businessType || 'CAFE').toUpperCase();
+  const baseMax = planMaxProducts ?? 100;
+
+  if (vertical === 'BENGKEL') {
+    if (code === 'ENTERPRISE' || code === 'BUSINESS') {
+      return Math.max(BENGKEL_UNLIMITED_SKU, baseMax);
+    }
+    if (code === 'GROWTH') {
+      return Math.max(2000, baseMax);
+    }
+    return Math.max(500, baseMax);
+  }
+
+  return Math.max(50, baseMax);
+}
+
 export class QuotaService {
   private static instance: QuotaService;
 
@@ -37,11 +66,16 @@ export class QuotaService {
 
     const maxOutlets = tenant.plan?.maxOutlets ?? 1;
     const maxUsers = Math.max(5, tenant.plan?.maxUsers ?? 5);
-    const maxProducts = Math.max(50, tenant.plan?.maxProducts ?? 100);
+    const maxProducts = resolveEffectiveMaxProducts(
+      tenant.plan?.code,
+      tenant.plan?.maxProducts,
+      tenant.businessType
+    );
 
     return {
       tenantId: tenant.id,
       tenantName: tenant.name,
+      businessType: tenant.businessType || 'CAFE',
       planCode: tenant.plan?.code || 'STARTER',
       planName: tenant.plan?.name || 'Paket Starter',
       quotas: {
@@ -103,12 +137,17 @@ export class QuotaService {
   public async canCreateProduct(tenantId: string): Promise<QuotaCheckResult> {
     const data = await this.getUsageAndLimits(tenantId);
     const { used, max, isExceeded } = data.quotas.products;
+    const isBengkel = String((data as any).businessType || '').toUpperCase() === 'BENGKEL';
     return {
       allowed: !isExceeded,
       current: used,
       max,
       resource: 'product',
-      message: isExceeded ? `Batas maksimal menu (${max} produk) telah tercapai.` : undefined
+      message: isExceeded
+        ? (isBengkel
+          ? `Batas maksimal katalog sparepart (${max.toLocaleString('id-ID')} SKU) telah tercapai. Upgrade paket untuk kapasitas lebih besar.`
+          : `Batas maksimal menu (${max} produk) telah tercapai.`)
+        : undefined
     };
   }
 

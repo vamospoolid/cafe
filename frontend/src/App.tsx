@@ -462,7 +462,14 @@ const AppRoutes = () => {
                       </VerticalGuard>
                     }
                   />
-                  <Route path="/kds" element={<FeatureGuard featureKey="pos.kds"><KDSView /></FeatureGuard>} />
+                  <Route
+                    path="/kds"
+                    element={
+                      <VerticalGuard allow="CAFE">
+                        <FeatureGuard featureKey="pos.kds"><KDSView /></FeatureGuard>
+                      </VerticalGuard>
+                    }
+                  />
                   <Route
                     path="/delivery"
                     element={
@@ -515,7 +522,14 @@ const AppRoutes = () => {
                   <Route path="/laporan" element={<ReportViewAdaptive />} />
                   <Route path="/crm" element={<FeatureGuard featureKey="crm.loyalty"><CRMView /></FeatureGuard>} />
                   <Route path="/pengaturan" element={<SettingsView />} />
-                  <Route path="/bahan-baku" element={<FeatureGuard featureKey="inventory.advanced"><IngredientView /></FeatureGuard>} />
+                  <Route
+                    path="/bahan-baku"
+                    element={
+                      <VerticalGuard allow="CAFE">
+                        <FeatureGuard featureKey="inventory.advanced"><IngredientView /></FeatureGuard>
+                      </VerticalGuard>
+                    }
+                  />
                   <Route path="/supplier" element={<SupplierView />} />
                   <Route path="/purchase-order" element={<FeatureGuard featureKey="warehouse.management"><PurchaseOrderView /></FeatureGuard>} />
                   <Route path="/gudang" element={<FeatureGuard featureKey="warehouse.management"><WarehouseView /></FeatureGuard>} />

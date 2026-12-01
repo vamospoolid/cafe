@@ -48,11 +48,27 @@ router.get('/summary', authenticateToken, requirePermission('cashflow.view'), as
     const operationalOut = opOutAgg._sum.amount || 0;
     const operationalBalance = operationalIn - operationalOut;
 
+    // 1b. Kas Bank / Digital (BANK_ACCOUNT) - Approved
+    const [bankInAgg, bankOutAgg] = await Promise.all([
+      prisma.cashFlow.aggregate({
+        where: { ...baseWhere, cashPocket: 'BANK_ACCOUNT', type: 'Pemasukan', status: 'APPROVED' },
+        _sum: { amount: true }
+      }),
+      prisma.cashFlow.aggregate({
+        where: { ...baseWhere, cashPocket: 'BANK_ACCOUNT', type: 'Pengeluaran', status: 'APPROVED' },
+        _sum: { amount: true }
+      })
+    ]);
+    const bankIn = bankInAgg._sum.amount || 0;
+    const bankOut = bankOutAgg._sum.amount || 0;
+    const bankBalance = bankIn - bankOut;
+
     // 2. Laci Kasir (Sales Drawer) - Menghitung Modal Awal + Omset Tunai POS + Manual In/Out Laci
     let drawerBalance = 0;
-    const shiftWhere: any = { status: 'Open', tenantId };
+    const shiftWhere: any = { status: { in: ['Open', 'OPEN'] }, tenantId };
     const activeShift = await prisma.shift.findFirst({
-      where: shiftWhere
+      where: shiftWhere,
+      orderBy: { id: 'desc' }
     });
 
     if (activeShift) {
@@ -86,13 +102,17 @@ router.get('/summary', authenticateToken, requirePermission('cashflow.view'), as
         .filter(dp => dp.paymentMethod.toLowerCase() === 'tunai' || dp.paymentMethod.toLowerCase() === 'cash')
         .reduce((sum, dp) => sum + dp.amountPaid, 0);
 
-      // Mutasi kas laci kasir manual
+      // Mutasi kas laci kasir manual & penjualan layanan tunai (kecualikan duplikat Pembayaran Piutang)
       const drInAgg = await prisma.cashFlow.aggregate({
         where: { 
           ...baseWhere, 
           cashPocket: 'LACI_KASIR', 
           type: 'Pemasukan', 
-          status: 'APPROVED', 
+          status: 'APPROVED',
+          NOT: [
+            { category: { contains: 'Pembayaran Piutang', mode: 'insensitive' } },
+            { category: { contains: 'Pelunasan Piutang', mode: 'insensitive' } }
+          ],
           date: { gte: activeShift.waktuBuka } 
         },
         _sum: { amount: true }
@@ -151,6 +171,9 @@ router.get('/summary', authenticateToken, requirePermission('cashflow.view'), as
       operationalBalance,
       operationalIn,
       operationalOut,
+      bankBalance,
+      bankIn,
+      bankOut,
       drawerBalance,
       pendingCount,
       pendingAmount,
@@ -176,7 +199,15 @@ router.get('/', authenticateToken, requirePermission('cashflow.view'), async (re
     if (type && type !== 'ALL') whereClause.type = type;
     if (pocket && pocket !== 'ALL') {
       const pStr = String(pocket).toUpperCase();
-      whereClause.cashPocket = (pStr === 'DRAWER' || pStr === 'LACI_KASIR') ? 'LACI_KASIR' : 'KAS_OPERASIONAL';
+      if (pStr === 'DRAWER' || pStr === 'LACI_KASIR') {
+        whereClause.cashPocket = 'LACI_KASIR';
+      } else if (pStr === 'BANK_ACCOUNT' || pStr === 'BANK' || pStr === 'DIGITAL') {
+        whereClause.cashPocket = 'BANK_ACCOUNT';
+      } else if (pStr === 'SHIFT_RECAP') {
+        whereClause.cashPocket = 'SHIFT_RECAP';
+      } else {
+        whereClause.cashPocket = 'KAS_OPERASIONAL';
+      }
     }
     if (status && status !== 'ALL') whereClause.status = status;
     
@@ -315,7 +346,12 @@ router.post('/', authenticateToken, requirePermission('cashflow.manage'), async 
     }
 
     const pocketUpper = String(pocket || 'OPERATIONAL').toUpperCase();
-    const mappedCashPocket = (pocketUpper === 'DRAWER' || pocketUpper === 'LACI_KASIR') ? 'LACI_KASIR' : 'KAS_OPERASIONAL';
+    const mappedCashPocket =
+      pocketUpper === 'DRAWER' || pocketUpper === 'LACI_KASIR'
+        ? 'LACI_KASIR'
+        : pocketUpper === 'BANK_ACCOUNT' || pocketUpper === 'BANK' || pocketUpper === 'DIGITAL'
+          ? 'BANK_ACCOUNT'
+          : 'KAS_OPERASIONAL';
 
     // Non-supervisor tidak pernah boleh langsung memicu autoStock saat POST (eksekusi stok dilakukan saat Supervisor menyetujui)
     const canExecuteAutoStockNow = Boolean(isAdminOrOwner && finalStatus === 'APPROVED' && autoStock && validIngredientId && parsedIngredientQty && tenantId);

@@ -179,7 +179,12 @@ export const BengkelProcurementView: React.FC = () => {
 
   // Delete request
   const handleDeleteRequest = async (id: string) => {
-    if (!window.confirm('Yakin ingin menghapus catatan permintaan ini?')) return;
+    const confirmed = await confirmAlert(
+      'Hapus Catatan Permintaan?',
+      'Catatan permintaan suku cadang konsumen ini akan dihapus permanen.',
+      'Ya, Hapus'
+    );
+    if (!confirmed.isConfirmed) return;
     try {
       const res = await fetch(`/api/bengkel/part-requests/${id}`, {
         method: 'DELETE',
@@ -226,11 +231,11 @@ export const BengkelProcurementView: React.FC = () => {
             Rencana Belanja & Buku Permintaan
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Konsolidasi stok minimum dan catatan suku cadang dicari konsumen untuk belanja distributor / Makassar
+            Konsolidasi stok minimum dan catatan suku cadang dicari konsumen untuk belanja distributor / supplier
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="no-print flex items-center gap-2.5 flex-wrap">
           <button
             onClick={() => setShowCreateModal(true)}
             className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs hover:shadow transition-all flex items-center gap-1.5 cursor-pointer"
@@ -250,14 +255,13 @@ export const BengkelProcurementView: React.FC = () => {
       </div>
 
       {/* Tab Navigation */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-px">
+      <div className="no-print flex items-center gap-2 border-b border-slate-200 pb-px overflow-x-auto">
         <button
           onClick={() => setActiveTab('SHEET')}
-          className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 cursor-pointer transition-all ${
-            activeTab === 'SHEET'
-              ? 'border-amber-600 text-amber-700 bg-amber-50/50 rounded-t-xl'
-              : 'border-transparent text-slate-500 hover:text-slate-900'
-          }`}
+          className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 cursor-pointer transition-all ${activeTab === 'SHEET'
+            ? 'border-amber-600 text-amber-700 bg-amber-50/50 rounded-t-xl'
+            : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
         >
           <ShoppingCart size={15} />
           <span>📋 Lembar Rencana Belanja</span>
@@ -270,11 +274,10 @@ export const BengkelProcurementView: React.FC = () => {
 
         <button
           onClick={() => setActiveTab('REQUESTS')}
-          className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 cursor-pointer transition-all ${
-            activeTab === 'REQUESTS'
-              ? 'border-amber-600 text-amber-700 bg-amber-50/50 rounded-t-xl'
-              : 'border-transparent text-slate-500 hover:text-slate-900'
-          }`}
+          className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 cursor-pointer transition-all ${activeTab === 'REQUESTS'
+            ? 'border-amber-600 text-amber-700 bg-amber-50/50 rounded-t-xl'
+            : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
         >
           <ClipboardList size={15} />
           <span>📖 Buku Permintaan Konsumen (Defecta)</span>
@@ -287,11 +290,10 @@ export const BengkelProcurementView: React.FC = () => {
 
         <button
           onClick={() => setActiveTab('INVOICES')}
-          className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 cursor-pointer transition-all ${
-            activeTab === 'INVOICES'
-              ? 'border-amber-600 text-amber-700 bg-amber-50/50 rounded-t-xl'
-              : 'border-transparent text-slate-500 hover:text-slate-900'
-          }`}
+          className={`px-4 py-2.5 text-xs font-bold border-b-2 flex items-center gap-2 cursor-pointer transition-all ${activeTab === 'INVOICES'
+            ? 'border-amber-600 text-amber-700 bg-amber-50/50 rounded-t-xl'
+            : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
         >
           <FileText size={15} />
           <span>🧾 Faktur Masuk & Hutang Tempo (Net 30)</span>
@@ -326,7 +328,7 @@ export const BengkelProcurementView: React.FC = () => {
 
             <div className="p-4 rounded-2xl bg-rose-50/60 border border-rose-200/80 shadow-xs flex flex-col justify-between">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-rose-800">Stok Menipis / Minum</span>
+                <span className="text-[11px] font-bold text-rose-800">Stok Menipis / Minimum</span>
                 <AlertTriangle size={14} className="text-rose-600" />
               </div>
               <div className="text-lg sm:text-xl font-black text-rose-900 mt-1">
@@ -355,11 +357,10 @@ export const BengkelProcurementView: React.FC = () => {
               </span>
               <button
                 onClick={() => setSelectedBrand('ALL')}
-                className={`px-3 py-1 rounded-xl text-xs font-bold cursor-pointer transition-all shrink-0 ${
-                  selectedBrand === 'ALL'
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                }`}
+                className={`px-3 py-1 rounded-xl text-xs font-bold cursor-pointer transition-all shrink-0 ${selectedBrand === 'ALL'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
               >
                 Semua Merk ({shoppingData?.items?.length || 0})
               </button>
@@ -367,11 +368,10 @@ export const BengkelProcurementView: React.FC = () => {
                 <button
                   key={b}
                   onClick={() => setSelectedBrand(b)}
-                  className={`px-3 py-1 rounded-xl text-xs font-bold cursor-pointer transition-all shrink-0 ${
-                    selectedBrand === b
-                      ? 'bg-amber-600 text-white shadow-xs'
-                      : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                  }`}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold cursor-pointer transition-all shrink-0 ${selectedBrand === b
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
                 >
                   {b} ({shoppingData.groupedByBrand[b]?.length || 0})
                 </button>
@@ -391,7 +391,7 @@ export const BengkelProcurementView: React.FC = () => {
                 </span>
               </div>
               <span className="text-[11px] text-slate-400">
-                Centang item saat belanja di toko grosir / Makassar
+                Centang item saat belanja di toko grosir / distributor
               </span>
             </div>
 
@@ -423,9 +423,8 @@ export const BengkelProcurementView: React.FC = () => {
                       return (
                         <tr
                           key={item.id}
-                          className={`hover:bg-slate-50/80 transition-colors ${
-                            isChecked ? 'bg-emerald-50/50 text-slate-400 line-through' : ''
-                          }`}
+                          className={`hover:bg-slate-50/80 transition-colors ${isChecked ? 'bg-emerald-50/50 text-slate-400 line-through' : ''
+                            }`}
                         >
                           <td className="py-3 px-4 text-center">
                             <input
@@ -514,21 +513,20 @@ export const BengkelProcurementView: React.FC = () => {
                 <button
                   key={st}
                   onClick={() => setRequestStatusFilter(st)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-all shrink-0 ${
-                    requestStatusFilter === st
-                      ? 'bg-amber-600 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-all shrink-0 ${requestStatusFilter === st
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
                 >
                   {st === 'ALL'
                     ? 'Semua'
                     : st === 'PENDING'
-                    ? 'Menunggu'
-                    : st === 'IN_PURCHASE_LIST'
-                    ? 'Masuk Rencana'
-                    : st === 'PURCHASED'
-                    ? 'Sudah Dibeli'
-                    : 'Batal'}
+                      ? 'Menunggu'
+                      : st === 'IN_PURCHASE_LIST'
+                        ? 'Masuk Rencana'
+                        : st === 'PURCHASED'
+                          ? 'Sudah Dibeli'
+                          : 'Batal'}
                 </button>
               ))}
             </div>
@@ -595,7 +593,12 @@ export const BengkelProcurementView: React.FC = () => {
                                 </div>
                                 {r.customerPhone && (
                                   <a
-                                    href={`https://wa.me/${r.customerPhone.replace(/\D/g, '')}`}
+                                    href={`https://wa.me/${(() => {
+                                      const d = r.customerPhone.replace(/\D/g, '');
+                                      if (d.startsWith('0')) return '62' + d.slice(1);
+                                      if (d.startsWith('8')) return '62' + d;
+                                      return d;
+                                    })()}`}
                                     target="_blank"
                                     rel="noreferrer"
                                     className="text-[11px] text-emerald-600 hover:text-emerald-700 flex items-center gap-1 mt-0.5"
@@ -613,15 +616,14 @@ export const BengkelProcurementView: React.FC = () => {
                             <select
                               value={r.status}
                               onChange={(e) => handleUpdateStatus(r.id, e.target.value)}
-                              className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
-                                r.status === 'PENDING'
-                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                  : r.status === 'IN_PURCHASE_LIST'
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${r.status === 'PENDING'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : r.status === 'IN_PURCHASE_LIST'
                                   ? 'bg-blue-50 text-blue-800 border-blue-200'
                                   : r.status === 'PURCHASED'
-                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                  : 'bg-slate-100 text-slate-600 border-slate-200'
-                              }`}
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                                }`}
                             >
                               <option value="PENDING">Menunggu</option>
                               <option value="IN_PURCHASE_LIST">Masuk Rencana</option>
@@ -677,7 +679,7 @@ export const BengkelProcurementView: React.FC = () => {
             </div>
 
             <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200/80 shadow-xs flex flex-col justify-between">
-              <span className="text-[11px] font-bold text-amber-800">Jatuh Tempo $\le$ 7 Hari</span>
+              <span className="text-[11px] font-bold text-amber-800">Jatuh Tempo ≤ 7 Hari</span>
               <div className="text-lg sm:text-xl font-black text-amber-900 mt-1">
                 {invoiceSummary?.dueThisWeekCount || 0} Nota
               </div>
@@ -879,7 +881,12 @@ export const BengkelProcurementView: React.FC = () => {
                                 {inv.paidAmount === 0 && (
                                   <button
                                     onClick={async () => {
-                                      if (confirm(`Yakin ingin membatalkan faktur #${inv.invoiceNumber}? Stok suku cadang akan dikembalikan.`)) {
+                                      const confirmed = await confirmAlert(
+                                        `Batalkan Faktur #${inv.invoiceNumber}?`,
+                                        'Faktur akan dihapus dan stok suku cadang yang masuk akan dikembalikan (rollback).',
+                                        'Ya, Batalkan Faktur'
+                                      );
+                                      if (confirmed.isConfirmed) {
                                         try {
                                           const res = await fetch(`/api/bengkel/supplier-invoices/${inv.id}`, {
                                             method: 'DELETE',

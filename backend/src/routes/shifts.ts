@@ -69,6 +69,69 @@ const isVerticalSalesCategory = (category: string | null | undefined): boolean =
   return c.includes('penjualan_spk') || c.includes('penjualan spk') || c.includes('laundry');
 };
 
+// Helper identifikasi kategori pelunasan/pembayaran piutang (sudah dihitung via DebtPayment agar tidak double-count)
+const isDebtPaymentCategory = (category: string | null | undefined): boolean => {
+  if (!category) return false;
+  const c = category.toLowerCase();
+  return c.includes('pembayaran piutang') || c.includes('pelunasan piutang');
+};
+
+const isShiftDrawerCash = (cf: any): boolean => {
+  if (cf.cashPocket === 'SHIFT_RECAP' || cf.cashPocket === 'BANK_ACCOUNT') return false;
+  if (cf.cashPocket === 'LACI_KASIR' || (cf as any).pocket === 'DRAWER') return true;
+  if (!cf.cashPocket) {
+    const cat = (cf.category || '').toLowerCase();
+    return !cat.includes('non-tunai') && !cat.includes('non_tunai') && !cat.includes('transfer') && !cat.includes('qris') && !cat.includes('debit');
+  }
+  return false;
+};
+
+const isShiftElectronicIn = (cf: any): boolean => {
+  if (cf.cashPocket === 'SHIFT_RECAP' || cf.cashPocket === 'LACI_KASIR') return false;
+  if (cf.cashPocket === 'BANK_ACCOUNT') return true;
+  if (cf.cashPocket === 'KAS_OPERASIONAL') return false;
+  const cat = (cf.category || '').toLowerCase();
+  return cat.includes('non-tunai') || cat.includes('non_tunai') || cat.includes('transfer') || cat.includes('qris') || cat.includes('debit');
+};
+
+const computeShiftCashFlowBreakdown = (cashFlows: any[], debtPayments: any[]) => {
+  const validCfs = cashFlows.filter(cf => cf.cashPocket !== 'SHIFT_RECAP');
+
+  const verticalCashSales = validCfs
+    .filter(cf => cf.type === 'Pemasukan' && cf.status === 'APPROVED' && isVerticalSalesCategory(cf.category) && isShiftDrawerCash(cf))
+    .reduce((s, cf) => s + Number(cf.amount || 0), 0);
+  const verticalNonCashSales = validCfs
+    .filter(cf => cf.type === 'Pemasukan' && cf.status === 'APPROVED' && isVerticalSalesCategory(cf.category) && isShiftElectronicIn(cf))
+    .reduce((s, cf) => s + Number(cf.amount || 0), 0);
+
+  const manualCashIn = validCfs
+    .filter(cf => cf.type === 'Pemasukan' && cf.status === 'APPROVED' && !isDebtPaymentCategory(cf.category) && !isVerticalSalesCategory(cf.category) && isShiftDrawerCash(cf))
+    .reduce((s, cf) => s + Number(cf.amount || 0), 0);
+  const manualCashOut = validCfs
+    .filter(cf => cf.type === 'Pengeluaran' && cf.status === 'APPROVED' && isShiftDrawerCash(cf))
+    .reduce((s, cf) => s + Number(cf.amount || 0), 0);
+  const manualNonCashIn = validCfs
+    .filter(cf => cf.type === 'Pemasukan' && cf.status === 'APPROVED' && !isDebtPaymentCategory(cf.category) && !isVerticalSalesCategory(cf.category) && isShiftElectronicIn(cf))
+    .reduce((s, cf) => s + Number(cf.amount || 0), 0);
+
+  const cashDebtIncome = debtPayments
+    .filter(dp => dp.paymentMethod.toLowerCase() === 'tunai' || dp.paymentMethod.toLowerCase() === 'cash')
+    .reduce((s, dp) => s + Number(dp.amountPaid || 0), 0);
+  const nonCashDebtIncome = debtPayments
+    .filter(dp => dp.paymentMethod.toLowerCase() !== 'tunai' && dp.paymentMethod.toLowerCase() !== 'cash')
+    .reduce((s, dp) => s + Number(dp.amountPaid || 0), 0);
+
+  return {
+    verticalCashSales,
+    verticalNonCashSales,
+    manualCashIn,
+    manualCashOut,
+    manualNonCashIn,
+    cashDebtIncome,
+    nonCashDebtIncome
+  };
+};
+
 // Get active shift for logged in user (or any active open shift in tenant)
 const handleGetActiveShift = async (req: Request, res: Response) => {
   try {
@@ -174,49 +237,18 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
       const voidCashTotal = voidOrders.reduce((s, o) => s + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
       const voidNonCashTotal = voidOrders.reduce((s, o) => s + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
 
-      // CashFlow dalam shift ini - Hanya uang laci (pocket = DRAWER atau LACI_KASIR) yang mempengaruhi rekonsiliasi laci kasir
+      // CashFlow & DebtPayment dalam shift ini (bebas SHIFT_RECAP & bebas double-count piutang)
       const shiftCashFlows = allCashFlows.filter(cf => inRange(cf.date));
-      const isDrawerCashItem = (cf: any) => {
-        if (cf.cashPocket === 'BANK_ACCOUNT') return false;
-        if (cf.cashPocket === 'LACI_KASIR' || (cf as any).pocket === 'DRAWER') return true;
-        if (!cf.cashPocket) {
-          const cat = (cf.category || '').toLowerCase();
-          return !cat.includes('non-tunai') && !cat.includes('transfer') && !cat.includes('qris') && !cat.includes('debit');
-        }
-        return false;
-      };
-      const isElectronicInItem = (cf: any) => {
-        if (cf.cashPocket === 'BANK_ACCOUNT') return true;
-        const cat = (cf.category || '').toLowerCase();
-        return cat.includes('non-tunai') || cat.includes('transfer') || cat.includes('qris') || cat.includes('debit');
-      };
-
-      // Pisahkan antara omzet penjualan kasir layanan (Bengkel/Laundry) dengan kas petty cash murni
-      const verticalCashSales = shiftCashFlows
-        .filter(cf => cf.type === 'Pemasukan' && isVerticalSalesCategory(cf.category) && isDrawerCashItem(cf))
-        .reduce((s, cf) => s + cf.amount, 0);
-      const verticalNonCashSales = shiftCashFlows
-        .filter(cf => cf.type === 'Pemasukan' && isVerticalSalesCategory(cf.category) && isElectronicInItem(cf))
-        .reduce((s, cf) => s + cf.amount, 0);
-
-      const manualCashIn = shiftCashFlows
-        .filter(cf => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang' && !isVerticalSalesCategory(cf.category) && isDrawerCashItem(cf))
-        .reduce((s, cf) => s + cf.amount, 0);
-      const manualCashOut = shiftCashFlows
-        .filter(cf => cf.type === 'Pengeluaran' && isDrawerCashItem(cf) && cf.status === 'APPROVED')
-        .reduce((s, cf) => s + cf.amount, 0);
-      const manualNonCashIn = shiftCashFlows
-        .filter(cf => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang' && !isVerticalSalesCategory(cf.category) && isElectronicInItem(cf))
-        .reduce((s, cf) => s + cf.amount, 0);
-
-      // Debt payments dalam shift ini
       const shiftDebtPayments = allDebtPayments.filter(dp => inRange(dp.createdAt));
-      const cashDebtIncome = shiftDebtPayments
-        .filter(dp => dp.paymentMethod.toLowerCase() === 'tunai' || dp.paymentMethod.toLowerCase() === 'cash')
-        .reduce((s, dp) => s + dp.amountPaid, 0);
-      const nonCashDebtIncome = shiftDebtPayments
-        .filter(dp => dp.paymentMethod.toLowerCase() !== 'tunai' && dp.paymentMethod.toLowerCase() !== 'cash')
-        .reduce((s, dp) => s + dp.amountPaid, 0);
+      const {
+        verticalCashSales,
+        verticalNonCashSales,
+        manualCashIn,
+        manualCashOut,
+        manualNonCashIn,
+        cashDebtIncome,
+        nonCashDebtIncome
+      } = computeShiftCashFlowBreakdown(shiftCashFlows, shiftDebtPayments);
 
       const totalCashSales = cashSales + verticalCashSales;
       const totalNonCashSales = nonCashSales + verticalNonCashSales;
@@ -225,6 +257,8 @@ router.get('/', authenticateToken, async (req: Request, res: Response) => {
         ...shift,
         cashSales: totalCashSales,
         nonCashSales: totalNonCashSales + manualNonCashIn,
+        verticalCashSales,
+        verticalNonCashSales,
         voidCount,
         voidCashTotal,
         voidNonCashTotal,
@@ -430,47 +464,15 @@ router.get('/current-summary', authenticateToken, async (req: Request, res: Resp
       where: { tenantId, createdAt: { gte: activeShift.waktuBuka } }
     });
 
-    const cashDebtIncome = debtPayments
-      .filter(dp => dp.paymentMethod.toLowerCase() === 'tunai' || dp.paymentMethod.toLowerCase() === 'cash')
-      .reduce((sum, dp) => sum + dp.amountPaid, 0);
-
-    const nonCashDebtIncome = debtPayments
-      .filter(dp => dp.paymentMethod.toLowerCase() !== 'tunai' && dp.paymentMethod.toLowerCase() !== 'cash')
-      .reduce((sum, dp) => sum + dp.amountPaid, 0);
-
-    const isDrawerCash = (cf: any) => {
-      if (cf.cashPocket === 'BANK_ACCOUNT') return false;
-      if (cf.cashPocket === 'LACI_KASIR' || (cf as any).pocket === 'DRAWER') return true;
-      if (!cf.cashPocket) {
-        const cat = (cf.category || '').toLowerCase();
-        return !cat.includes('non-tunai') && !cat.includes('transfer') && !cat.includes('qris') && !cat.includes('debit');
-      }
-      return false;
-    };
-
-    const isElectronicIn = (cf: any) => {
-      if (cf.cashPocket === 'BANK_ACCOUNT') return true;
-      const cat = (cf.category || '').toLowerCase();
-      return cat.includes('non-tunai') || cat.includes('transfer') || cat.includes('qris') || cat.includes('debit');
-    };
-
-    // Pisahkan antara omzet penjualan kasir layanan (Bengkel/Laundry) dengan kas petty cash murni
-    const verticalCashSales = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && isVerticalSalesCategory(cf.category) && isDrawerCash(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
-    const verticalNonCashSales = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && isVerticalSalesCategory(cf.category) && isElectronicIn(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
-
-    const manualCashIn = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang' && !isVerticalSalesCategory(cf.category) && isDrawerCash(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
-    const manualCashOut = cashFlows
-      .filter(cf => cf.type === 'Pengeluaran' && isDrawerCash(cf) && cf.status === 'APPROVED')
-      .reduce((sum, cf) => sum + cf.amount, 0);
-    const manualNonCashIn = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang' && !isVerticalSalesCategory(cf.category) && isElectronicIn(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
+    const {
+      verticalCashSales,
+      verticalNonCashSales,
+      manualCashIn,
+      manualCashOut,
+      manualNonCashIn,
+      cashDebtIncome,
+      nonCashDebtIncome
+    } = computeShiftCashFlowBreakdown(cashFlows, debtPayments);
 
     const totalCashSales = cashSalesIncome + verticalCashSales;
     const totalNonCashSales = nonCashSalesIncome + verticalNonCashSales;
@@ -643,7 +645,7 @@ router.post('/close', authenticateToken, requirePermission('shifts.manage'), asy
     const voidCashTotal = voidOrders.reduce((sum, o) => sum + getCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
     const voidNonCashTotal = voidOrders.reduce((sum, o) => sum + getNonCashPortion(o.paymentMethod, getNetOrderAmount(o)), 0);
 
-    // Hitung pengeluaran/pemasukan manual kas tenant ini
+    // Hitung pengeluaran/pemasukan manual & penjualan layanan vertikal selama shift
     const cashFlows = await prisma.cashFlow.findMany({
       where: {
         tenantId,
@@ -658,47 +660,15 @@ router.post('/close', authenticateToken, requirePermission('shifts.manage'), asy
       }
     });
 
-    const cashDebtIncome = debtPayments
-      .filter(dp => dp.paymentMethod.toLowerCase() === 'tunai' || dp.paymentMethod.toLowerCase() === 'cash')
-      .reduce((sum, dp) => sum + dp.amountPaid, 0);
-
-    const nonCashDebtIncome = debtPayments
-      .filter(dp => dp.paymentMethod.toLowerCase() !== 'tunai' && dp.paymentMethod.toLowerCase() !== 'cash')
-      .reduce((sum, dp) => sum + dp.amountPaid, 0);
-
-    const isDrawerCash = (cf: any) => {
-      if (cf.cashPocket === 'BANK_ACCOUNT') return false;
-      if (cf.cashPocket === 'LACI_KASIR' || (cf as any).pocket === 'DRAWER') return true;
-      if (!cf.cashPocket) {
-        const cat = (cf.category || '').toLowerCase();
-        return !cat.includes('non-tunai') && !cat.includes('transfer') && !cat.includes('qris') && !cat.includes('debit');
-      }
-      return false;
-    };
-
-    const isElectronicIn = (cf: any) => {
-      if (cf.cashPocket === 'BANK_ACCOUNT') return true;
-      const cat = (cf.category || '').toLowerCase();
-      return cat.includes('non-tunai') || cat.includes('transfer') || cat.includes('qris') || cat.includes('debit');
-    };
-
-    // Pisahkan antara omzet penjualan kasir layanan (Bengkel/Laundry) dengan kas petty cash murni
-    const verticalCashSales = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && isVerticalSalesCategory(cf.category) && isDrawerCash(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
-    const verticalNonCashSales = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && isVerticalSalesCategory(cf.category) && isElectronicIn(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
-
-    const manualCashIn = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang' && !isVerticalSalesCategory(cf.category) && isDrawerCash(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
-    const manualCashOut = cashFlows
-      .filter(cf => cf.type === 'Pengeluaran' && isDrawerCash(cf) && cf.status === 'APPROVED')
-      .reduce((sum, cf) => sum + cf.amount, 0);
-    const manualNonCashIn = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang' && !isVerticalSalesCategory(cf.category) && isElectronicIn(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
+    const {
+      verticalCashSales,
+      verticalNonCashSales,
+      manualCashIn,
+      manualCashOut,
+      manualNonCashIn,
+      cashDebtIncome,
+      nonCashDebtIncome
+    } = computeShiftCashFlowBreakdown(cashFlows, debtPayments);
 
     const totalCashSales = cashSalesIncome + verticalCashSales;
     const totalNonCashSales = nonCashSalesIncome + verticalNonCashSales;
@@ -886,8 +856,10 @@ router.post('/close', authenticateToken, requirePermission('shifts.manage'), asy
 
     res.json({
       ...closedShift,
-      cashSales: cashSalesIncome,
-      nonCashSales: nonCashSalesIncome,
+      cashSales: totalCashSales,
+      nonCashSales: totalNonCashSales,
+      verticalCashSales,
+      verticalNonCashSales,
       voidCount: voidOrders.length,
       voidCashTotal,
       voidNonCashTotal,
@@ -953,12 +925,6 @@ export async function runShiftAutoCutoff(targetTenantId?: string): Promise<{ cou
           date: { gte: shift.waktuBuka, lte: now }
         }
       });
-      const manualCashIn = cashFlows
-        .filter(cf => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang' && (cf.cashPocket === 'LACI_KASIR' || (cf as any).pocket === 'DRAWER' || !cf.cashPocket))
-        .reduce((sum, cf) => sum + cf.amount, 0);
-      const manualCashOut = cashFlows
-        .filter(cf => cf.type === 'Pengeluaran' && (cf.cashPocket === 'LACI_KASIR' || (cf as any).pocket === 'DRAWER' || !cf.cashPocket) && cf.status === 'APPROVED')
-        .reduce((sum, cf) => sum + cf.amount, 0);
 
       const debtPayments = await prisma.debtPayment.findMany({
         where: {
@@ -966,12 +932,19 @@ export async function runShiftAutoCutoff(targetTenantId?: string): Promise<{ cou
           createdAt: { gte: shift.waktuBuka, lte: now }
         }
       });
-      const cashDebtIncome = debtPayments
-        .filter(dp => dp.paymentMethod.toLowerCase() === 'tunai' || dp.paymentMethod.toLowerCase() === 'cash')
-        .reduce((sum, dp) => sum + dp.amountPaid, 0);
 
-      const expectedCash = shift.saldoAwal + cashSales + cashDebtIncome + manualCashIn - manualCashOut;
-      const expectedNonCash = nonCashSales;
+      const {
+        verticalCashSales,
+        verticalNonCashSales,
+        manualCashIn,
+        manualCashOut,
+        manualNonCashIn,
+        cashDebtIncome,
+        nonCashDebtIncome
+      } = computeShiftCashFlowBreakdown(cashFlows, debtPayments);
+
+      const expectedCash = shift.saldoAwal + cashSales + verticalCashSales + cashDebtIncome + manualCashIn - manualCashOut;
+      const expectedNonCash = nonCashSales + verticalNonCashSales + nonCashDebtIncome + manualNonCashIn;
 
       // Tandai AUTO_CLOSED_UNVERIFIED tanpa menulis saldoFisikLaci/selisih = 0 palsu!
       const claimed = await prisma.shift.updateMany({
@@ -1080,32 +1053,21 @@ router.post('/:id/force-close', authenticateToken, async (req: Request, res: Res
       }
     });
 
-    const cashDebtIncome = debtPayments
-      .filter(dp => dp.paymentMethod.toLowerCase() === 'tunai' || dp.paymentMethod.toLowerCase() === 'cash')
-      .reduce((sum, dp) => sum + dp.amountPaid, 0);
-
-    const isDrawerItem = (cf: any) => cf.cashPocket === 'LACI_KASIR' || (cf as any).pocket === 'DRAWER' || !cf.cashPocket;
-    const isElectronicItem = (cf: any) => cf.cashPocket === 'BANK_ACCOUNT' || !isDrawerItem(cf);
-
-    const verticalCashSales = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && isVerticalSalesCategory(cf.category) && isDrawerItem(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
-    const verticalNonCashSales = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && isVerticalSalesCategory(cf.category) && isElectronicItem(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
-
-    const manualCashIn = cashFlows
-      .filter(cf => cf.type === 'Pemasukan' && cf.category !== 'Pembayaran Piutang' && !isVerticalSalesCategory(cf.category) && isDrawerItem(cf))
-      .reduce((sum, cf) => sum + cf.amount, 0);
-    const manualCashOut = cashFlows
-      .filter(cf => cf.type === 'Pengeluaran' && isDrawerItem(cf) && cf.status === 'APPROVED')
-      .reduce((sum, cf) => sum + cf.amount, 0);
+    const {
+      verticalCashSales,
+      verticalNonCashSales,
+      manualCashIn,
+      manualCashOut,
+      manualNonCashIn,
+      cashDebtIncome,
+      nonCashDebtIncome
+    } = computeShiftCashFlowBreakdown(cashFlows, debtPayments);
 
     const totalCashSales = cashSalesIncome + verticalCashSales;
     const totalNonCashSales = nonCashSalesIncome + verticalNonCashSales;
 
     const expectedCash = shift.saldoAwal + totalCashSales + cashDebtIncome + manualCashIn - manualCashOut;
-    const expectedNonCash = totalNonCashSales;
+    const expectedNonCash = totalNonCashSales + nonCashDebtIncome + manualNonCashIn;
 
     const actualCash = Number(saldoFisikLaci);
     const selisih = actualCash - expectedCash;

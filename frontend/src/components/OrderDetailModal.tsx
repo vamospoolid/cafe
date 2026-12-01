@@ -1,6 +1,6 @@
 import React, { useContext } from 'react';
-import { 
-  X, Printer, Zap, XCircle, ShoppingBag, User, Calendar, 
+import {
+  X, Printer, Zap, XCircle, ShoppingBag, User, Calendar,
   Clock, Hash, CreditCard, Tag, DollarSign, Utensils, MessageSquare, CheckCircle2, AlertCircle,
   MessageCircle, RotateCcw
 } from 'lucide-react';
@@ -68,16 +68,15 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/70 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in duration-200">
-      <div 
+      <div
         className="bg-white w-full sm:max-w-xl rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-100 max-h-[92vh] sm:max-h-[85vh] flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-300"
         onClick={e => e.stopPropagation()}
       >
         {/* Modal Header */}
         <div className="p-4 sm:p-5 border-b border-slate-100 bg-slate-50/80 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-inner ${
-              isVoid ? 'bg-rose-100 text-rose-600' : isPaid ? 'bg-emerald-100 text-emerald-600' : 'bg-amber-100 text-amber-600'
-            }`}>
+            <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shadow-inner ${isVoid ? 'bg-rose-100 text-rose-600' : isPaid ? 'bg-emerald-100 text-emerald-600' : 'bg-amber-100 text-amber-600'
+              }`}>
               <ShoppingBag size={20} />
             </div>
             <div>
@@ -85,9 +84,8 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 <h3 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
                   {order.orderNumber}
                 </h3>
-                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider border ${
-                  isVoid ? 'bg-rose-50 text-rose-700 border-rose-200' : isPaid ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'
-                }`}>
+                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider border ${isVoid ? 'bg-rose-50 text-rose-700 border-rose-200' : isPaid ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'
+                  }`}>
                   {isVoid ? 'VOID' : isPaid ? 'LUNAS' : 'PENDING'}
                 </span>
               </div>
@@ -97,8 +95,8 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </div>
           </div>
 
-          <button 
-            type="button" 
+          <button
+            type="button"
             onClick={onClose}
             className="w-9 h-9 rounded-full bg-slate-200/70 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition-colors"
           >
@@ -263,7 +261,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         <div className="p-3.5 sm:p-4 border-t border-slate-100 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             {!isVoid && onReturn && (
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   onClose();
@@ -277,7 +275,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             )}
 
             {!isVoid && canVoid && onVoid && (
-              <button 
+              <button
                 type="button"
                 onClick={() => onVoid(order.id, order.orderNumber)}
                 className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs flex items-center gap-1.5 transition-all active:scale-95"
@@ -295,7 +293,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 const phone = order.customerPhone || order.customer?.phone || '';
                 const targetPhone = phone || prompt('Masukkan nomor WhatsApp pelanggan (contoh: 08123456789):') || '';
                 if (!targetPhone.trim()) return;
-                
+
                 const receiptData = {
                   orderNumber: order.orderNumber,
                   createdAt: order.createdAt,
@@ -330,7 +328,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </button>
 
             {onPreviewReceipt && (
-              <button 
+              <button
                 type="button"
                 onClick={() => onPreviewReceipt(order)}
                 className="py-2 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all"
@@ -341,7 +339,7 @@ const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             )}
 
             {onDirectPrint && (
-              <button 
+              <button
                 type="button"
                 onClick={() => onDirectPrint(order.id)}
                 disabled={printLoading}

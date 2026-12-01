@@ -258,11 +258,11 @@ export async function seedMultiTenantFoundation() {
   // 5. Hubungkan User Existing ke Master Tenant
   console.log('📌 [5/5] Mengaitkan Pengguna Existing ke Master Tenant...');
   const existingUsers = await prisma.user.findMany();
-  
+
   for (const user of existingUsers) {
     let targetRoleId = 'role-system-cashier';
     const lowerRole = user.role.toLowerCase();
-    
+
     if (lowerRole.includes('admin') || lowerRole.includes('owner')) {
       targetRoleId = 'role-system-owner';
     } else if (lowerRole.includes('dapur') || lowerRole.includes('kitchen')) {
@@ -321,37 +321,37 @@ export async function seedMultiTenantFoundation() {
   // 6. Hubungkan Data Bisnis yang Belum Memiliki tenantId (Safe Non-destructive Backfill)
   console.log('📌 Mengaitkan data bisnis yang ada ke Master Tenant & Outlet...');
   await Promise.all([
-    prisma.category.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.product.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.table.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.customer.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.pointLog.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.order.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.orderItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.cashFlow.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.attendance.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.settings.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.shift.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.supplier.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.ingredient.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.recipeItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.ingredientLog.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.purchaseOrder.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.purchaseOrderItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.debt.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.debtPayment.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.leaveRequest.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.shiftHandover.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.kitchenChecklist.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.warehouseInbound.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.warehouseInboundItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.warehouseRequisition.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => {}),
-    prisma.warehouseRequisitionItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.ownerFundTransaction.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.warehouseSale.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.warehouseSaleItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.employeeLoan.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {}),
-    prisma.employeeLoanPayment.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => {})
+    prisma.category.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.product.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.table.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.customer.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.pointLog.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.order.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.orderItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.cashFlow.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.attendance.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.settings.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.shift.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.supplier.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.ingredient.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.recipeItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.ingredientLog.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.purchaseOrder.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.purchaseOrderItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.debt.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.debtPayment.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.leaveRequest.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.shiftHandover.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.kitchenChecklist.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.warehouseInbound.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.warehouseInboundItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.warehouseRequisition.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id, outletId: primaryOutlet.id } }).catch(() => { }),
+    prisma.warehouseRequisitionItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.ownerFundTransaction.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.warehouseSale.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.warehouseSaleItem.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.employeeLoan.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { }),
+    prisma.employeeLoanPayment.updateMany({ where: { tenantId: null }, data: { tenantId: masterTenant.id } }).catch(() => { })
   ]);
 
   // 7. Jika masterTenant belum memiliki produk atau kategori, sinkronkan dari tenant-vamos-pool jika tersedia

@@ -34,6 +34,8 @@ interface InvoiceData {
   tableName?: string;
   paymentMethod?: string;
   subtotal: number;
+  totalServices?: number;
+  totalParts?: number;
   discount?: number;
   tax?: number;
   serviceCharge?: number;
@@ -241,8 +243,14 @@ export default function PublicInvoiceView() {
     );
   }
 
-  const isPaid = invoice.status?.toUpperCase() === 'PAID' || invoice.paymentStatus?.toUpperCase() === 'PAID';
+  const isPaid =
+    ['PAID', 'DELIVERED'].includes(String(invoice.status || '').toUpperCase()) ||
+    String(invoice.paymentStatus || '').toUpperCase() === 'PAID';
   const displayNo = invoice.orderNumber || invoice.spkNumber || targetId;
+  const resolvedSubtotal =
+    invoice.subtotal !== undefined && invoice.subtotal !== null
+      ? invoice.subtotal
+      : ((invoice.totalServices || 0) + (invoice.totalParts || 0));
 
   return (
     <div className="min-h-screen bg-slate-100 py-6 px-3 sm:px-6 flex flex-col items-center justify-start print:bg-white print:p-0">
@@ -469,11 +477,10 @@ export default function PublicInvoiceView() {
                     <div className="font-black text-slate-900">{formatRupiah(invoice.depositAmount)}</div>
                   </div>
                   <div className="text-right">
-                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${
-                      invoice.depositStatus === 'REFUNDED' 
-                        ? 'bg-emerald-100 text-emerald-800' 
-                        : (invoice.depositStatus === 'PARTIAL_REFUNDED' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-700')
-                    }`}>
+                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${invoice.depositStatus === 'REFUNDED'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : (invoice.depositStatus === 'PARTIAL_REFUNDED' ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-700')
+                      }`}>
                       {invoice.depositStatus === 'REFUNDED' ? 'Telah Dikembalikan' : (invoice.depositStatus === 'HELD' ? 'Tertahan di Toko' : (invoice.depositStatus || 'Deposit'))}
                     </span>
                     {invoice.depositRefunded !== undefined && invoice.depositRefunded > 0 && (
@@ -499,9 +506,8 @@ export default function PublicInvoiceView() {
                   <span className="font-bold text-slate-700 block mb-1">Checklist Kelengkapan Aksesoris:</span>
                   <div className="flex flex-wrap gap-1.5">
                     {invoice.accessoryChecklist.map((acc: any, i: number) => (
-                      <span key={i} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold ${
-                        acc.checked !== false ? 'bg-amber-100/80 text-amber-900 border border-amber-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
-                      }`}>
+                      <span key={i} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold ${acc.checked !== false ? 'bg-amber-100/80 text-amber-900 border border-amber-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
+                        }`}>
                         ✓ {acc.name || acc}
                       </span>
                     ))}
@@ -514,7 +520,7 @@ export default function PublicInvoiceView() {
           {/* Itemized Table */}
           <div className="space-y-3 pt-2">
             <div className="text-[11px] font-black text-slate-400 uppercase tracking-wider pb-2 border-b border-slate-100">
-              Rincian Item Pesanan
+              {invoice.store.businessType === 'BENGKEL' ? 'Rincian Jasa & Suku Cadang' : 'Rincian Item Pesanan'}
             </div>
 
             {/* POS Standard / Laundry / Rental Items */}
@@ -590,7 +596,7 @@ export default function PublicInvoiceView() {
                     <div className="flex-1">
                       <div className="font-bold text-slate-800">{p.name}</div>
                       <div className="text-slate-400 text-[11px]">
-                        {p.qty}x @ {formatRupiah(p.price)} {p.partNumber ? `[${p.partNumber}]` : ''}
+                        {p.qty}x @ {formatRupiah(p.price)} {(p as any).partCode || p.partNumber ? `[${(p as any).partCode || p.partNumber}]` : ''}
                       </div>
                     </div>
                     <div className="font-black text-slate-800">{formatRupiah(p.subtotal)}</div>
@@ -604,7 +610,7 @@ export default function PublicInvoiceView() {
           <div className="pt-4 border-t border-dashed border-slate-200 space-y-1.5 text-xs">
             <div className="flex items-center justify-between text-slate-500">
               <span>Subtotal</span>
-              <span className="font-semibold text-slate-700">{formatRupiah(invoice.subtotal)}</span>
+              <span className="font-semibold text-slate-700">{formatRupiah(resolvedSubtotal)}</span>
             </div>
 
             {Boolean(invoice.discount && invoice.discount > 0) && (

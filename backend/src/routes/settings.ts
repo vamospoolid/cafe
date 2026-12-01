@@ -479,9 +479,9 @@ router.post('/migrate-vertical', authenticateToken, requirePermission('settings.
       return res.status(404).json({ error: 'Data user tidak ditemukan.' });
     }
 
-    const isMatch = await bcrypt.compare(password, currentUser.passwordHash);
-    if (!isMatch && currentUser.pin !== password) {
-      return res.status(401).json({ error: 'Kata sandi / PIN otorisasi salah. Migrasi dibatalkan demi keamanan data.' });
+    const isMatch = await bcrypt.compare(String(password), currentUser.passwordHash);
+    if (!isMatch) {
+      return res.status(401).json({ error: 'Kata sandi otorisasi salah. Migrasi dibatalkan demi keamanan data.' });
     }
 
     // Cek tenant saat ini
@@ -535,11 +535,11 @@ router.post('/migrate-vertical', authenticateToken, requirePermission('settings.
           if (existingServices === 0) {
             await tx.serviceType.createMany({
               data: [
-                { tenantId, name: 'Ganti Oli Mesin', priceRetail: 20000, priceMitra: 15000, priceGrosir: 15000, vehicleType: 'ALL', status: 'ACTIVE' },
-                { tenantId, name: 'Tune Up Injeksi / Karburator', priceRetail: 65000, priceMitra: 50000, priceGrosir: 45000, vehicleType: 'MOTOR', status: 'ACTIVE' },
-                { tenantId, name: 'Servis CVT Lengkap', priceRetail: 65000, priceMitra: 50000, priceGrosir: 50000, vehicleType: 'MOTOR', status: 'ACTIVE' },
-                { tenantId, name: 'Ganti Kampas Rem Depan / Belakang', priceRetail: 25000, priceMitra: 20000, priceGrosir: 20000, vehicleType: 'ALL', status: 'ACTIVE' },
-                { tenantId, name: 'Servis Ringan + Pengecekan 12 Titik', priceRetail: 50000, priceMitra: 40000, priceGrosir: 35000, vehicleType: 'ALL', status: 'ACTIVE' }
+                { tenantId, name: 'Ganti Oli Mesin', priceRetail: 20000, priceMitra: 15000, priceGrosir: 15000, vehicleType: 'ALL', isActive: true },
+                { tenantId, name: 'Tune Up Injeksi / Karburator', priceRetail: 65000, priceMitra: 50000, priceGrosir: 45000, vehicleType: 'MOTOR', isActive: true },
+                { tenantId, name: 'Servis CVT Lengkap', priceRetail: 65000, priceMitra: 50000, priceGrosir: 50000, vehicleType: 'MOTOR', isActive: true },
+                { tenantId, name: 'Ganti Kampas Rem Depan / Belakang', priceRetail: 25000, priceMitra: 20000, priceGrosir: 20000, vehicleType: 'ALL', isActive: true },
+                { tenantId, name: 'Servis Ringan + Pengecekan 12 Titik', priceRetail: 50000, priceMitra: 40000, priceGrosir: 35000, vehicleType: 'ALL', isActive: true }
               ]
             });
             newServicesCount = 5;

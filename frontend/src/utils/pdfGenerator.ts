@@ -5,10 +5,28 @@ export { savePdfDocument };
 
 interface VenueSettings {
   storeName?: string;
+  businessType?: string;
   phone?: string;
   address?: string;
   logoUrl?: string;
+  bankName?: string;
+  accountNumber?: string;
+  accountName?: string;
+  receiptFooter?: string;
 }
+
+const getDefaultStoreLabel = (settings?: VenueSettings | any, businessTypeOverride?: string): string => {
+  if (settings?.storeName && String(settings.storeName).trim()) {
+    return String(settings.storeName).trim();
+  }
+  const bType = String(businessTypeOverride || settings?.businessType || '').toUpperCase();
+  if (bType === 'BENGKEL') return 'BENGKEL & SERVIS';
+  if (bType === 'RETAIL') return 'TOKO RETAIL & GROSIR';
+  if (bType === 'LAUNDRY') return 'OUTLET LAUNDRY';
+  if (bType === 'RENTAL') return 'SANGGAR BUSANA & RENTAL';
+  if (bType === 'CAFE') return 'KAFE & RESTORAN';
+  return 'CODEPOS OUTLET';
+};
 
 const formatCurrency = (val: number) => {
   return `Rp ${(val || 0).toLocaleString('id-ID')}`;
@@ -142,7 +160,7 @@ export const exportFinancialPDF = async (
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(7.5);
     pdfDoc.setTextColor(148, 163, 184); // slate-400
-    
+
     // Bottom border
     pdfDoc.setDrawColor(241, 245, 249);
     pdfDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
@@ -162,16 +180,16 @@ export const exportFinancialPDF = async (
 
   const addSignatureBlock = (pdfDoc: jsPDF, startY: number) => {
     let signatureY = startY + 15;
-    
+
     if (signatureY + 30 > pageHeight - 15) {
       pdfDoc.addPage();
       signatureY = 40; // start fresh on new page
     }
-    
+
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(8);
     pdfDoc.setTextColor(71, 85, 105);
-    
+
     // Left Signature
     pdfDoc.text('Dibuat Oleh,', margin + 10, signatureY);
     pdfDoc.text('Staf / Pembuat Laporan', margin + 10, signatureY + 4);
@@ -179,7 +197,7 @@ export const exportFinancialPDF = async (
     pdfDoc.line(margin + 10, signatureY + 22, margin + 60, signatureY + 22);
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.text(userName || 'Administrator', margin + 10, signatureY + 26);
-    
+
     // Right Signature
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.text('Disetujui Oleh,', pageWidth - margin - 60, signatureY);
@@ -214,7 +232,7 @@ export const exportFinancialPDF = async (
       body: [
         ['TOTAL PENDAPATAN OPERASIONAL (OPERATING REVENUE)', formatCurrency(operatingRevenue)],
         ['TOTAL BEBAN POKOK PENJUALAN (HPP / COGS)', `-${formatCurrency(cogs)}`],
-        ['LABA KOTOR KAFE (GROSS PROFIT)', `${formatCurrency(grossProfit)} (${grossMarginPercent}% Margin)`],
+        ['LABA KOTOR (GROSS PROFIT)', `${formatCurrency(grossProfit)} (${grossMarginPercent}% Margin)`],
         ['TOTAL BEBAN OPERASIONAL (OPEX & SHORTAGE)', `-${formatCurrency(operatingExpenses)}`],
         ['LABA BERSIH OPERASIONAL (NET OPERATING INCOME)', `${formatCurrency(netIncome)} (${netMarginPercent}% Net Margin)`]
       ],
@@ -515,7 +533,7 @@ export const exportFinancialPDF = async (
   // ─── 4. LAPORAN PENJUALAN PER-MENU (products) ───
   else if (type === 'products') {
     const products = Array.isArray(data) ? data : (data?.products || []);
-    
+
     // Aggregation values
     let totalQty = 0;
     let totalRev = 0;
@@ -622,7 +640,7 @@ export const exportFinancialPDF = async (
   // ─── 5. LAPORAN AUDIT SHIFT (shifts) ───
   else if (type === 'shifts') {
     const shifts = Array.isArray(data) ? data : (data?.shifts || []);
-    
+
     let totalAwal = 0;
     let totalCashSales = 0;
     let totalNonCashSales = 0;
@@ -942,7 +960,7 @@ export const exportFinancialPDF = async (
   else if (type === 'transactions') {
     const tableColumn = ['TANGGAL', 'NO. ORDER', 'PELANGGAN', 'KASIR', 'METODE', 'STATUS', 'TOTAL'];
     const orders = data || [];
-    
+
     let totalSales = 0;
     let totalDiscount = 0;
     let totalTax = 0;
@@ -980,7 +998,7 @@ export const exportFinancialPDF = async (
         } else {
           pm = 'Lainnya';
         }
-        
+
         paymentSummary[pm] = (paymentSummary[pm] || 0) + o.total;
       } else {
         voidCount++;
@@ -1031,7 +1049,7 @@ export const exportFinancialPDF = async (
     });
 
     const finalY = (doc as any).lastAutoTable?.finalY || 100;
-    
+
     // Page break safety check: if summary block + signatures won't fit on current page, start clean on next page
     let summaryStartY = finalY;
     const requiredSummaryHeight = 65;
@@ -1047,7 +1065,7 @@ export const exportFinancialPDF = async (
     doc.setFontSize(8.5);
     doc.setTextColor(30, 41, 59);
     doc.text('RINGKASAN KEUANGAN TRANSAKSI (SAH)', margin, summaryStartY + 4);
-    
+
     const summaryRows = [
       ['Total Penjualan Kotor (POS)', formatCurrency(totalSales + totalDiscount)],
       ['Total Diskon Penjualan', `-${formatCurrency(totalDiscount)}`],
@@ -1118,7 +1136,7 @@ export const exportFinancialPDF = async (
   // ─── 7. LAPORAN RINGKASAN DASHBOARD (dashboard) ───
   else if (type === 'dashboard') {
     const recap = data.periodRecap || {};
-    
+
     // First, draw a summary card table
     const tableColumn1 = ['RINGKASAN METRIK OPERASIONAL', 'NOMINAL'];
     const tableRows1 = [
@@ -1142,7 +1160,7 @@ export const exportFinancialPDF = async (
     });
 
     const nextY = (doc as any).lastAutoTable?.finalY || 100;
-    
+
     // Write title for daily breakdown
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
@@ -1204,7 +1222,7 @@ export const exportIngredientValuationPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1227,7 +1245,7 @@ export const exportIngredientValuationPDF = async (
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(30, 41, 59);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textXOffset, 16);
+    pdfDoc.text(getDefaultStoreLabel(settings), textXOffset, 16);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(8);
@@ -1259,7 +1277,7 @@ export const exportIngredientValuationPDF = async (
     pdfDoc.setDrawColor(241, 245, 249);
     pdfDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
     pdfDoc.text(
-      `Sistem Akuntansi Persediaan ${settings?.storeName || 'KAFE & RESTORAN'} — Dokumen Aset Lancar Resmi.`,
+      `Sistem Akuntansi Persediaan ${getDefaultStoreLabel(settings)} — Dokumen Aset Lancar Resmi.`,
       margin,
       pageHeight - 8
     );
@@ -1402,7 +1420,7 @@ export const exportStockLossAuditPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1425,7 +1443,7 @@ export const exportStockLossAuditPDF = async (
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(30, 41, 59);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textXOffset, 16);
+    pdfDoc.text(getDefaultStoreLabel(settings), textXOffset, 16);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(8);
@@ -1457,7 +1475,7 @@ export const exportStockLossAuditPDF = async (
     pdfDoc.setDrawColor(241, 245, 249);
     pdfDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
     pdfDoc.text(
-      `Sistem Audit HPP & Kerusakan Bahan ${settings?.storeName || 'KAFE & RESTORAN'} — Dokumen Pengawasan Biaya.`,
+      `Sistem Audit HPP & Kerusakan Bahan ${getDefaultStoreLabel(settings)} — Dokumen Pengawasan Biaya.`,
       margin,
       pageHeight - 8
     );
@@ -1614,7 +1632,7 @@ export const exportProcurementForecastPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1637,7 +1655,7 @@ export const exportProcurementForecastPDF = async (
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(30, 41, 59);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textXOffset, 16);
+    pdfDoc.text(getDefaultStoreLabel(settings), textXOffset, 16);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(8);
@@ -1669,7 +1687,7 @@ export const exportProcurementForecastPDF = async (
     pdfDoc.setDrawColor(241, 245, 249);
     pdfDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
     pdfDoc.text(
-      `Sistem Perencanaan Pengadaan ${settings?.storeName || 'KAFE & RESTORAN'} — Dokumen Proyeksi Arus Kas Keluar.`,
+      `Sistem Perencanaan Pengadaan ${getDefaultStoreLabel(settings)} — Dokumen Proyeksi Arus Kas Keluar.`,
       margin,
       pageHeight - 8
     );
@@ -1798,7 +1816,7 @@ export const exportStockOpnameVariancePDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1821,7 +1839,7 @@ export const exportStockOpnameVariancePDF = async (
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(30, 41, 59);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textXOffset, 16);
+    pdfDoc.text(getDefaultStoreLabel(settings), textXOffset, 16);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(8);
@@ -1853,7 +1871,7 @@ export const exportStockOpnameVariancePDF = async (
     pdfDoc.setDrawColor(241, 245, 249);
     pdfDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
     pdfDoc.text(
-      `Sistem Audit Persediaan Fisik ${settings?.storeName || 'KAFE & RESTORAN'} — Berita Acara Rekonsiliasi Resmi.`,
+      `Sistem Audit Persediaan Fisik ${getDefaultStoreLabel(settings)} — Berita Acara Rekonsiliasi Resmi.`,
       margin,
       pageHeight - 8
     );
@@ -1995,7 +2013,7 @@ export const exportDailyMaterialConsumptionPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -2018,7 +2036,7 @@ export const exportDailyMaterialConsumptionPDF = async (
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(30, 41, 59);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textXOffset, 16);
+    pdfDoc.text(getDefaultStoreLabel(settings), textXOffset, 16);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(8);
@@ -2050,7 +2068,7 @@ export const exportDailyMaterialConsumptionPDF = async (
     pdfDoc.setDrawColor(241, 245, 249);
     pdfDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
     pdfDoc.text(
-      `Laporan Analisis Konsumsi Bahan Baku ${settings?.storeName || 'KAFE & RESTORAN'} — Dokumen Pengawasan HPP & Bahan Baku.`,
+      `Laporan Analisis Konsumsi Bahan Baku ${getDefaultStoreLabel(settings)} — Dokumen Pengawasan HPP & Bahan Baku.`,
       margin,
       pageHeight - 8
     );
@@ -2183,7 +2201,7 @@ export const exportSimplePurchaseOrderPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -2207,7 +2225,7 @@ export const exportSimplePurchaseOrderPDF = async (
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(30, 41, 59);
-  doc.text(settings?.storeName || 'KAFE & RESTORAN', textXOffset, 16);
+  doc.text(getDefaultStoreLabel(settings), textXOffset, 16);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
@@ -2243,7 +2261,7 @@ export const exportSimplePurchaseOrderPDF = async (
     body: [
       [
         `Nama Vendor: ${poData.supplierName}\nKontak / WA: ${poData.supplierPhone || '-'}\nStatus: Vendor Resmi Terdaftar`,
-        `Toko: ${settings?.storeName || 'KAFE & RESTORAN'}\nAlamat: ${settings?.address || ''}\nPIC Pemesan: ${userName || 'Bagian Purchasing'}`
+        `Toko: ${getDefaultStoreLabel(settings)}\nAlamat: ${settings?.address || ''}\nPIC Pemesan: ${userName || 'Bagian Purchasing'}`
       ]
     ],
     startY: 38,
@@ -2256,8 +2274,9 @@ export const exportSimplePurchaseOrderPDF = async (
   const nextY = (doc as any).lastAutoTable?.finalY || 65;
 
   // Items Table
+  const isBengkelPO = String((settings as any)?.businessType || '').toUpperCase() === 'BENGKEL';
   let totalEstimatedCost = 0;
-  const tableColumns = ['NO', 'NAMA BAHAN BAKU', 'JUMLAH (QTY)', 'SATUAN', 'EST. HARGA SATUAN', 'SUBTOTAL (RP)'];
+  const tableColumns = ['NO', isBengkelPO ? 'NAMA SPAREPART / BARANG' : 'NAMA ITEM / BAHAN', 'JUMLAH (QTY)', 'SATUAN', 'EST. HARGA SATUAN', 'SUBTOTAL (RP)'];
   const tableRows = poData.items.map((item, idx) => {
     const subtotal = (item.qty || 0) * (item.estimatedPrice || 0);
     totalEstimatedCost += subtotal;
@@ -2303,7 +2322,7 @@ export const exportSimplePurchaseOrderPDF = async (
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
-  doc.text(poData.notes || 'Mohon sertakan nota / surat jalan resmi saat pengiriman barang. Pastikan tanggal kadaluarsa bahan masih panjang.', margin, finalY + 12);
+  doc.text(poData.notes || (isBengkelPO ? 'Mohon sertakan nota / surat jalan resmi saat pengiriman suku cadang dan pastikan kesesuaian spesifikasi part.' : 'Mohon sertakan nota / surat jalan resmi saat pengiriman barang.'), margin, finalY + 12);
 
   const sigY = finalY + 22;
   doc.setFont('helvetica', 'normal');
@@ -2329,7 +2348,7 @@ export const exportSimplePurchaseOrderPDF = async (
   doc.setFontSize(7);
   doc.setTextColor(148, 163, 184);
   doc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
-  doc.text(`Dokumen resmi pesanan pembelian ${settings?.storeName || 'KAFE & RESTORAN'}. Dicetak otomatis oleh sistem.`, margin, pageHeight - 8);
+  doc.text(`Dokumen resmi pesanan pembelian ${getDefaultStoreLabel(settings)}. Dicetak otomatis oleh sistem.`, margin, pageHeight - 8);
 
   doc.save(`Purchase_Order_${poNumber}_${poData.supplierName.replace(/\s+/g, '_')}.pdf`);
 };
@@ -2344,7 +2363,7 @@ export const exportShiftSettlementPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF('p', 'mm', 'a4');
@@ -2367,7 +2386,7 @@ export const exportShiftSettlementPDF = async (
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(13);
       doc.setTextColor(15, 23, 42);
-      doc.text((settings?.storeName || 'KAFE & RESTORAN').toUpperCase(), margin + 22, nextY + 6);
+      doc.text((getDefaultStoreLabel(settings)).toUpperCase(), margin + 22, nextY + 6);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(100, 116, 139);
@@ -2378,7 +2397,7 @@ export const exportShiftSettlementPDF = async (
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(13);
       doc.setTextColor(15, 23, 42);
-      doc.text((settings?.storeName || 'KAFE & RESTORAN').toUpperCase(), margin, nextY + 4);
+      doc.text((getDefaultStoreLabel(settings)).toUpperCase(), margin, nextY + 4);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(100, 116, 139);
@@ -2389,7 +2408,7 @@ export const exportShiftSettlementPDF = async (
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(13);
     doc.setTextColor(15, 23, 42);
-    doc.text((settings?.storeName || 'KAFE & RESTORAN').toUpperCase(), margin, nextY + 4);
+    doc.text((getDefaultStoreLabel(settings)).toUpperCase(), margin, nextY + 4);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
@@ -2449,8 +2468,8 @@ export const exportShiftSettlementPDF = async (
   const isBlindMasked = Boolean(shiftData.isBlindCount && (shiftData.selisih === null || shiftData.selisih === undefined));
 
   // Resilient fallback jika shiftData belum di-enrich oleh backend API
-  const cashSales = shiftData.cashSales !== undefined 
-    ? shiftData.cashSales 
+  const cashSales = shiftData.cashSales !== undefined
+    ? shiftData.cashSales
     : (shiftData.saldoSistem !== undefined ? Math.max(0, shiftData.saldoSistem - saldoAwal - manualCashIn - cashDebtIncome + manualCashOut) : 0);
 
   const saldoSistem = shiftData.saldoSistem !== undefined ? shiftData.saldoSistem : (saldoAwal + cashSales + cashDebtIncome + manualCashIn - manualCashOut);
@@ -2467,10 +2486,10 @@ export const exportShiftSettlementPDF = async (
     ['7', 'Pelunasan Piutang Kas (Debt Collection)', isBlindMasked ? 'Terkunci' : 'Kas Masuk (+)', isBlindMasked ? 'Disembunyikan' : formatCurrency(cashDebtIncome)],
     ['8', 'TOTAL SALDO KAS SISTEM (Ekspektasi Uang Laci)', isBlindMasked ? 'Blind Count' : 'Saldo Sistem', isBlindMasked ? 'Disembunyikan (Blind Mode)' : formatCurrency(saldoSistem)],
     ['9', 'UANG KAS FISIK DIHITUNG DI LACI (Actual Cash)', 'Fisik Laci (Riil)', formatCurrency(saldoFisikLaci)],
-    ['10', 'SELISIH KAS (VARIANCE / DISCREPANCY)', 
-      isBlindMasked 
-        ? 'Verifikasi Server Pusat' 
-        : (selisih === 0 ? 'STATUS: PAS (BALANCE)' : selisih < 0 ? 'STATUS: KURANG (SHORT)' : 'STATUS: LEBIH (OVER)'), 
+    ['10', 'SELISIH KAS (VARIANCE / DISCREPANCY)',
+      isBlindMasked
+        ? 'Verifikasi Server Pusat'
+        : (selisih === 0 ? 'STATUS: PAS (BALANCE)' : selisih < 0 ? 'STATUS: KURANG (SHORT)' : 'STATUS: LEBIH (OVER)'),
       isBlindMasked ? 'Diverifikasi oleh Owner' : formatCurrency(selisih)]
   ];
 
@@ -2537,13 +2556,13 @@ export const exportShiftSettlementPDF = async (
   if (denomEntries.length > 0) {
     const DENOM_LABELS: Record<string, string> = {
       '100000': 'Rp 100.000 (Merah)',
-      '50000':  'Rp 50.000 (Biru)',
-      '20000':  'Rp 20.000 (Hijau)',
-      '10000':  'Rp 10.000 (Ungu)',
-      '5000':   'Rp 5.000 (Kuning)',
-      '2000':   'Rp 2.000 (Abu)',
-      '1000':   'Rp 1.000 (Krem)',
-      'coins':  'Uang Koin / Receh'
+      '50000': 'Rp 50.000 (Biru)',
+      '20000': 'Rp 20.000 (Hijau)',
+      '10000': 'Rp 10.000 (Ungu)',
+      '5000': 'Rp 5.000 (Kuning)',
+      '2000': 'Rp 2.000 (Abu)',
+      '1000': 'Rp 1.000 (Krem)',
+      'coins': 'Uang Koin / Receh'
     };
 
     const denomRows = denomEntries.map(([key, count], idx) => {
@@ -2628,7 +2647,7 @@ export const exportShiftSettlementPDF = async (
   doc.setFontSize(7);
   doc.setTextColor(148, 163, 184);
   doc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
-  doc.text(`Dokumen resmi serah terima kasir ${settings?.storeName || 'KAFE & RESTORAN'}. Diotorisasi dan diarsip untuk rekonsiliasi audit keuangan.`, margin, pageHeight - 8);
+  doc.text(`Dokumen resmi serah terima kasir ${getDefaultStoreLabel(settings)}. Diotorisasi dan diarsip untuk rekonsiliasi audit keuangan.`, margin, pageHeight - 8);
 
   doc.save(`Shift_Settlement_Shift${shiftData.id || Date.now()}_${(cashierName || 'Kasir').replace(/\s+/g, '_')}.pdf`);
 };
@@ -2647,7 +2666,7 @@ export const exportIndividualAppraisalPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -2670,7 +2689,7 @@ export const exportIndividualAppraisalPDF = async (
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(30, 41, 59);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textXOffset, 16);
+    pdfDoc.text(getDefaultStoreLabel(settings), textXOffset, 16);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(8);
@@ -2702,7 +2721,7 @@ export const exportIndividualAppraisalPDF = async (
     pdfDoc.setDrawColor(241, 245, 249);
     pdfDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
     pdfDoc.text(
-      `Dokumen Resmi Evaluasi Kinerja Karyawan ${settings?.storeName || 'KAFE & RESTORAN'} — Rahasia & Terarsip HRD.`,
+      `Dokumen Resmi Evaluasi Kinerja Karyawan ${getDefaultStoreLabel(settings)} — Rahasia & Terarsip HRD.`,
       margin,
       pageHeight - 8
     );
@@ -2742,7 +2761,7 @@ export const exportIndividualAppraisalPDF = async (
   const badgeW = 48;
   const badgeX = pageWidth - margin - badgeW - 4;
   const gradeColor = kpi.grade === 'A' ? [16, 185, 129] : kpi.grade === 'B' ? [79, 70, 229] : kpi.grade === 'C' ? [217, 119, 6] : [225, 29, 72];
-  
+
   doc.setFillColor(gradeColor[0], gradeColor[1], gradeColor[2]);
   doc.roundedRect(badgeX, nextY + 3, badgeW, 16, 2, 2, 'F');
 
@@ -2872,10 +2891,10 @@ export const exportIndividualAppraisalPDF = async (
   const evaluationNotes = kpi.score >= 90
     ? `Karyawan menunjukkan performa istimewa (Grade A) dengan tingkat kehadiran disiplin tinggi dan integritas operasional yang sangat baik. Sangat direkomendasikan untuk apresiasi bonus bulanan.`
     : kpi.score >= 75
-    ? `Performa kerja baik dan stabil (Grade B). Menjaga kepatuhan SOP dengan baik. Pertahankan ketelitian dan konsistensi jam kerja di bulan mendatang.`
-    : kpi.score >= 60
-    ? `Performa kerja cukup (Grade C). Perlu evaluasi terkait ${stats.totalTerlambat > 0 ? 'keterlambatan jam kerja' : ''} ${cashier.totalShortage > 0 ? 'dan selisih kas kasir' : ''}. Diperlukan pembinaan SOP.`
-    : `Performa kerja di bawah standar (Grade D). Terdapat catatan penting pada ${cashier.totalShortage > 0 ? 'selisih minus kas kasir' : 'kedisiplinan kerja'}. Surat Peringatan (SP) atau sesi konseling 1-on-1 disarankan.`;
+      ? `Performa kerja baik dan stabil (Grade B). Menjaga kepatuhan SOP dengan baik. Pertahankan ketelitian dan konsistensi jam kerja di bulan mendatang.`
+      : kpi.score >= 60
+        ? `Performa kerja cukup (Grade C). Perlu evaluasi terkait ${stats.totalTerlambat > 0 ? 'keterlambatan jam kerja' : ''} ${cashier.totalShortage > 0 ? 'dan selisih kas kasir' : ''}. Diperlukan pembinaan SOP.`
+        : `Performa kerja di bawah standar (Grade D). Terdapat catatan penting pada ${cashier.totalShortage > 0 ? 'selisih minus kas kasir' : 'kedisiplinan kerja'}. Surat Peringatan (SP) atau sesi konseling 1-on-1 disarankan.`;
 
   doc.text(doc.splitTextToSize(evaluationNotes, pageWidth - (margin * 2) - 8), margin + 4, nextY + 10);
 
@@ -2978,7 +2997,7 @@ export const exportPettyCashPDF = async (
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(30, 41, 59);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textXOffset, 16);
+    pdfDoc.text(getDefaultStoreLabel(settings), textXOffset, 16);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(8);
@@ -3014,7 +3033,7 @@ export const exportPettyCashPDF = async (
     pdfDoc.line(margin, pageHeight - 12, pageWidth - margin, pageHeight - 12);
 
     pdfDoc.text(
-      `Sistem Akuntansi Kas & Laporan POS ${settings?.storeName || 'KAFE & RESTORAN'} — Dokumen Keuangan Resmi.`,
+      `Sistem Akuntansi Kas & Laporan POS ${getDefaultStoreLabel(settings)} — Dokumen Keuangan Resmi.`,
       margin,
       pageHeight - 8
     );
@@ -3282,7 +3301,7 @@ export const exportPettyCashPDF = async (
   }
 
   const timestamp = Date.now();
-  doc.save(`Laporan_Buku_Kas_${settings?.storeName ? settings.storeName.replace(/\s+/g, '_') : 'KAFE'}_${timestamp}.pdf`);
+  doc.save(`Laporan_Buku_Kas_${(settings?.storeName || 'OUTLET').replace(/\s+/g, '_')}_${timestamp}.pdf`);
 };
 
 // ─── 8. EXPORT PROFIT SHARING PDF (LAPORAN BAGI HASIL 80:20) ───────────────────
@@ -3313,41 +3332,41 @@ export const exportProfitSharingPDF = async (
   const pageHeight = doc.internal.pageSize.height || 297;
   const margin = 14;
   const bType = data?.businessType || data?.summary?.businessType || 'CAFE';
-  const defaultStoreName = 
+  const defaultStoreName =
     bType === 'BENGKEL' ? 'BENGKEL & SERVIS' :
-    bType === 'RETAIL' ? 'TOKO GROSIR & RETAIL' :
-    bType === 'LAUNDRY' ? 'LAUNDRY EXPRESS' :
-    bType === 'RENTAL' ? 'SANGGAR SEWA BUSANA' :
-    'KAFE & RESTORAN';
+      bType === 'RETAIL' ? 'TOKO GROSIR & RETAIL' :
+        bType === 'LAUNDRY' ? 'LAUNDRY EXPRESS' :
+          bType === 'RENTAL' ? 'SANGGAR SEWA BUSANA' :
+            'KAFE & RESTORAN';
   const storeName = settings?.storeName || defaultStoreName;
 
   const div1Title = data?.summary?.div1Title || data?.foodDivision?.title || (
     bType === 'BENGKEL' ? 'Divisi Jasa Servis & Mekanik' :
-    bType === 'RETAIL' ? 'Divisi Retail & Eceran' :
-    bType === 'LAUNDRY' ? 'Divisi Laundry Kiloan' :
-    bType === 'RENTAL' ? 'Divisi Sewa Busana' :
-    'Divisi Makanan (Kitchen)'
+      bType === 'RETAIL' ? 'Divisi Retail & Eceran' :
+        bType === 'LAUNDRY' ? 'Divisi Laundry Kiloan' :
+          bType === 'RENTAL' ? 'Divisi Sewa Busana' :
+            'Divisi Makanan (Kitchen)'
   );
   const div1Pj = data?.summary?.div1Pj || data?.foodDivision?.pjTitle || (
     bType === 'BENGKEL' ? 'PJ Servis' :
-    bType === 'RETAIL' ? 'PJ Retail' :
-    bType === 'LAUNDRY' ? 'PJ Kiloan' :
-    bType === 'RENTAL' ? 'PJ Busana' :
-    'Pengelola Makanan'
+      bType === 'RETAIL' ? 'PJ Retail' :
+        bType === 'LAUNDRY' ? 'PJ Kiloan' :
+          bType === 'RENTAL' ? 'PJ Busana' :
+            'Pengelola Makanan'
   );
   const div2Title = data?.summary?.div2Title || data?.drinkDivision?.title || (
     bType === 'BENGKEL' ? 'Divisi Suku Cadang & Pelumas' :
-    bType === 'RETAIL' ? 'Divisi Grosir & Partai' :
-    bType === 'LAUNDRY' ? 'Divisi Laundry Satuan & Dry Clean' :
-    bType === 'RENTAL' ? 'Divisi Aksesoris & Rias' :
-    'Divisi Minuman (Bar)'
+      bType === 'RETAIL' ? 'Divisi Grosir & Partai' :
+        bType === 'LAUNDRY' ? 'Divisi Laundry Satuan & Dry Clean' :
+          bType === 'RENTAL' ? 'Divisi Aksesoris & Rias' :
+            'Divisi Minuman (Bar)'
   );
   const div2Pj = data?.summary?.div2Pj || data?.drinkDivision?.pjTitle || (
     bType === 'BENGKEL' ? 'PJ Sparepart' :
-    bType === 'RETAIL' ? 'PJ Grosir' :
-    bType === 'LAUNDRY' ? 'PJ Satuan' :
-    bType === 'RENTAL' ? 'PJ Aksesoris' :
-    'Pengelola Minuman'
+      bType === 'RETAIL' ? 'PJ Grosir' :
+        bType === 'LAUNDRY' ? 'PJ Satuan' :
+          bType === 'RENTAL' ? 'PJ Aksesoris' :
+            'Pengelola Minuman'
   );
   const div3Title = data?.summary?.div3Title || data?.otherDivision?.title || 'Produk Netral / Retail';
 
@@ -3651,15 +3670,15 @@ export const exportDailyBonusPDF = async (
   const pageWidth = doc.internal.pageSize.width || 297;
   const pageHeight = doc.internal.pageSize.height || 210;
   const margin = 12;
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
 
   const isStaff = (u: any) => {
     const role = (u?.role || '').toLowerCase();
     const uname = (u?.username || '').toLowerCase();
     const name = (u?.name || '').toLowerCase();
     return !['admin', 'super admin', 'superadmin', 'owner'].includes(role) &&
-           !['admin', 'superadmin', 'owner'].includes(uname) &&
-           name !== 'super admin';
+      !['admin', 'superadmin', 'owner'].includes(uname) &&
+      name !== 'super admin';
   };
 
   const rawEmployees = data?.employees || [];
@@ -3684,7 +3703,7 @@ export const exportDailyBonusPDF = async (
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(12);
     pdfDoc.setTextColor(30, 41, 59);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textXOffset, 12);
+    pdfDoc.text(getDefaultStoreLabel(settings), textXOffset, 12);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(7);
@@ -3921,14 +3940,14 @@ export const exportWarehouseStockPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.width || 210;
   const pageHeight = doc.internal.pageSize.height || 297;
   const margin = 12;
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
 
   const totalItems = stockList.length;
   const totalAssetValue = stockList.reduce((acc, item) => {
@@ -3939,13 +3958,13 @@ export const exportWarehouseStockPDF = async (
     if (logoBase64) {
       try {
         pdfDoc.addImage(logoBase64, 'PNG', margin, 10, 18, 18);
-      } catch (e) {}
+      } catch (e) { }
     }
     const textStartX = logoBase64 ? margin + 22 : margin;
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(15, 23, 42);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textStartX, 15);
+    pdfDoc.text(getDefaultStoreLabel(settings), textStartX, 15);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(7.5);
@@ -4106,14 +4125,14 @@ export const exportWarehouseInboundPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.width || 210;
   const pageHeight = doc.internal.pageSize.height || 297;
   const margin = 12;
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
 
   const totalAmount = inbounds.reduce((acc, inb) => acc + (inb.totalAmount || 0), 0);
   const totalOwnerFund = inbounds.filter(inb => inb.paymentSource === 'DANA_PRIBADI_OWNER').reduce((acc, inb) => acc + (inb.totalAmount || 0), 0);
@@ -4123,13 +4142,13 @@ export const exportWarehouseInboundPDF = async (
     if (logoBase64) {
       try {
         pdfDoc.addImage(logoBase64, 'PNG', margin, 10, 18, 18);
-      } catch (e) {}
+      } catch (e) { }
     }
     const textStartX = logoBase64 ? margin + 22 : margin;
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(15, 23, 42);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textStartX, 15);
+    pdfDoc.text(getDefaultStoreLabel(settings), textStartX, 15);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(7.5);
@@ -4283,14 +4302,14 @@ export const exportWarehouseSettlementPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.width || 210;
   const pageHeight = doc.internal.pageSize.height || 297;
   const margin = 12;
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
 
   const totalCapitalIn = financeData?.summary?.totalCapitalIn || 0;
   const totalTransferredToResto = financeData?.summary?.totalTransferredToResto || 0;
@@ -4302,13 +4321,13 @@ export const exportWarehouseSettlementPDF = async (
     if (logoBase64) {
       try {
         pdfDoc.addImage(logoBase64, 'PNG', margin, 10, 18, 18);
-      } catch (e) {}
+      } catch (e) { }
     }
     const textStartX = logoBase64 ? margin + 22 : margin;
     pdfDoc.setFont('helvetica', 'bold');
     pdfDoc.setFontSize(14);
     pdfDoc.setTextColor(15, 23, 42);
-    pdfDoc.text(settings?.storeName || 'KAFE & RESTORAN', textStartX, 15);
+    pdfDoc.text(getDefaultStoreLabel(settings), textStartX, 15);
 
     pdfDoc.setFont('helvetica', 'normal');
     pdfDoc.setFontSize(7.5);
@@ -4488,7 +4507,7 @@ export const exportYieldAuditPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({
@@ -4497,7 +4516,7 @@ export const exportYieldAuditPDF = async (
     format: 'a4'
   });
 
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
   const phone = settings?.phone || '-';
   const address = settings?.address || 'Alamat Toko';
   const pageWidth = doc.internal.pageSize.width;
@@ -4511,7 +4530,7 @@ export const exportYieldAuditPDF = async (
     if (logoBase64) {
       try {
         pdfDoc.addImage(logoBase64, 'PNG', margin, 3.5, 15, 15);
-      } catch (e) {}
+      } catch (e) { }
     }
 
     const textX = logoBase64 ? margin + 18 : margin;
@@ -4702,13 +4721,18 @@ export const generateWorkOrderInvoicePDF = async (invoice: any, settings: VenueS
   doc.setFontSize(8);
   doc.setTextColor(100, 116, 139);
   doc.text(`Tanggal: ${formatDateID(invoice.createdAt)}`, pageWidth - margin, headerStartY + 12, { align: 'right' });
-  
-  const isPaid = invoice.status === 'PAID';
+
+  const invStatus = String(invoice.status || '').toUpperCase();
+  const isPaid = invStatus === 'PAID';
+  const isVoid = invStatus === 'VOID';
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   if (isPaid) {
     doc.setTextColor(16, 185, 129); // Emerald
     doc.text('STATUS: LUNAS (PAID)', pageWidth - margin, headerStartY + 17, { align: 'right' });
+  } else if (isVoid) {
+    doc.setTextColor(100, 116, 139); // Slate
+    doc.text('STATUS: DIBATALKAN (VOID)', pageWidth - margin, headerStartY + 17, { align: 'right' });
   } else {
     doc.setTextColor(239, 68, 68); // Red
     doc.text('STATUS: BELUM LUNAS (UNPAID)', pageWidth - margin, headerStartY + 17, { align: 'right' });
@@ -4750,7 +4774,7 @@ export const generateWorkOrderInvoicePDF = async (invoice: any, settings: VenueS
     invoice.workOrders.forEach((item: any, idx: number) => {
       const wo = item.workOrder || {};
       const serviceNames = (wo.services || []).map((s: any) => s.serviceName).join(', ') || '-';
-      const partNames = (wo.parts || []).map((p: any) => `${p.productName} (${p.qty}x)`).join(', ');
+      const partNames = (wo.parts || []).map((p: any) => `${p.partName || p.product?.name || p.productName || 'Sparepart'} (${p.qty}x)`).join(', ');
       const detailStr = partNames ? `${serviceNames}\nParts: ${partNames}` : serviceNames;
 
       tableData.push([
@@ -4803,7 +4827,9 @@ export const generateWorkOrderInvoicePDF = async (invoice: any, settings: VenueS
 
   let curY = summaryBoxY + 5;
   if (invoice.taxAmount && invoice.taxAmount > 0) {
-    doc.text('PPN (11%):', summaryX, curY);
+    const rawRate = Number(invoice.taxRate || 0);
+    const pctLabel = rawRate > 0 ? Math.round(rawRate <= 1 ? rawRate * 100 : rawRate) : 11;
+    doc.text(`PPN (${pctLabel}%):`, summaryX, curY);
     doc.text(formatCurrency(invoice.taxAmount), pageWidth - margin, curY, { align: 'right' });
     curY += 5;
   }
@@ -4826,12 +4852,20 @@ export const generateWorkOrderInvoicePDF = async (invoice: any, settings: VenueS
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(71, 85, 105);
-  doc.text('1. Pembayaran transfer ke rekening resmi bengkel.', margin, summaryBoxY + 4);
+  const bankLine = settings?.accountNumber
+    ? `1. Transfer ke ${settings.bankName || 'Bank'} No. Rek ${settings.accountNumber} a.n. ${settings.accountName || settings.storeName || 'Bengkel'}.`
+    : '1. Pembayaran transfer ke rekening resmi bengkel.';
+  doc.text(bankLine, margin, summaryBoxY + 4);
   doc.text('2. Harap sertakan No. Invoice pada berita transfer pembayaran.', margin, summaryBoxY + 8);
-  doc.text('3. Semua pekerjaan servis dan part tercakup dalam garansi 7 hari kerja.', margin, summaryBoxY + 12);
+  doc.text(`3. ${settings?.receiptFooter || 'Semua pekerjaan servis dan part tercakup dalam garansi 7 hari kerja.'}`, margin, summaryBoxY + 12);
 
-  // Signatures
-  const sigY = curY + 22;
+  // Page-break guard agar blok tanda tangan tidak terpotong di bawah halaman
+  const pageHeight = doc.internal.pageSize.getHeight();
+  let sigY = Math.max(curY, summaryBoxY + 12) + 18;
+  if (sigY + 34 > pageHeight - margin) {
+    doc.addPage();
+    sigY = margin + 12;
+  }
   const sigColWidth = 55;
 
   // Left Sign: Customer / PIC Fleet
@@ -4888,7 +4922,7 @@ export const generateRentalFinancialPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -5176,7 +5210,7 @@ export const generateRentalCustodyWorksheetPDF = async (
   if (logoSrc) {
     try {
       logoBase64 = await getImageDataUrl(logoSrc);
-    } catch (e) {}
+    } catch (e) { }
   }
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -5287,7 +5321,7 @@ export const generateRentalCustodyWorksheetPDF = async (
     margin: { left: margin, right: margin },
     head: [['No. Nota', 'Klien & No. WA', 'Busana & No. Hanger', 'Batas Kembali', 'Jaminan Kasir', 'Cek Fisik Baju', 'Cek Aksesori', 'Paraf']],
     body: custodyOrders.map((o: any) => {
-      const returnDateStr = o.returnDeadline 
+      const returnDateStr = o.returnDeadline
         ? new Date(o.returnDeadline).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) + ' ' + new Date(o.returnDeadline).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
         : '-';
 
@@ -5297,7 +5331,7 @@ export const generateRentalCustodyWorksheetPDF = async (
 
       const jaminanStr = `${o.collateralText || 'KTP'}\n${o.depositAmount > 0 ? 'Dep: ' + formatCurrency(o.depositAmount) : ''}`;
 
-      const urgencyStr = o.daysOverdue > 0 
+      const urgencyStr = o.daysOverdue > 0
         ? `${returnDateStr}\n(TELAT ${o.daysOverdue} HARI)`
         : returnDateStr;
 

@@ -11,6 +11,7 @@ import RecycleBinModal from './RecycleBinModal';
 import TenantPWASection from './TenantPWASection';
 import SettingsWhatsAppGateway from './settings/SettingsWhatsAppGateway';
 import { SettingsCafeModifiersAndSOP } from './settings/SettingsCafeModifiersAndSOP';
+import { SettingsBengkelOperationalCard } from './settings/SettingsBengkelOperationalCard';
 import { SettingsQrisConfig } from './settings/SettingsQrisConfig';
 import { LocalBackupService } from '../services/LocalBackupService';
 import { LicenseService } from '../services/LicenseService';
@@ -913,12 +914,12 @@ const SettingsView = () => {
                         style={{ paddingLeft: '2.5rem' }}
                         value={formData.address} 
                         onChange={handleChange}
-                        placeholder="Alamat lengkap outlet kafe"
+                        placeholder={isBengkel ? 'Alamat lengkap bengkel' : isCafe ? 'Alamat lengkap outlet kafe' : 'Alamat lengkap toko / outlet'}
                       ></textarea>
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1.5 uppercase tracking-wider">URL Logo Restoran / Kedai (Path / Link)</label>
+                    <label className="block text-xs font-bold text-slate-600 mb-1.5 uppercase tracking-wider">URL Logo {verticalStore} (Path / Link)</label>
                     <div className="relative">
                       <ImageIcon size={16} className="absolute left-3 top-3.5 text-slate-400" />
                       <input 
@@ -1197,7 +1198,7 @@ const SettingsView = () => {
                       name="loginCoverUrl"
                       value={formData.loginCoverUrl || ''}
                       onChange={handleChange}
-                      placeholder="/assets/images/cafe_login_cover.png atau https://..."
+                      placeholder={isBengkel ? 'https://... atau pilih preset Workshop / Garasi di bawah' : '/assets/images/cafe_login_cover.png atau https://...'}
                       className="form-control text-xs"
                     />
                   </div>
@@ -2303,6 +2304,16 @@ const SettingsView = () => {
                       : 'Mengaktifkan fitur-fitur di bawah ini akan menambahkan parameter opsional pada saat kasir membuat pesanan makanan/minuman di terminal POS.'}
                   </div>
                 </div>
+
+                {/* BENGKEL OPERATIONAL & COMMISSION CARD */}
+                {isBengkel && (
+                  <SettingsBengkelOperationalCard
+                    token={posContext?.token || ''}
+                    receiptFooter={formData.receiptFooter || ''}
+                    onReceiptFooterChange={(val) => setFormData(prev => ({ ...prev, receiptFooter: val }))}
+                    storeName={formData.storeName || 'Bengkel Anda'}
+                  />
+                )}
 
                 {/* RENTAL OPERATIONAL POLICIES CARD */}
                 {isRental && (
@@ -4894,7 +4905,7 @@ const TerminalConnectionConfig = () => {
         <div>
           Secara bawaan (default), terminal kasir terhubung ke <strong>http://localhost:5000</strong>. 
           Anda dapat mengubahnya ke alamat IP server lokal di toko Anda (misal: <code>http://192.168.1.100:5000</code>) 
-          atau URL domain VPS online (misal: <code>http://cafe.codenusa.id</code>) untuk menghubungkan terminal tablet ini.
+          atau URL domain VPS online (misal: <code>https://app.codenusa.id</code>) untuk menghubungkan terminal tablet ini.
         </div>
       </div>
 

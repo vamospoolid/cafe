@@ -23,6 +23,8 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { POSContext } from '../../context/POSContext';
 import OfflineSyncPanel from '../../components/OfflineSyncPanel';
+import OpenShiftModal from '../../components/OpenShiftModal';
+import useSocket from '../../hooks/useSocket';
 import { seedLocalCatalogCache } from '../../utils/catalogCacheSeeder';
 import { toast } from '../../utils/alert';
 
@@ -159,6 +161,9 @@ export const BengkelDashboardStats: React.FC = () => {
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
   const [isOfflinePanelOpen, setIsOfflinePanelOpen] = useState(false);
   const [isPreCaching, setIsPreCaching] = useState(false);
+  const [isShiftModalOpen, setIsShiftModalOpen] = useState(false);
+  const [shiftModalMode, setShiftModalMode] = useState<'open' | 'close'>('open');
+  const socket = useSocket();
 
   const handleQuickPreCache = async () => {
     if (!posContext?.token) return;
@@ -177,7 +182,8 @@ export const BengkelDashboardStats: React.FC = () => {
     if (!posContext?.token) return;
     setChartLoading(true);
     try {
-      const res = await fetch(`/api/bengkel/reports/revenue-chart?days=${days}`, {
+      const tzOffset = new Date().getTimezoneOffset();
+      const res = await fetch(`/api/bengkel/reports/revenue-chart?days=${days}&tzOffset=${tzOffset}`, {
         headers: { Authorization: `Bearer ${posContext.token}` },
       });
       if (res.ok) {
@@ -198,12 +204,13 @@ export const BengkelDashboardStats: React.FC = () => {
     }
     try {
       const headers = { Authorization: `Bearer ${posContext.token}` };
+      const tzOffset = new Date().getTimezoneOffset();
 
       const [resStats, resSummary, resChart, resMechanic, resPartRequests] = await Promise.all([
-        fetch('/api/bengkel/reports/dashboard-stats', { headers }),
-        fetch('/api/bengkel/reports/spk-status-summary', { headers }),
-        fetch(`/api/bengkel/reports/revenue-chart?days=${chartDays}`, { headers }),
-        fetch('/api/bengkel/reports/mechanic-today', { headers }),
+        fetch(`/api/bengkel/reports/dashboard-stats?tzOffset=${tzOffset}`, { headers }),
+        fetch(`/api/bengkel/reports/spk-status-summary?tzOffset=${tzOffset}`, { headers }),
+        fetch(`/api/bengkel/reports/revenue-chart?days=${chartDays}&tzOffset=${tzOffset}`, { headers }),
+        fetch(`/api/bengkel/reports/mechanic-today?tzOffset=${tzOffset}`, { headers }),
         fetch('/api/bengkel/part-requests?status=PENDING', { headers }).catch(() => null),
       ]);
 
@@ -271,8 +278,24 @@ export const BengkelDashboardStats: React.FC = () => {
     const timer = setInterval(() => {
       fetchAllData(true);
     }, 60000);
-    return () => clearInterval(timer);
-  }, [fetchAllData]);
+
+    const handleRealtimeRefresh = () => {
+      fetchAllData(true);
+      posContext?.fetchActiveShift?.();
+    };
+    socket.on('spk:created', handleRealtimeRefresh);
+    socket.on('spk:status_updated', handleRealtimeRefresh);
+    socket.on('shift:opened', handleRealtimeRefresh);
+    socket.on('shift:closed', handleRealtimeRefresh);
+
+    return () => {
+      clearInterval(timer);
+      socket.off('spk:created', handleRealtimeRefresh);
+      socket.off('spk:status_updated', handleRealtimeRefresh);
+      socket.off('shift:opened', handleRealtimeRefresh);
+      socket.off('shift:closed', handleRealtimeRefresh);
+    };
+  }, [fetchAllData, socket]);
 
   const handleChartDaysChange = (newDays: number) => {
     setChartDays(newDays);
@@ -382,6 +405,38 @@ export const BengkelDashboardStats: React.FC = () => {
           <span className="text-[11px] text-slate-400 hidden md:inline">
             Update: {lastRefreshed.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
           </span>
+
+          {/* Pill Buka / Tutup Shift Kasir Bengkel */}
+          {posContext?.activeShift ? (
+            <button
+              type="button"
+              onClick={() => {
+                setShiftModalMode('close');
+                setIsShiftModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-all active:scale-95 cursor-pointer shadow-xs"
+              title="Shift kasir sedang aktif — klik untuk tutup shift & rekonsiliasi laci"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span>Shift Aktif</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-white text-emerald-700 border border-emerald-200 text-[10px] font-black">
+                Tutup
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setShiftModalMode('open');
+                setIsShiftModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black bg-amber-400 hover:bg-amber-500 text-slate-950 border border-amber-500/30 transition-all active:scale-95 cursor-pointer shadow-xs"
+              title="Buka shift kasir bengkel sebelum menerima pembayaran SPK"
+            >
+              <Timer size={13} />
+              <span>Buka Shift Kasir</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -661,7 +716,7 @@ export const BengkelDashboardStats: React.FC = () => {
             </button>
 
             <button
-              onClick={() => navigate('/bengkel/vehicles')}
+              onClick={() => navigate('/bengkel/kendaraan')}
               className="flex flex-col items-center justify-center p-3 rounded-xl bg-blue-50/70 hover:bg-blue-100/70 border border-blue-200 text-blue-900 transition-all cursor-pointer text-center group active:scale-95"
             >
               <Car size={20} className="mb-1 text-blue-600 group-hover:scale-110 transition-transform" />
@@ -754,6 +809,18 @@ export const BengkelDashboardStats: React.FC = () => {
       {isOfflinePanelOpen && (
         <OfflineSyncPanel onClose={() => setIsOfflinePanelOpen(false)} />
       )}
+
+      {/* Modal Buka / Tutup Shift Kasir Bengkel */}
+      <OpenShiftModal
+        isOpen={isShiftModalOpen}
+        mode={shiftModalMode}
+        onClose={() => setIsShiftModalOpen(false)}
+        onSuccess={() => {
+          setIsShiftModalOpen(false);
+          posContext?.fetchActiveShift?.();
+          fetchAllData(true);
+        }}
+      />
     </div>
   );
 };

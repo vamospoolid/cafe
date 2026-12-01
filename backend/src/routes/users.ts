@@ -223,8 +223,8 @@ router.put('/me/security', authenticateToken, async (req: AuthRequest, res: Resp
 
     const currentMembership = req.user?.tenantId
       ? await prisma.tenantMembership.findUnique({
-          where: { userId_tenantId: { userId, tenantId: req.user.tenantId } }
-        })
+        where: { userId_tenantId: { userId, tenantId: req.user.tenantId } }
+      })
       : null;
     const currentEffectivePin = currentMembership?.pin || user.pin;
 
@@ -339,7 +339,9 @@ router.get('/', authenticateToken, requirePermission('employees.view'), async (r
             pin: true,
             status: true,
             createdAt: true,
-            mechanicProfile: true
+            mechanicProfiles: {
+              where: { tenantId }
+            }
           }
         },
         role: {
@@ -357,21 +359,22 @@ router.get('/', authenticateToken, requirePermission('employees.view'), async (r
 
     const mappedUsers = memberships.map(m => {
       const permissionKeys = m.role?.permissions.map(p => p.permission.key) || [];
-      
+      const userMechProfile = m.user.mechanicProfiles?.[0] || null;
+
       // Deteksi role secara akurat
       let resolvedRole = m.role?.name;
       if (!resolvedRole || resolvedRole === 'CASHIER') {
-        if (m.user.mechanicProfile) {
+        if (userMechProfile) {
           resolvedRole = 'MEKANIK';
         } else if (m.user.role) {
           const legacyUpper = m.user.role.toUpperCase();
           if (legacyUpper === 'ADMIN') resolvedRole = 'ADMIN';
           else if (legacyUpper === 'OWNER') resolvedRole = 'OWNER';
           else if (legacyUpper === 'KASIR' || legacyUpper === 'CASHIER') resolvedRole = 'CASHIER';
-          else if (legacyUpper === 'STAFF') resolvedRole = m.user.mechanicProfile ? 'MEKANIK' : 'STAFF';
+          else if (legacyUpper === 'STAFF') resolvedRole = userMechProfile ? 'MEKANIK' : 'STAFF';
           else resolvedRole = legacyUpper;
         }
-      } else if (resolvedRole === 'STAFF' && m.user.mechanicProfile) {
+      } else if (resolvedRole === 'STAFF' && userMechProfile) {
         resolvedRole = 'MEKANIK';
       }
       if (!resolvedRole) resolvedRole = 'CASHIER';
@@ -532,13 +535,13 @@ router.post('/', authenticateToken, requirePermission('employees.manage'), requi
     });
 
     // Otomatis inisialisasi MechanicProfile jika role adalah MEKANIK
-    const isMechanicRole = (role && role.toUpperCase().includes('MEKANIK')) || 
-                           (membership.role?.name && membership.role.name.toUpperCase().includes('MEKANIK'));
+    const isMechanicRole = (role && role.toUpperCase().includes('MEKANIK')) ||
+      (membership.role?.name && membership.role.name.toUpperCase().includes('MEKANIK'));
     if (isMechanicRole) {
       try {
         await prisma.mechanicProfile.upsert({
-          where: { userId: newUser.id },
-          update: { tenantId },
+          where: { tenantId_userId: { tenantId, userId: newUser.id } },
+          update: {},
           create: {
             tenantId,
             userId: newUser.id,
@@ -737,9 +740,9 @@ router.put('/:id', authenticateToken, requirePermission('employees.manage'), asy
 
     const updatedUser = Object.keys(updateUserData).length > 0
       ? await prisma.user.update({
-          where: { id: Number(id) },
-          data: updateUserData
-        })
+        where: { id: Number(id) },
+        data: updateUserData
+      })
       : targetUser;
 
     const updateMembershipData: any = {};
@@ -768,12 +771,12 @@ router.put('/:id', authenticateToken, requirePermission('employees.manage'), asy
 
     // Otomatis pastikan MechanicProfile jika user diubah ke role MEKANIK
     const isNowMechanic = (resolvedRoleName && resolvedRoleName.includes('MEKANIK')) ||
-                          (updatedUser.role && updatedUser.role.toUpperCase().includes('MEKANIK'));
+      (updatedUser.role && updatedUser.role.toUpperCase().includes('MEKANIK'));
     if (isNowMechanic) {
       try {
         await prisma.mechanicProfile.upsert({
-          where: { userId: Number(id) },
-          update: { tenantId },
+          where: { tenantId_userId: { tenantId, userId: Number(id) } },
+          update: {},
           create: {
             tenantId,
             userId: Number(id),
@@ -971,9 +974,9 @@ router.post('/invite', authenticateToken, requirePermission('employees.manage'),
             tenant.id,
             cleanPhone,
             `*Undangan Staf ${tenant.name}*\n\nHalo *${cleanName}*, Anda diundang bergabung sebagai *${cleanRole}* di *${tenant.name}*.\n\nKode Kafe/Toko: *${tenant.slug}*\nKode OTP Aktivasi (berlaku 24 jam): *${otp}*\nLink Aktivasi: ${inviteUrl}`
-          ).catch(() => {});
+          ).catch(() => { });
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     await AuditLogger.log({

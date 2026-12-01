@@ -45,16 +45,16 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<'tunai' | 'qris' | 'cod' | 'kartu' | 'split' | 'piutang'>('tunai');
   const [cashGiven, setCashGiven] = useState<number>(0);
   const [manualDiscount, setManualDiscount] = useState<number>(0);
-  const [splitCash, setSplitCash]         = useState<number>(0);
-  const [qrisPayMode, setQrisPayMode]     = useState<'NOW' | 'SEND_LINK'>('NOW');
+  const [splitCash, setSplitCash] = useState<number>(0);
+  const [qrisPayMode, setQrisPayMode] = useState<'NOW' | 'SEND_LINK'>('NOW');
   const [editableDeliveryFee, setEditableDeliveryFee] = useState<number>(Number(customer?.deliveryFee) || 0);
   const [editableCourierType, setEditableCourierType] = useState<'INTERNAL' | 'EXTERNAL'>(
     customer?.courierType === 'EXTERNAL' ? 'EXTERNAL' : 'INTERNAL'
   );
-  const [posQrisData, setPosQrisData]     = useState<any | null>(null);
+  const [posQrisData, setPosQrisData] = useState<any | null>(null);
   const [posQrisLoading, setPosQrisLoading] = useState<boolean>(false);
   const [midtransLoading, setMidtransLoading] = useState<boolean>(false);
-  const [dueDate, setDueDate]             = useState<string>(() => {
+  const [dueDate, setDueDate] = useState<string>(() => {
     const date = new Date();
     date.setDate(date.getDate() + 14); // default 14 hari
     return date.toISOString().slice(0, 10);
@@ -593,12 +593,12 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
       (paymentMethod === 'qris' && isDelivery && qrisPayMode === 'SEND_LINK')
     );
     const pmString =
-      paymentMethod === 'tunai'  ? 'Cash'
-      : paymentMethod === 'cod'  ? 'COD'
-      : paymentMethod === 'qris' ? (isDeferredDeliveryPay ? 'QRIS_PENDING' : 'QRIS')
-      : paymentMethod === 'split' ? `Split (Tunai ${fmt(splitCash)} + Non-Tunai ${fmt(nonCash)})`
-      : paymentMethod === 'piutang' ? 'Piutang'
-      : 'Card';
+      paymentMethod === 'tunai' ? 'Cash'
+        : paymentMethod === 'cod' ? 'COD'
+          : paymentMethod === 'qris' ? (isDeferredDeliveryPay ? 'QRIS_PENDING' : 'QRIS')
+            : paymentMethod === 'split' ? `Split (Tunai ${fmt(splitCash)} + Non-Tunai ${fmt(nonCash)})`
+              : paymentMethod === 'piutang' ? 'Piutang'
+                : 'Card';
 
     const pointsToRedeem = redeemPoints
       ? Math.ceil(pointsDiscount / loyaltyPointValue)
@@ -801,9 +801,8 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
     return (
       <div className="modal-overlay fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
         <div className="bg-white rounded-3xl p-7 text-center max-w-md w-full shadow-2xl border border-slate-100 animate-scale-up max-h-[92vh] overflow-y-auto">
-          <div className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4 ring-8 ${
-            isOrderPendingDelivery ? 'bg-amber-50 ring-amber-50/50' : 'bg-emerald-50 ring-emerald-50/50'
-          }`}>
+          <div className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4 ring-8 ${isOrderPendingDelivery ? 'bg-amber-50 ring-amber-50/50' : 'bg-emerald-50 ring-emerald-50/50'
+            }`}>
             {isOrderPendingDelivery ? (
               <Truck size={36} className="text-amber-600" />
             ) : (
@@ -814,8 +813,8 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
             {paymentMethod === 'cod'
               ? 'Pesanan Delivery COD Tercatat!'
               : isOrderPendingDelivery
-              ? 'Tagihan QRIS Delivery Dibuat!'
-              : 'Pembayaran Sukses!'}
+                ? 'Tagihan QRIS Delivery Dibuat!'
+                : 'Pembayaran Sukses!'}
           </h2>
           <p className="text-slate-500 text-xs mb-4">
             {isOrderPendingDelivery
@@ -1516,18 +1515,16 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setQrisPayMode('NOW')}
-                      className={`py-1.5 px-2 rounded-lg font-bold transition ${
-                        qrisPayMode === 'NOW' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'
-                      }`}
+                      className={`py-1.5 px-2 rounded-lg font-bold transition ${qrisPayMode === 'NOW' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'
+                        }`}
                     >
                       Sudah Dibayar (Lunas)
                     </button>
                     <button
                       type="button"
                       onClick={() => setQrisPayMode('SEND_LINK')}
-                      className={`py-1.5 px-2 rounded-lg font-bold transition ${
-                        qrisPayMode === 'SEND_LINK' ? 'bg-amber-500 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'
-                      }`}
+                      className={`py-1.5 px-2 rounded-lg font-bold transition ${qrisPayMode === 'SEND_LINK' ? 'bg-amber-500 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'
+                        }`}
                     >
                       Kirim Tagihan QRIS (WA)
                     </button>
@@ -1557,11 +1554,10 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
                 {posQrisData && (
                   <div className="w-full space-y-1.5">
                     <div className="flex flex-wrap items-center justify-center gap-1.5">
-                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-                        posQrisData.hasCustomQris
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                          : 'bg-amber-50 border-amber-200 text-amber-800'
-                      }`}>
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${posQrisData.hasCustomQris
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                        }`}>
                         {posQrisData.hasCustomQris ? 'QRIS Dinamis Merchant (0% Fee)' : 'Mode Preview QRIS (Atur di Pengaturan → Pembayaran)'}
                       </span>
                       {posQrisData.isMidtransEnabled && (
@@ -1740,8 +1736,8 @@ const CheckoutModal: React.FC<CheckoutModalProps> = ({
                     {paymentMethod === 'cod'
                       ? `Buat Pesanan Delivery COD (${fmt(finalTotal)})`
                       : paymentMethod === 'qris' && isDelivery && !orderId && qrisPayMode === 'SEND_LINK'
-                      ? `Buat Tagihan QRIS Delivery (${fmt(finalTotal)})`
-                      : `Konfirmasi Pembayaran (${fmt(finalTotal)})`}
+                        ? `Buat Tagihan QRIS Delivery (${fmt(finalTotal)})`
+                        : `Konfirmasi Pembayaran (${fmt(finalTotal)})`}
                   </span>
                   <ArrowRight size={16} className="opacity-70" />
                 </>

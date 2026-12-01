@@ -6,15 +6,15 @@
 
 import React, { useState, useEffect } from 'react';
 import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
-import { 
-  ShieldCheck, 
-  KeyRound, 
-  Copy, 
-  Check, 
-  Smartphone, 
-  Store, 
-  HelpCircle, 
-  ExternalLink, 
+import {
+  ShieldCheck,
+  KeyRound,
+  Copy,
+  Check,
+  Smartphone,
+  Store,
+  HelpCircle,
+  ExternalLink,
   MessageSquare,
   Sparkles,
   Layers,

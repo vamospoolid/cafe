@@ -7,7 +7,7 @@ function safeEmit(tenantId: string, event: string, payload: any) {
     if (serverMod && typeof serverMod.emitToTenant === 'function') {
       serverMod.emitToTenant(tenantId, event, payload);
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 /**
@@ -1428,6 +1428,220 @@ export class DemoSeederService {
 
   /**
    * ──────────────────────────────────────────────────────────────────────────
+   * 5A. ONBOARDING DEFAULT SEEDER BENGKEL (Dipanggil saat register-tenant BENGKEL)
+   *     Idempoten: mengisi kategori sparepart, contoh suku cadang 3-tier,
+   *     master ServiceType nyata (BUKAN di tabel Product!), & 1 MechanicProfile awal.
+   * ──────────────────────────────────────────────────────────────────────────
+   */
+  static async seedBengkelDefaults(
+    tx: any,
+    tenantId: string,
+    ownerUserId?: number,
+    outletId?: string
+  ) {
+    // 1. Kategori Sparepart & Pelumas (tanpa kategori Jasa di tabel Product)
+    const defaultCategories = [
+      { name: 'Oli & Pelumas', icon: '🛢️', sortOrder: 1 },
+      { name: 'Sparepart Fast-Moving', icon: '⚙️', sortOrder: 2 },
+      { name: 'Ban & Kelistrikan', icon: '🛞', sortOrder: 3 }
+    ];
+
+    const catMap = new Map<string, number>();
+    for (const cat of defaultCategories) {
+      let existingCat = await tx.category.findFirst({ where: { tenantId, name: cat.name } });
+      if (!existingCat) {
+        existingCat = await tx.category.create({
+          data: {
+            tenantId,
+            name: cat.name,
+            icon: cat.icon,
+            sortOrder: cat.sortOrder,
+            printerTarget: 'NONE',
+            stationTarget: 'NONE'
+          }
+        });
+      }
+      catMap.set(cat.name, existingCat.id);
+    }
+
+    // 2. Contoh Sparepart & Oli dengan 3-Tier Pricing (Umum / Mitra / Grosir)
+    const defaultParts = [
+      {
+        category: 'Oli & Pelumas',
+        name: 'Oli Mesin Matic 10W-30 0.8L',
+        barcode: '899200100001',
+        brand: 'AHM',
+        buyPrice: 42000,
+        sellPrice: 55000,
+        sellPriceRetail: 55000,
+        sellPriceMitra: 50000,
+        sellPriceGrosir: 47000,
+        minQtyGrosir: 6,
+        stock: 24,
+        minStock: 5
+      },
+      {
+        category: 'Oli & Pelumas',
+        name: 'Oli Gardan Matic 120ml',
+        barcode: '899200100002',
+        brand: 'AHM',
+        buyPrice: 12000,
+        sellPrice: 18000,
+        sellPriceRetail: 18000,
+        sellPriceMitra: 16000,
+        sellPriceGrosir: 15000,
+        minQtyGrosir: 10,
+        stock: 30,
+        minStock: 6
+      },
+      {
+        category: 'Sparepart Fast-Moving',
+        name: 'Kampas Rem Depan Honda/Yamaha',
+        barcode: '899200100003',
+        brand: 'Federal',
+        buyPrice: 28000,
+        sellPrice: 45000,
+        sellPriceRetail: 45000,
+        sellPriceMitra: 40000,
+        sellPriceGrosir: 36000,
+        minQtyGrosir: 5,
+        stock: 20,
+        minStock: 4
+      },
+      {
+        category: 'Sparepart Fast-Moving',
+        name: 'Busi Standar CPR9EA-9',
+        barcode: '899200100004',
+        brand: 'NGK',
+        buyPrice: 16000,
+        sellPrice: 25000,
+        sellPriceRetail: 25000,
+        sellPriceMitra: 22000,
+        sellPriceGrosir: 20000,
+        minQtyGrosir: 10,
+        stock: 25,
+        minStock: 5
+      },
+      {
+        category: 'Ban & Kelistrikan',
+        name: 'Aki Kering GTZ5S 12V 3.5Ah',
+        barcode: '899200100005',
+        brand: 'GS Astra',
+        buyPrice: 180000,
+        sellPrice: 230000,
+        sellPriceRetail: 230000,
+        sellPriceMitra: 215000,
+        sellPriceGrosir: 205000,
+        minQtyGrosir: 3,
+        stock: 6,
+        minStock: 2
+      }
+    ];
+
+    let productsSeeded = 0;
+    for (const part of defaultParts) {
+      const existingPart = await tx.product.findFirst({ where: { tenantId, name: part.name } });
+      if (!existingPart) {
+        await tx.product.create({
+          data: {
+            tenantId,
+            categoryId: catMap.get(part.category) || Array.from(catMap.values())[0],
+            name: part.name,
+            barcode: part.barcode,
+            brand: part.brand,
+            buyPrice: part.buyPrice,
+            sellPrice: part.sellPrice,
+            sellPriceRetail: part.sellPriceRetail,
+            sellPriceMitra: part.sellPriceMitra,
+            sellPriceGrosir: part.sellPriceGrosir,
+            minQtyGrosir: part.minQtyGrosir,
+            stock: part.stock,
+            minStock: part.minStock,
+            status: 'Aktif'
+          }
+        });
+        productsSeeded++;
+      }
+    }
+
+    // 3. Master Jasa Servis Nyata di tabel ServiceType (BUKAN Product!)
+    const defaultServices = [
+      { name: 'Ganti Oli Mesin & Cek Angin', description: 'Jasa kuras & ganti oli mesin + cek tekanan ban', vehicleType: 'MOTOR', priceRetail: 15000, priceMitra: 10000, priceGrosir: 10000 },
+      { name: 'Servis Ringan + Cek 12 Titik', description: 'Tune-up ringan, stel rem, rantai, karbu/injeksi', vehicleType: 'MOTOR', priceRetail: 50000, priceMitra: 40000, priceGrosir: 35000 },
+      { name: 'Servis CVT Lengkap & Pembersihan Roller', description: 'Bongkar & bersihkan ruang CVT, roller, V-Belt', vehicleType: 'MOTOR', priceRetail: 65000, priceMitra: 50000, priceGrosir: 45000 },
+      { name: 'Tune Up Injeksi / Throttle Body Clean', description: 'Pembersihan throttle body & reset ECU injeksi', vehicleType: 'MOTOR', priceRetail: 65000, priceMitra: 50000, priceGrosir: 50000 },
+      { name: 'Ganti Kampas Rem Depan / Belakang', description: 'Bongkar pasang & penyetelan kampas rem', vehicleType: 'MOTOR', priceRetail: 25000, priceMitra: 20000, priceGrosir: 20000 }
+    ];
+
+    let servicesSeeded = 0;
+    for (const svc of defaultServices) {
+      const existingSvc = await tx.serviceType.findFirst({ where: { tenantId, name: svc.name } });
+      if (!existingSvc) {
+        await tx.serviceType.create({
+          data: {
+            tenantId,
+            name: svc.name,
+            description: svc.description,
+            vehicleType: svc.vehicleType,
+            priceRetail: svc.priceRetail,
+            priceMitra: svc.priceMitra,
+            priceGrosir: svc.priceGrosir,
+            isActive: true
+          }
+        });
+        servicesSeeded++;
+      }
+    }
+
+    // 4. Profil Mekanik Awal (terhubung ke Owner agar bengkel baru bisa langsung buat SPK <2 menit)
+    let mechanicSeeded = false;
+    if (ownerUserId) {
+      const existingMech = await tx.mechanicProfile.findFirst({
+        where: { tenantId, userId: ownerUserId }
+      });
+      if (!existingMech) {
+        await tx.mechanicProfile.create({
+          data: {
+            tenantId,
+            userId: ownerUserId,
+            commissionType: 'PERCENT',
+            commissionRate: 0.20,
+            pendingCommission: 0,
+            paidCommission: 0
+          }
+        });
+        mechanicSeeded = true;
+      }
+    }
+
+    // 5. Pit / Stall Servis Default (opsional jika outlet tersedia)
+    if (outletId) {
+      const defaultPits = [
+        { tableNo: 'PIT-01', name: 'Pit 01 (Fast Pit / Servis Ringan)', capacity: 1 },
+        { tableNo: 'PIT-02', name: 'Pit 02 (Tune Up & Servis CVT)', capacity: 1 }
+      ];
+      for (const pit of defaultPits) {
+        const existPit = await tx.table.findFirst({ where: { tenantId, tableNo: pit.tableNo } });
+        if (!existPit) {
+          await tx.table.create({
+            data: {
+              tenantId,
+              outletId,
+              tableNo: pit.tableNo,
+              name: pit.name,
+              capacity: pit.capacity,
+              status: 'Aktif'
+            }
+          });
+        }
+      }
+    }
+
+    return { productsSeeded, servicesSeeded, mechanicSeeded };
+  }
+
+  /**
+   * ──────────────────────────────────────────────────────────────────────────
    * 5. SEEDER: BENGKEL MOTOR & MOBIL (JASA, OLI, SPAREPART, PIT STALL)
    * ──────────────────────────────────────────────────────────────────────────
    */
@@ -1494,12 +1708,11 @@ export class DemoSeederService {
       }
     }
 
-    // Setup Kategori Bengkel
+    // Setup Kategori Bengkel (Khusus Sparepart & Oli — Jasa ada di tabel ServiceType!)
     const categories = [
-      { name: 'Jasa Servis & Perawatan', icon: '🔧', sortOrder: 1 },
-      { name: 'Oli & Pelumas Resmi', icon: '🛢️', sortOrder: 2 },
-      { name: 'Sparepart Fast Moving', icon: '⚙️', sortOrder: 3 },
-      { name: 'Ban & Roda', icon: '🛞', sortOrder: 4 }
+      { name: 'Oli & Pelumas Resmi', icon: '🛢️', sortOrder: 1 },
+      { name: 'Sparepart Fast Moving', icon: '⚙️', sortOrder: 2 },
+      { name: 'Ban & Roda', icon: '🛞', sortOrder: 3 }
     ];
 
     const catMap = new Map<string, number>();
@@ -1520,33 +1733,62 @@ export class DemoSeederService {
       catMap.set(cat.name, c.id);
     }
 
-    // Setup Produk Bengkel (Jasa & Sparepart)
+    // Setup Master Jasa Servis Nyata di tabel ServiceType (BUKAN Product!)
+    const demoServices = [
+      { name: 'Servis Ringan / Tune Up Bebek & Matic', description: 'Tune-up rutin, stel rem, rantai & pengecekan 12 titik', vehicleType: 'MOTOR', priceRetail: 45000, priceMitra: 38000, priceGrosir: 35000 },
+      { name: 'Servis CVT & Pembersihan Belt', description: 'Bongkar pasang ruang CVT, pembersihan roller & V-Belt', vehicleType: 'MOTOR', priceRetail: 35000, priceMitra: 30000, priceGrosir: 28000 },
+      { name: 'Servis Injeksi / Throttle Body Cleaner', description: 'Pembersihan throttle body, injektor & reset ECU', vehicleType: 'MOTOR', priceRetail: 50000, priceMitra: 42000, priceGrosir: 40000 },
+      { name: 'Ganti Oli Mesin & Cek Tekanan Angin', description: 'Kuras oli lama, isi oli baru & cek tekanan ban', vehicleType: 'MOTOR', priceRetail: 15000, priceMitra: 10000, priceGrosir: 10000 },
+      { name: 'Ganti Kampas Rem Depan / Belakang', description: 'Pemasangan & penyetelan kampas rem', vehicleType: 'MOTOR', priceRetail: 25000, priceMitra: 20000, priceGrosir: 20000 }
+    ];
+    let servicesCount = 0;
+    for (const svc of demoServices) {
+      const existingSvc = await prisma.serviceType.findFirst({ where: { tenantId, name: svc.name } });
+      if (!existingSvc) {
+        await prisma.serviceType.create({
+          data: { tenantId, ...svc, isActive: true }
+        });
+      } else {
+        await prisma.serviceType.update({
+          where: { id: existingSvc.id },
+          data: { ...svc, isActive: true, deletedAt: null }
+        });
+      }
+      servicesCount++;
+    }
+
+    // Pastikan minimal 1 profil mekanik aktif tersedia untuk demo
+    const ownerOrStaff = await prisma.user.findFirst({
+      where: { tenantId, status: 'Aktif' },
+      orderBy: { id: 'asc' }
+    });
+    if (ownerOrStaff) {
+      const existingMech = await prisma.mechanicProfile.findFirst({
+        where: { tenantId, userId: ownerOrStaff.id }
+      });
+      if (!existingMech) {
+        await prisma.mechanicProfile.create({
+          data: {
+            tenantId,
+            userId: ownerOrStaff.id,
+            commissionType: 'PERCENT',
+            commissionRate: 0.20,
+            pendingCommission: 0,
+            paidCommission: 0
+          }
+        });
+      }
+    }
+
+    // Setup Produk Bengkel (Khusus Sparepart & Oli dengan 3-Tier Pricing)
     const bengkelItems = [
-      {
-        name: 'Servis Ringan / Tune Up Bebek & Matic',
-        category: 'Jasa Servis & Perawatan',
-        sellPrice: 45000,
-        buyPrice: 0,
-        imageUrl: '/images/bengkel/kampas_rem.jpg'
-      },
-      {
-        name: 'Servis CVT & Pembersihan Belt',
-        category: 'Jasa Servis & Perawatan',
-        sellPrice: 35000,
-        buyPrice: 0,
-        imageUrl: '/images/bengkel/kampas_rem.jpg'
-      },
-      {
-        name: 'Servis Injeksi / Throttle Body Cleaner',
-        category: 'Jasa Servis & Perawatan',
-        sellPrice: 50000,
-        buyPrice: 10000,
-        imageUrl: '/images/bengkel/kampas_rem.jpg'
-      },
       {
         name: 'Oli Mesin MPX2 0.8L Matic',
         category: 'Oli & Pelumas Resmi',
         sellPrice: 55000,
+        sellPriceRetail: 55000,
+        sellPriceMitra: 50000,
+        sellPriceGrosir: 47000,
         buyPrice: 42000,
         brand: 'AHM',
         imageUrl: '/images/bengkel/oli_motor.jpg'
@@ -1555,6 +1797,9 @@ export class DemoSeederService {
         name: 'Oli Mesin Yamalube Silver 0.8L',
         category: 'Oli & Pelumas Resmi',
         sellPrice: 50000,
+        sellPriceRetail: 50000,
+        sellPriceMitra: 46000,
+        sellPriceGrosir: 43000,
         buyPrice: 38000,
         brand: 'Yamaha',
         imageUrl: '/images/bengkel/oli_motor.jpg'
@@ -1563,6 +1808,9 @@ export class DemoSeederService {
         name: 'Oli Gardan / Gear Oil Matic 120ml',
         category: 'Oli & Pelumas Resmi',
         sellPrice: 18000,
+        sellPriceRetail: 18000,
+        sellPriceMitra: 16000,
+        sellPriceGrosir: 15000,
         buyPrice: 12000,
         brand: 'AHM',
         imageUrl: '/images/bengkel/oli_motor.jpg'
@@ -1571,6 +1819,9 @@ export class DemoSeederService {
         name: 'Busi Standar Denso U24EPR9',
         category: 'Sparepart Fast Moving',
         sellPrice: 25000,
+        sellPriceRetail: 25000,
+        sellPriceMitra: 22000,
+        sellPriceGrosir: 20000,
         buyPrice: 16000,
         brand: 'Denso',
         imageUrl: '/images/bengkel/busi.jpg'
@@ -1579,6 +1830,9 @@ export class DemoSeederService {
         name: 'Kampas Rem Depan Honda Beat / Vario',
         category: 'Sparepart Fast Moving',
         sellPrice: 45000,
+        sellPriceRetail: 45000,
+        sellPriceMitra: 40000,
+        sellPriceGrosir: 36000,
         buyPrice: 28000,
         brand: 'Federal',
         imageUrl: '/images/bengkel/kampas_rem.jpg'
@@ -1587,6 +1841,9 @@ export class DemoSeederService {
         name: 'Roller Set Standar Honda Beat FI',
         category: 'Sparepart Fast Moving',
         sellPrice: 65000,
+        sellPriceRetail: 65000,
+        sellPriceMitra: 58000,
+        sellPriceGrosir: 54000,
         buyPrice: 45000,
         brand: 'AHM',
         imageUrl: '/images/bengkel/kampas_rem.jpg'
@@ -1595,6 +1852,9 @@ export class DemoSeederService {
         name: 'V-Belt Kit Honda Scoopy / Beat',
         category: 'Sparepart Fast Moving',
         sellPrice: 145000,
+        sellPriceRetail: 145000,
+        sellPriceMitra: 132000,
+        sellPriceGrosir: 125000,
         buyPrice: 110000,
         brand: 'AHM',
         imageUrl: '/images/bengkel/kampas_rem.jpg'
@@ -1603,6 +1863,9 @@ export class DemoSeederService {
         name: 'Aki Kering GS Astra GTZ5S',
         category: 'Sparepart Fast Moving',
         sellPrice: 235000,
+        sellPriceRetail: 235000,
+        sellPriceMitra: 215000,
+        sellPriceGrosir: 205000,
         buyPrice: 185000,
         brand: 'GS Astra',
         imageUrl: '/images/bengkel/aki_motor.jpg'
@@ -1611,6 +1874,9 @@ export class DemoSeederService {
         name: 'Ban Tubeless FDR Sport XR 90/80-14',
         category: 'Ban & Roda',
         sellPrice: 220000,
+        sellPriceRetail: 220000,
+        sellPriceMitra: 200000,
+        sellPriceGrosir: 190000,
         buyPrice: 165000,
         brand: 'FDR',
         imageUrl: '/images/bengkel/ban_tubeless.jpg'
@@ -1630,6 +1896,10 @@ export class DemoSeederService {
             categoryId: catId,
             brand: (item as any).brand,
             sellPrice: item.sellPrice,
+            sellPriceRetail: (item as any).sellPriceRetail ?? item.sellPrice,
+            sellPriceMitra: (item as any).sellPriceMitra ?? null,
+            sellPriceGrosir: (item as any).sellPriceGrosir ?? null,
+            minQtyGrosir: 5,
             buyPrice: item.buyPrice,
             stock: 50,
             minStock: 5,
@@ -1644,6 +1914,9 @@ export class DemoSeederService {
             categoryId: catId,
             brand: (item as any).brand,
             sellPrice: item.sellPrice,
+            sellPriceRetail: (item as any).sellPriceRetail ?? item.sellPrice,
+            sellPriceMitra: (item as any).sellPriceMitra ?? null,
+            sellPriceGrosir: (item as any).sellPriceGrosir ?? null,
             buyPrice: item.buyPrice,
             imageUrl: item.imageUrl,
             status: 'Aktif'
@@ -1654,7 +1927,7 @@ export class DemoSeederService {
     }
 
     safeEmit(tenantId, 'menu:updated', { message: 'Katalog bengkel seeded' });
-    return { success: true, vertical: 'BENGKEL', tenantName: tenant.name, productsCount: count };
+    return { success: true, vertical: 'BENGKEL', tenantName: tenant.name, productsCount: count, servicesCount };
   }
 
   /**

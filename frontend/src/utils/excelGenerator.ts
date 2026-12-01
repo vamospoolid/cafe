@@ -45,6 +45,19 @@ function autoFitColumns(ws: SafeSheetRef, _data: any[][], minWidth = 12) {
   ws.minWidth = minWidth;
 }
 
+const getDefaultStoreLabel = (settings?: any, businessTypeOverride?: string): string => {
+  if (settings?.storeName && String(settings.storeName).trim()) {
+    return String(settings.storeName).trim();
+  }
+  const bType = String(businessTypeOverride || settings?.businessType || '').toUpperCase();
+  if (bType === 'BENGKEL') return 'BENGKEL & SERVIS';
+  if (bType === 'RETAIL') return 'TOKO GROSIR & RETAIL';
+  if (bType === 'LAUNDRY') return 'LAUNDRY EXPRESS';
+  if (bType === 'RENTAL') return 'SANGGAR SEWA BUSANA';
+  if (bType === 'CAFE') return 'KAFE & RESTORAN';
+  return 'CODEPOS OUTLET';
+};
+
 // ─── 1. EXPORT PROFIT SHARING EXCEL ───────────────────────────────────────────
 
 export function exportProfitSharingExcel(data: any, settings: any, period: { startDate: string; endDate: string }) {
@@ -268,7 +281,7 @@ export function exportProfitSharingExcel(data: any, settings: any, period: { sta
 
 export function exportDailyBonusExcel(data: any, settings: any, period: { startDate: string; endDate: string }) {
   const wb = XLSX.utils.book_new();
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
   const address = settings?.address || '';
   const periodText = `${formatDateIndo(period.startDate)} s/d ${formatDateIndo(period.endDate)}`;
   const printedAt = new Date().toLocaleString('id-ID');
@@ -427,7 +440,7 @@ export function exportDailyBonusExcel(data: any, settings: any, period: { startD
 
 export function exportPettyCashExcel(cashFlows: any[], summary: any, settings: any, period: { startDate: string; endDate: string }) {
   const wb = XLSX.utils.book_new();
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
   const address = settings?.address || '';
   const periodText = `${formatDateIndo(period.startDate)} s/d ${formatDateIndo(period.endDate)}`;
   const printedAt = new Date().toLocaleString('id-ID');
@@ -496,7 +509,7 @@ export function exportPettyCashExcel(cashFlows: any[], summary: any, settings: a
 
 export function exportSalesReportExcel(reportData: any, settings: any, period: { startDate: string; endDate: string }) {
   const wb = XLSX.utils.book_new();
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
   const address = settings?.address || '';
   const periodText = `${formatDateIndo(period.startDate)} s/d ${formatDateIndo(period.endDate)}`;
   const printedAt = new Date().toLocaleString('id-ID');
@@ -647,7 +660,7 @@ export function exportSalesReportExcel(reportData: any, settings: any, period: {
 
 export function exportInventoryValuationExcel(inventoryData: any, settings: any) {
   const wb = XLSX.utils.book_new();
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
   const address = settings?.address || '';
   const printedAt = new Date().toLocaleString('id-ID');
 
@@ -734,7 +747,7 @@ export function exportInventoryValuationExcel(inventoryData: any, settings: any)
 
 export function exportProductValuationExcel(productData: any, settings: any) {
   const wb = XLSX.utils.book_new();
-  const storeName = settings?.storeName || 'KAFE & RESTORAN';
+  const storeName = getDefaultStoreLabel(settings);
   const address = settings?.address || '';
   const printedAt = new Date().toLocaleString('id-ID');
 
@@ -744,7 +757,7 @@ export function exportProductValuationExcel(productData: any, settings: any) {
   const headers = [
     'No',
     'Barcode',
-    'Nama Produk / Menu',
+    String(settings?.businessType || '').toUpperCase() === 'BENGKEL' ? 'Nama Sparepart / Barang' : 'Nama Produk / Menu',
     'Kategori',
     'Harga Beli / HPP (Rp)',
     'Harga Jual (Rp)',

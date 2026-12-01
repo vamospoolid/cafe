@@ -480,7 +480,8 @@ const CashFlowModal: React.FC<CashFlowModalProps> = ({
 }) => {
   const posContext = useContext(POSContext);
   const user = posContext?.user;
-  const isOwnerOrAdmin = user?.role === 'Admin' || user?.role === 'Owner' || (user as any)?.isPlatformAdmin;
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isOwnerOrAdmin = ['OWNER', 'ADMIN', 'MANAGER', 'MANAJER', 'SUPERADMIN'].includes(roleUpper) || Boolean((user as any)?.isPlatformAdmin);
 
   const { isRetail, isBengkel } = useVertical();
   const expenseCategories = isRetail ? RETAIL_EXPENSE_CATEGORIES : isBengkel ? BENGKEL_EXPENSE_CATEGORIES : EXPENSE_CATEGORIES;

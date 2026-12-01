@@ -1,6 +1,7 @@
 import prisma from '../db';
 import { cacheService } from './CacheService';
 import { StandaloneConfig } from '../utils/standaloneConfig';
+import { resolveEffectiveMaxProducts } from './QuotaService';
 
 export class FeatureService {
   private static instance: FeatureService;
@@ -100,22 +101,33 @@ export class FeatureService {
     });
     coreFeatures.forEach((f: { key: string }) => enabledKeys.add(f.key));
 
-    // 3. Tambahkan fitur dari Plan tenant jika status tenant aktif (atau default vertikal CAFE jika belum terikat plan)
+    // 3. Tambahkan fitur dari Plan tenant jika status tenant aktif (atau default vertikal CAFE/BENGKEL jika belum terikat plan)
     if (tenant.status === 'ACTIVE' || tenant.status === 'TRIAL') {
+      const verticalType = (tenant.businessType || 'CAFE').toUpperCase();
+      const isTrialValid = tenant.status === 'TRIAL' && (!tenant.trialEndsAt || new Date(tenant.trialEndsAt).getTime() >= now);
+
       if (tenant.plan) {
         for (const pf of tenant.plan.features) {
           if (pf.feature && pf.feature.status === 'ACTIVE') {
             enabledKeys.add(pf.feature.key);
           }
         }
-        // Masa uji coba gratis (TRIAL aktif): izinkan evaluasi modul inti operasional kafe (Absensi & Loyalty/Voucher)
+        // Masa uji coba gratis (TRIAL aktif) Kafe: izinkan evaluasi modul inti operasional kafe (Absensi & Loyalty/Voucher)
         // kecuali dicabut eksplisit melalui TenantFeatureOverride di langkah 4.
-        const isTrialValid = tenant.status === 'TRIAL' && (!tenant.trialEndsAt || new Date(tenant.trialEndsAt).getTime() >= now);
-        if (isTrialValid && (tenant.businessType || 'CAFE').toUpperCase() === 'CAFE') {
+        if (isTrialValid && verticalType === 'CAFE') {
           enabledKeys.add('hr.attendance');
           enabledKeys.add('crm.loyalty');
         }
-      } else if ((tenant.businessType || 'CAFE').toUpperCase() === 'CAFE') {
+        // Khusus Vertikal BENGKEL: CRM (Pelanggan & Kendaraan + Voucher Promo) + modul inti bengkel
+        // aktif sejak paket STARTER & TRIAL agar pencatatan nopol & riwayat servis tidak terblokir,
+        // sementara hr.attendance tetap sesuai paket (GROWTH+) agar bengkel baru bisa langsung buka shift <2 menit!
+        if (verticalType === 'BENGKEL') {
+          enabledKeys.add('crm.loyalty');
+          enabledKeys.add('bengkel.workorders');
+          enabledKeys.add('bengkel.mechanics');
+          enabledKeys.add('bengkel.pricing');
+        }
+      } else if (verticalType === 'CAFE') {
         [
           'pos.cashier',
           'pos.kds',
@@ -126,6 +138,18 @@ export class FeatureService {
           'employees.attendance',
           'hr.attendance',
           'crm.loyalty',
+          'reports.financial'
+        ].forEach(k => enabledKeys.add(k));
+      } else if (verticalType === 'BENGKEL') {
+        [
+          'pos.cashier',
+          'inventory.basic',
+          'bengkel.workorders',
+          'bengkel.mechanics',
+          'bengkel.pricing',
+          'crm.loyalty',
+          'hr.attendance',
+          'finance.cashflow',
           'reports.financial'
         ].forEach(k => enabledKeys.add(k));
       }
@@ -224,21 +248,30 @@ export class FeatureService {
     if (!tenant) return null;
 
     const latestSub = tenant.subscriptions[0];
+    const effectivePlanCode = tenant.plan?.code || 'STARTER';
+    const effectiveMaxProducts = resolveEffectiveMaxProducts(
+      effectivePlanCode,
+      tenant.plan?.maxProducts ?? 50,
+      tenant.businessType
+    );
 
     return {
       tenantId: tenant.id,
       tenantName: tenant.name,
+      businessType: tenant.businessType || 'CAFE',
       status: tenant.status,
       trialEndsAt: tenant.trialEndsAt,
       currentPeriodEnd: latestSub?.currentPeriodEnd || null,
       subscriptionStatus: latestSub?.status || null,
-      plan: tenant.plan || {
-        code: 'STARTER',
-        name: 'Paket Starter Default',
-        maxOutlets: 1,
-        maxUsers: 2,
-        maxProducts: 50
-      },
+      plan: tenant.plan
+        ? { ...tenant.plan, maxProducts: effectiveMaxProducts }
+        : {
+            code: 'STARTER',
+            name: 'Paket Starter Default',
+            maxOutlets: 1,
+            maxUsers: 2,
+            maxProducts: effectiveMaxProducts
+          },
       usage: {
         outlets: tenant._count.outlets,
         users: tenant._count.memberships,
@@ -247,7 +280,7 @@ export class FeatureService {
       limits: {
         maxOutlets: tenant.plan?.maxOutlets ?? 1,
         maxUsers: tenant.plan?.maxUsers ?? 2,
-        maxProducts: tenant.plan?.maxProducts ?? 50
+        maxProducts: effectiveMaxProducts
       }
     };
   }

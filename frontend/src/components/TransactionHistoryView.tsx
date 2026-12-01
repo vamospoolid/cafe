@@ -11,9 +11,18 @@ import { toast, confirmAlert, errorAlert } from '../utils/alert';
 import { useVertical } from '../context/VerticalContext';
 
 const RentalTransactionHistoryView = React.lazy(() => import('../verticals/rental/RentalTransactionHistoryView'));
+const BengkelTransactionHistoryView = React.lazy(() => import('../verticals/bengkel/BengkelTransactionHistoryView'));
 
 const TransactionHistoryView = () => {
-  const { isRental } = useVertical();
+  const { isRental, isBengkel } = useVertical();
+
+  if (isBengkel) {
+    return (
+      <React.Suspense fallback={<div className="p-8 text-center text-purple-700 font-bold text-xs">Memuat Riwayat Transaksi &amp; SPK Bengkel...</div>}>
+        <BengkelTransactionHistoryView />
+      </React.Suspense>
+    );
+  }
 
   if (isRental) {
     return (

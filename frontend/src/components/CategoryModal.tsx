@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { POSContext } from '../context/POSContext';
+import { useVertical } from '../context/VerticalContext';
 
 export interface CategoryItem {
   id: number;
@@ -35,6 +36,14 @@ const FOOD_EMOJIS = [
   '☕', '🍵', '🧋', '🥤', '🧊', '🍹', '🍺', '🍽️', '🍜', '🍚',
   '🍗', '🥩', '🐟', '🦐', '🍔', '🍕', '🥪', '🍟', '🥐', '🍞',
   '🥖', '🍰', '🎂', '🍨', '🍪', '🥗', '🥣', '🥟', '🥦', '🌶️', '✨', '🏷️'
+];
+
+const BENGKEL_EMOJIS = [
+  '🔧', '🛢️', '⚙️', '🛞', '🔋', '💡', '🔩', '🧰', '🏍️', '🚗', '🧽', '📦', '🛡️', '⚡', '✨', '🏷️'
+];
+
+const GENERIC_EMOJIS = [
+  '📦', '🏷️', '🛒', '🛍️', '🧰', '🧴', '🧼', '🧺', '👗', '👔', '✨', '⭐', '🔖', '🗂️'
 ];
 
 const PRESET_COLORS = [
@@ -70,7 +79,11 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
   const [presetLoading, setPresetLoading] = useState(false);
 
   const posContext = useContext(POSContext);
+  const { isCafe, isBengkel } = useVertical();
   const token = posContext?.token || localStorage.getItem('pos_token');
+  const activeEmojis = isBengkel ? BENGKEL_EMOJIS : isCafe ? FOOD_EMOJIS : GENERIC_EMOJIS;
+  const defaultIcon = isBengkel ? '🔧' : isCafe ? '🍽️' : '📦';
+  const defaultStation = isCafe ? 'KITCHEN' : 'NONE';
 
   const fetchCategories = async () => {
     setLoading(true);
@@ -101,11 +114,11 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
     setEditingCategory(null);
     setFormData({
       name: '',
-      icon: '🍽️',
+      icon: defaultIcon,
       color: '#4f46e5',
       sortOrder: categories.length,
-      stationTarget: 'KITCHEN',
-      printerTarget: 'KITCHEN',
+      stationTarget: defaultStation,
+      printerTarget: defaultStation,
       parentId: ''
     });
   };
@@ -114,11 +127,11 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
     setEditingCategory(null);
     setFormData({
       name: '',
-      icon: '🍽️',
+      icon: defaultIcon,
       color: '#4f46e5',
       sortOrder: categories.length,
-      stationTarget: 'KITCHEN',
-      printerTarget: 'KITCHEN',
+      stationTarget: defaultStation,
+      printerTarget: defaultStation,
       parentId: ''
     });
     setIsFormOpen(true);
@@ -131,8 +144,8 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
       icon: parentCat.icon || '🏷️',
       color: parentCat.color || '#4f46e5',
       sortOrder: parentCat.subCategories?.length || 0,
-      stationTarget: parentCat.stationTarget || 'KITCHEN',
-      printerTarget: parentCat.printerTarget || 'KITCHEN',
+      stationTarget: parentCat.stationTarget || defaultStation,
+      printerTarget: parentCat.printerTarget || defaultStation,
       parentId: parentCat.id.toString()
     });
     setIsFormOpen(true);
@@ -142,11 +155,11 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
     setEditingCategory(category);
     setFormData({
       name: category.name,
-      icon: category.icon || '🍽️',
+      icon: category.icon || defaultIcon,
       color: category.color || '#4f46e5',
       sortOrder: category.sortOrder || 0,
-      stationTarget: category.stationTarget || category.printerTarget || 'KITCHEN',
-      printerTarget: category.printerTarget || 'KITCHEN',
+      stationTarget: category.stationTarget || category.printerTarget || defaultStation,
+      printerTarget: category.printerTarget || defaultStation,
       parentId: category.parentId ? category.parentId.toString() : ''
     });
     setIsFormOpen(true);
@@ -377,8 +390,16 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
               <Layers size={22} />
             </div>
             <div>
-              <h3 className="text-lg font-bold text-slate-800">Manajemen Kategori & Sub-Kategori</h3>
-              <p className="text-xs text-slate-500">Kelola kategori menu utama, sub-kategori, dan target routing printer</p>
+              <h3 className="text-lg font-bold text-slate-800">
+                {isBengkel ? 'Manajemen Kategori Sparepart' : 'Manajemen Kategori & Sub-Kategori'}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {isBengkel
+                  ? 'Kelola kategori suku cadang, pelumas, dan sub-kategori katalog bengkel'
+                  : isCafe
+                    ? 'Kelola kategori menu utama, sub-kategori, dan target routing printer'
+                    : 'Kelola kategori produk utama dan sub-kategori katalog'}
+              </p>
             </div>
           </div>
           <button 
@@ -402,6 +423,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
               </span> Sub-Kategori
             </div>
             <div className="flex gap-2 flex-wrap">
+              {isCafe && (
               <button
                 type="button"
                 onClick={() => setIsPresetModalOpen(true)}
@@ -411,6 +433,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                 <Sparkles size={14} />
                 Template Industri
               </button>
+              )}
               <button
                 type="button"
                 onClick={fetchCategories}
@@ -461,7 +484,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                   <input
                     type="text"
                     required
-                    placeholder="Contoh: Espresso Based, Main Course, Bakery"
+                    placeholder={isBengkel ? 'Contoh: Oli & Pelumas, Kampas Rem, Ban & Velg' : isCafe ? 'Contoh: Espresso Based, Main Course, Bakery' : 'Contoh: Kategori Utama, Aksesoris'}
                     value={formData.name}
                     onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                     className="form-control text-sm bg-white"
@@ -476,10 +499,10 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                   </label>
                   <div className="flex items-center gap-2">
                     <span className="text-2xl p-1 bg-white border border-slate-200 rounded-lg shadow-sm flex items-center justify-center w-10 h-10">
-                      {formData.icon || '🍽️'}
+                      {formData.icon || defaultIcon}
                     </span>
                     <div className="flex-1 flex flex-wrap gap-1 max-h-16 overflow-y-auto p-1 bg-white border border-slate-200 rounded-lg">
-                      {FOOD_EMOJIS.map((emoji) => (
+                      {activeEmojis.map((emoji) => (
                         <button
                           key={emoji}
                           type="button"
@@ -537,7 +560,8 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                   </select>
                 </div>
 
-                {/* Routing Stasiun Dapur / Printer */}
+                {/* Routing Stasiun Dapur / Printer (Hanya Kafe / F&B) */}
+                {isCafe && (
                 <div className="md:col-span-4">
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Stasiun Cetak / KDS Dapur
@@ -554,6 +578,7 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                     <option value="NONE">🥤 Kasir / Showcase Saja (Tanpa Cetak Dapur)</option>
                   </select>
                 </div>
+                )}
 
                 {/* Urutan Tampil (Sort Order) */}
                 <div className="md:col-span-3">
@@ -600,17 +625,23 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
             ) : categories.length === 0 ? (
               <div className="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-500 space-y-3">
                 <Layers size={36} className="mx-auto text-slate-300" />
-                <div className="text-sm font-bold">Belum Ada Kategori Menu</div>
+                <div className="text-sm font-bold">
+                  {isBengkel ? 'Belum Ada Kategori Sparepart' : isCafe ? 'Belum Ada Kategori Menu' : 'Belum Ada Kategori Produk'}
+                </div>
                 <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                  Gunakan tombol "Template Industri" di atas untuk langsung menerapkan struktur kategori Kafe, Restoran, atau Bakery secara otomatis.
+                  {isCafe
+                    ? 'Gunakan tombol "Template Industri" di atas untuk langsung menerapkan struktur kategori Kafe, Restoran, atau Bakery secara otomatis.'
+                    : 'Klik "Tambah Kategori" untuk mulai mengelompokkan katalog barang Anda agar mudah dicari di kasir.'}
                 </p>
                 <div className="flex justify-center gap-2 pt-2">
+                  {isCafe && (
                   <button
                     onClick={() => setIsPresetModalOpen(true)}
                     className="btn bg-amber-500 hover:bg-amber-600 text-white text-xs py-2 px-4 rounded-lg font-bold flex items-center gap-1.5"
                   >
                     <Sparkles size={14} /> Terapkan Template Siap Pakai
                   </button>
+                  )}
                   <button
                     onClick={handleOpenAddMain}
                     className="btn btn-primary text-xs py-2 px-4 rounded-lg font-semibold flex items-center gap-1.5"
@@ -670,14 +701,18 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
-                            <Printer size={12} className="text-slate-400" />
-                            Stasiun: <span className="font-semibold text-slate-700">
-                              {mainCat.stationTarget === 'BAR' ? '🍹 Bar Minuman' :
-                               mainCat.stationTarget === 'GRILL' ? '🔥 Stasiun Grill' :
-                               mainCat.stationTarget === 'DESSERT' ? '🍰 Pantry / Dessert' :
-                               mainCat.stationTarget === 'NONE' ? '🥤 Kasir Saja' : '🍳 Dapur Utama'}
-                            </span>
-                            <span className="text-slate-300">•</span>
+                            {isCafe && (
+                              <>
+                                <Printer size={12} className="text-slate-400" />
+                                Stasiun: <span className="font-semibold text-slate-700">
+                                  {mainCat.stationTarget === 'BAR' ? '🍹 Bar Minuman' :
+                                   mainCat.stationTarget === 'GRILL' ? '🔥 Stasiun Grill' :
+                                   mainCat.stationTarget === 'DESSERT' ? '🍰 Pantry / Dessert' :
+                                   mainCat.stationTarget === 'NONE' ? '🥤 Kasir Saja' : '🍳 Dapur Utama'}
+                                </span>
+                                <span className="text-slate-300">•</span>
+                              </>
+                            )}
                             <span>{subCats.length} Sub-kategori</span>
                             <span className="text-slate-300">•</span>
                             <span className="text-[10px] text-slate-400 font-mono">Urutan #{mainCat.sortOrder ?? index}</span>
@@ -757,12 +792,14 @@ export const CategoryModal: React.FC<CategoryModalProps> = ({
                                       {subProductCount} Produk
                                     </span>
                                   </div>
+                                  {isCafe && (
                                   <div className="text-[10px] text-slate-400 flex items-center gap-1">
                                     Stasiun: {subCat.stationTarget === 'BAR' ? '🍹 Bar' :
                                               subCat.stationTarget === 'GRILL' ? '🔥 Grill' :
                                               subCat.stationTarget === 'DESSERT' ? '🍰 Dessert' :
                                               subCat.stationTarget === 'NONE' ? '🥤 Kasir' : '🍳 Dapur'}
                                   </div>
+                                  )}
                                 </div>
                               </div>
 

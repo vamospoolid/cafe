@@ -49,6 +49,9 @@ export const TenantPWASection: React.FC<TenantPWASectionProps> = ({
     return unsubscribe;
   }, []);
 
+  const bType = String(businessType || 'CAFE').toUpperCase();
+  const isBengkel = bType === 'BENGKEL';
+  const isCafe = bType === 'CAFE';
   const urls = getTenantPwaUrls(tenantSlug, customDomain);
 
   const copyToClipboard = async (text: string, key: string) => {
@@ -96,7 +99,9 @@ export const TenantPWASection: React.FC<TenantPWASectionProps> = ({
               Ekosistem PWA Mandiri &amp; Link Otomatis
             </h2>
             <p className="text-xs sm:text-sm text-indigo-200/80 max-w-2xl leading-relaxed">
-              Setiap tenant memiliki tautan web app mandiri dan Progressive Web App (PWA) berorientasi dinamis. Kasir di tablet landscape, staf di smartphone portrait, dan menu pelanggan langsung aktif seketika.
+              {isBengkel
+                ? 'Setiap bengkel memiliki tautan web app mandiri dan Progressive Web App (PWA) berorientasi dinamis. Kasir SPK di tablet landscape dan portal mekanik/staf di smartphone portrait langsung aktif seketika.'
+                : 'Setiap tenant memiliki tautan web app mandiri dan Progressive Web App (PWA) berorientasi dinamis. Kasir di tablet landscape, staf di smartphone portrait, dan menu pelanggan langsung aktif seketika.'}
             </p>
           </div>
 
@@ -126,23 +131,27 @@ export const TenantPWASection: React.FC<TenantPWASectionProps> = ({
         </div>
       </div>
 
-      {/* 3 Auto-Created Independent Links Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      {/* Auto-Created Independent Links Grid */}
+      <div className={`grid grid-cols-1 ${isCafe ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-5`}>
         
         {/* CARD 1: Kasir & Tablet POS */}
         <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs flex flex-col justify-between space-y-4 hover:border-indigo-300 transition-colors">
           <div>
             <div className="flex items-start justify-between">
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-50 text-indigo-700 border border-indigo-200">
-                Kasir &amp; Tablet POS
+                {isBengkel ? 'Kasir SPK & Tablet POS' : 'Kasir & Tablet POS'}
               </span>
               <div className="w-9 h-9 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600">
                 <Monitor size={18} />
               </div>
             </div>
-            <h3 className="font-black text-slate-900 text-base mt-3">Aplikasi Kasir Tablet</h3>
+            <h3 className="font-black text-slate-900 text-base mt-3">
+              {isBengkel ? 'Aplikasi Kasir Bengkel' : 'Aplikasi Kasir Tablet'}
+            </h3>
             <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-              Dioptimalkan untuk tablet &amp; desktop landscape. Dukung printer Bluetooth/USB thermal, KDS, &amp; offline sync.
+              {isBengkel
+                ? 'Dioptimalkan untuk tablet & desktop landscape. Buat SPK, cetak nota thermal Bluetooth/USB, scan barcode sparepart, & offline sync.'
+                : 'Dioptimalkan untuk tablet & desktop landscape. Dukung printer Bluetooth/USB thermal, KDS, & offline sync.'}
             </p>
           </div>
 
@@ -187,15 +196,19 @@ export const TenantPWASection: React.FC<TenantPWASectionProps> = ({
           <div>
             <div className="flex items-start justify-between">
               <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200">
-                HP Staf &amp; Absensi
+                {isBengkel ? 'HP Mekanik & Staf' : 'HP Staf & Absensi'}
               </span>
               <div className="w-9 h-9 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600">
                 <Smartphone size={18} />
               </div>
             </div>
-            <h3 className="font-black text-slate-900 text-base mt-3">Portal Staf Mobile</h3>
+            <h3 className="font-black text-slate-900 text-base mt-3">
+              {isBengkel ? 'Portal Mekanik & Staf Mobile' : 'Portal Staf Mobile'}
+            </h3>
             <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-              Dioptimalkan untuk HP portrait. Presensi selfie GPS geofencing, checklist shift kerja, izin/cuti &amp; slip gaji.
+              {isBengkel
+                ? 'Dioptimalkan untuk HP portrait. Pantau antrean SPK, update progres servis, cek komisi mekanik, & absensi GPS geofencing.'
+                : 'Dioptimalkan untuk HP portrait. Presensi selfie GPS geofencing, checklist shift kerja, izin/cuti & slip gaji.'}
             </p>
           </div>
 
@@ -235,7 +248,8 @@ export const TenantPWASection: React.FC<TenantPWASectionProps> = ({
           </div>
         </div>
 
-        {/* CARD 3: E-Menu Digital Pelanggan */}
+        {/* CARD 3: E-Menu Digital Pelanggan (Hanya Kafe / F&B) */}
+        {isCafe && (
         <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs flex flex-col justify-between space-y-4 hover:border-amber-300 transition-colors">
           <div>
             <div className="flex items-start justify-between">
@@ -287,6 +301,7 @@ export const TenantPWASection: React.FC<TenantPWASectionProps> = ({
             </div>
           </div>
         </div>
+        )}
 
       </div>
 

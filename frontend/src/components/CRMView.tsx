@@ -526,8 +526,8 @@ const CRMView = () => {
             {customers.length}
           </span>
         </button>
-        {/* Voucher Tab: hanya relevan untuk Kafe & Retail */}
-        {!isRental && !isBengkel && (
+        {/* Voucher Tab: aktif untuk Kafe, Retail, & Bengkel */}
+        {!isRental && (
         <button
           type="button"
           onClick={() => setActiveTab('vouchers')}
@@ -1112,7 +1112,9 @@ const CRMView = () => {
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Atur rasio belanja per poin dan nilai tukar diskon nota / klaim menu gratis untuk pelanggan Anda
+                  {isBengkel
+                    ? 'Atur rasio transaksi servis/sparepart per poin dan nilai tukar diskon nota SPK untuk pelanggan setia bengkel Anda'
+                    : 'Atur rasio belanja per poin dan nilai tukar diskon nota / klaim menu gratis untuk pelanggan Anda'}
                 </p>
               </div>
             </div>
@@ -1127,24 +1129,30 @@ const CRMView = () => {
             </button>
           </div>
 
-          {/* SIMULASI VAMOSMOBILE BANNER */}
+          {/* SIMULASI PROGRAM LOYALITAS BANNER */}
           <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50 to-indigo-50 border border-amber-200/80 shadow-sm">
             <div className="flex items-start gap-3.5">
               <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-md shadow-amber-200">
-                <Coffee size={20} />
+                {isBengkel ? <Gift size={20} /> : <Coffee size={20} />}
               </div>
               <div className="flex-1 space-y-1.5 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-black text-sm text-amber-950 flex items-center gap-1.5">
                     <Gift size={15} className="text-amber-600" />
-                    Simulasi: Tukar 100 Poin = Kopi Susu Gratis (Ala Vamosmobile / Starbucks)
+                    {isBengkel
+                      ? 'Simulasi: Tukar 100 Poin = Diskon Jasa Servis / Ganti Oli'
+                      : 'Simulasi: Tukar 100 Poin = Minuman / Menu Gratis'}
                   </span>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900">
                     Panduan Praktis
                   </span>
                 </div>
                 <p className="text-xs text-amber-900/90 leading-relaxed">
-                  Jika Anda ingin pelanggan bisa menukarkan <strong>100 Poin</strong> untuk mendapatkan <strong>1 Kopi Susu gratis (Harga Rp 10.000)</strong>:
+                  {isBengkel ? (
+                    <>Jika Anda ingin pelanggan setia bisa menukarkan <strong>100 Poin</strong> untuk potongan <strong>Ganti Oli / Jasa Servis (Rp 10.000)</strong>:</>
+                  ) : (
+                    <>Jika Anda ingin pelanggan bisa menukarkan <strong>100 Poin</strong> untuk mendapatkan <strong>1 item gratis (Harga Rp 10.000)</strong>:</>
+                  )}
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
                   <div className="bg-white/90 p-2.5 rounded-xl border border-amber-200/60">
@@ -1156,13 +1164,17 @@ const CRMView = () => {
                   <div className="bg-white/90 p-2.5 rounded-xl border border-amber-200/60">
                     <div className="font-extrabold text-amber-800 text-[11px] mb-0.5">2. Pelanggan Kumpul Poin</div>
                     <div className="text-slate-600 text-[11px]">
-                      Tiap belanja <strong>Rp {(Number(loyaltyForm.loyaltyEarnPerAmount) || 10000).toLocaleString('id-ID')}</strong> dapat 1 poin. Belanja Rp 100.000 dapat 10 poin.
+                      Tiap transaksi <strong>Rp {(Number(loyaltyForm.loyaltyEarnPerAmount) || 10000).toLocaleString('id-ID')}</strong> dapat 1 poin. Transaksi Rp 100.000 dapat 10 poin.
                     </div>
                   </div>
                   <div className="bg-white/90 p-2.5 rounded-xl border border-amber-200/60">
                     <div className="font-extrabold text-amber-800 text-[11px] mb-0.5">3. Kasir Tukar di POS</div>
                     <div className="text-slate-600 text-[11px]">
-                      Kasir pilih member, centang <strong>Tukar 100 Poin</strong>, tagihan Kopi Susu dipotong Rp 10.000 jadi <strong>Rp 0 (Gratis)</strong>!
+                      {isBengkel ? (
+                        <>Kasir pilih pelanggan pada SPK, tukar <strong>100 Poin</strong>, tagihan servis otomatis terpotong <strong>Rp {(100 * (Number(loyaltyForm.loyaltyPointValue) || 100)).toLocaleString('id-ID')}</strong>!</>
+                      ) : (
+                        <>Kasir pilih member, centang <strong>Tukar 100 Poin</strong>, tagihan otomatis dipotong Rp 10.000!</>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1290,7 +1302,7 @@ const CRMView = () => {
                           </span>
                           {is100 && (
                             <span className="text-[10px] bg-amber-200/90 text-amber-900 px-1.5 py-0.2 rounded-md font-bold ml-0.5">
-                              Kopi Susu
+                              {isBengkel ? 'Ganti Oli / Jasa' : isRetail ? 'Diskon Belanja' : 'Promo Populer'}
                             </span>
                           )}
                         </div>
@@ -2091,7 +2103,7 @@ const CRMView = () => {
                   <input
                     type="text"
                     required
-                    placeholder="Contoh: RAMEN20"
+                    placeholder={isBengkel ? 'Contoh: SERVIS20' : 'Contoh: PROMO20'}
                     value={voucherForm.code}
                     onChange={e => setVoucherForm({ ...voucherForm, code: e.target.value.toUpperCase() })}
                     className="form-control w-full font-mono uppercase font-black"
@@ -2116,7 +2128,7 @@ const CRMView = () => {
                 <label className="block text-xs font-bold text-slate-700 mb-1">Deskripsi Singkat</label>
                 <input
                   type="text"
-                  placeholder="Contoh: Promo Grand Opening Diskon 20%"
+                  placeholder={isBengkel ? 'Contoh: Promo Servis Berkala Diskon 20%' : 'Contoh: Promo Grand Opening Diskon 20%'}
                   value={voucherForm.description}
                   onChange={e => setVoucherForm({ ...voucherForm, description: e.target.value })}
                   className="form-control w-full text-xs"

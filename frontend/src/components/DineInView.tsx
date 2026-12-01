@@ -1,21 +1,21 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
-import { 
-  Coffee, 
-  ShoppingCart, 
-  Search, 
-  ChevronRight, 
-  Plus, 
-  Minus, 
-  Utensils, 
-  Sparkles, 
-  Clock, 
-  User, 
-  Phone, 
-  MessageSquare, 
-  CheckCircle, 
-  MapPin, 
+import {
+  Coffee,
+  ShoppingCart,
+  Search,
+  ChevronRight,
+  Plus,
+  Minus,
+  Utensils,
+  Sparkles,
+  Clock,
+  User,
+  Phone,
+  MessageSquare,
+  CheckCircle,
+  MapPin,
   Check,
   Flame,
   ChefHat,
@@ -54,14 +54,14 @@ const DineInView = () => {
   const [products, setProducts] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
-  
+
   const [searchQuery, setSearchQuery] = useState('');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
-  
+
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
-  
+
   const [loading, setLoading] = useState(true);
   const [orderSuccess, setOrderSuccess] = useState<any>(null);
   const [activeItemForNotes, setActiveItemForNotes] = useState<any | null>(null);
@@ -290,7 +290,7 @@ const DineInView = () => {
     setCart(prev => {
       const existing = prev.find(item => item.productId === product.id && (!item.selectedAddons || item.selectedAddons.length === 0) && !item.notes);
       if (existing) {
-        return prev.map(item => 
+        return prev.map(item =>
           item === existing ? { ...item, qty: item.qty + 1 } : item
         );
       }
@@ -493,15 +493,15 @@ const DineInView = () => {
 
       if (data.snapToken && (window as any).snap) {
         (window as any).snap.pay(data.snapToken, {
-          onSuccess: function(result: any) {
+          onSuccess: function (result: any) {
             console.log('Payment success:', result);
             setIsPaidOnline(true);
           },
-          onPending: function(result: any) {
+          onPending: function (result: any) {
             console.log('Payment pending:', result);
             Swal.fire('Menunggu Pembayaran', 'Silakan selesaikan pembayaran QRIS di aplikasi E-Wallet / Mobile Banking Anda.', 'info');
           },
-          onError: function(result: any) {
+          onError: function (result: any) {
             console.error('Payment error:', result);
             Swal.fire('Pembayaran Gagal', 'Silakan coba lagi atau bayar manual ke kasir.', 'error');
           }
@@ -600,7 +600,7 @@ const DineInView = () => {
     return (
       <div className="min-h-screen bg-[#FAF8F5] text-stone-800 flex flex-col items-center justify-center p-4 font-sans relative">
         <div className="w-full max-w-md bg-white rounded-[2.5rem] p-7 shadow-[0_12px_45px_-10px_rgba(0,0,0,0.08)] border border-stone-200/80 text-center space-y-6">
-          
+
           {/* Status Icon */}
           <div className="relative mx-auto w-20 h-20 rounded-full flex items-center justify-center bg-gradient-to-tr from-amber-50 to-amber-100 border border-amber-200/80 shadow-inner">
             {isPaidOnline || orderSuccess.status === 'Paid' ? (
@@ -674,7 +674,7 @@ const DineInView = () => {
             </div>
           )}
 
-          <button 
+          <button
             onClick={() => { setOrderSuccess(null); setIsPaidOnline(false); }}
             className="w-full py-3 bg-stone-100 hover:bg-stone-200 active:scale-[0.98] text-stone-700 font-bold rounded-2xl transition-all text-xs flex items-center justify-center gap-1.5"
           >
@@ -688,18 +688,18 @@ const DineInView = () => {
   // ─── MAIN MENU CATALOG SCREEN (PREMIUM & SOFT) ───
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-stone-800 font-sans flex flex-col pb-28">
-      
+
       {/* 1. Frosted Glass Sticky Header */}
       <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-stone-200/70 shadow-[0_2px_12px_rgba(0,0,0,0.02)] px-4 py-3">
         <div className="max-w-screen-xl mx-auto flex items-center justify-between">
-          
+
           {/* Brand Info */}
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-white p-1 border border-stone-200/80 shadow-xs flex items-center justify-center overflow-hidden">
-              <img 
-                src={storeBranding.logoUrl || '/logo.png'} 
-                alt={storeBranding.storeName} 
-                className="w-full h-full object-contain" 
+              <img
+                src={storeBranding.logoUrl || '/logo.png'}
+                alt={storeBranding.storeName}
+                className="w-full h-full object-contain"
                 onError={(e) => {
                   const target = e.target as HTMLImageElement;
                   if (target.src !== window.location.origin + '/logo.png') {
@@ -724,7 +724,7 @@ const DineInView = () => {
 
           {/* Right Header Actions */}
           <div className="flex items-center gap-2">
-            <button 
+            <button
               type="button"
               onClick={handleCallWaiter}
               title="Panggil Pelayan"
@@ -734,7 +734,7 @@ const DineInView = () => {
               <span className="hidden sm:inline">Panggil</span>
             </button>
 
-            <button 
+            <button
               type="button"
               onClick={() => setIsCartOpen(true)}
               className="relative p-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 active:scale-95 text-white transition-all shadow-sm shadow-amber-600/20"
@@ -754,303 +754,300 @@ const DineInView = () => {
       <main className="flex-1 max-w-screen-xl w-full mx-auto px-4 lg:px-8 pt-4">
         {/* Desktop: 2-col layout — Sidebar kiri + Produk Grid kanan */}
         <div className="flex flex-col lg:flex-row gap-6">
-        
-        {/* ─── Sidebar Kiri (Info Meja + Sticky di Desktop) ─── */}
-        <aside className="lg:w-72 xl:w-80 flex-shrink-0 space-y-4 lg:sticky lg:top-20 lg:self-start">
 
-          {/* Soft Hero Welcome Card */}
-          <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-amber-500/10 via-orange-500/5 to-amber-500/15 border border-amber-200/60 p-5 shadow-[0_8px_30px_rgb(217,119,6,0.06)]">
-            <div className="absolute top-0 right-0 -mr-6 -mt-6 w-32 h-32 rounded-full bg-amber-400/20 blur-2xl pointer-events-none"></div>
-            <div className="relative z-10 space-y-1">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-white/90 text-amber-800 border border-amber-200/70 shadow-xs">
-                <Sparkles size={10} className="text-amber-600" /> Dine-In Order
-              </span>
-              <h2 className="text-base sm:text-lg font-black text-stone-900 tracking-tight">
-                Pesan dari Meja Anda
-              </h2>
-              <p className="text-xs text-stone-500 leading-relaxed">
-                Pilih menu favorit, tentukan catatan sesuai selera, dan makanan disajikan langsung ke meja Anda.
-              </p>
-            </div>
-          </div>
+          {/* ─── Sidebar Kiri (Info Meja + Sticky di Desktop) ─── */}
+          <aside className="lg:w-72 xl:w-80 flex-shrink-0 space-y-4 lg:sticky lg:top-20 lg:self-start">
 
-          {/* Meja Info Card */}
-          <div className="bg-white rounded-2xl border border-stone-200/70 p-4 space-y-3 shadow-xs">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200/60 text-amber-700 flex items-center justify-center flex-shrink-0">
-                <MapPin size={18} />
-              </div>
-              <div>
-                <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider">Meja Aktif</div>
-                <div className="text-sm font-black text-stone-900">{tableInfo?.tableNo || tableInfo?.name || `Meja ${tableRef}`}</div>
+            {/* Soft Hero Welcome Card */}
+            <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-amber-500/10 via-orange-500/5 to-amber-500/15 border border-amber-200/60 p-5 shadow-[0_8px_30px_rgb(217,119,6,0.06)]">
+              <div className="absolute top-0 right-0 -mr-6 -mt-6 w-32 h-32 rounded-full bg-amber-400/20 blur-2xl pointer-events-none"></div>
+              <div className="relative z-10 space-y-1">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-white/90 text-amber-800 border border-amber-200/70 shadow-xs">
+                  <Sparkles size={10} className="text-amber-600" /> Dine-In Order
+                </span>
+                <h2 className="text-base sm:text-lg font-black text-stone-900 tracking-tight">
+                  Pesan dari Meja Anda
+                </h2>
+                <p className="text-xs text-stone-500 leading-relaxed">
+                  Pilih menu favorit, tentukan catatan sesuai selera, dan makanan disajikan langsung ke meja Anda.
+                </p>
               </div>
             </div>
-            {storeBranding.address && (
-              <div className="text-[11px] text-stone-400 leading-snug border-t border-stone-100 pt-2.5">
-                {storeBranding.address}
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={handleCallWaiter}
-              className="w-full py-2 bg-stone-100 hover:bg-stone-200 active:scale-[0.98] text-stone-700 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5"
-            >
-              <MessageSquare size={13} /> Panggil Pelayan
-            </button>
-          </div>
 
-          {/* Cart Summary (Visible di Sidebar Desktop saat ada item) */}
-          {cart.length > 0 && (
-            <div className="hidden lg:block bg-stone-900 rounded-2xl p-4 text-white space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-stone-300">Pesanan Saya</span>
-                <span className="text-xs font-black bg-amber-500 text-stone-900 px-2 py-0.5 rounded-full">{totalCartItems} item</span>
+            {/* Meja Info Card */}
+            <div className="bg-white rounded-2xl border border-stone-200/70 p-4 space-y-3 shadow-xs">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200/60 text-amber-700 flex items-center justify-center flex-shrink-0">
+                  <MapPin size={18} />
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider">Meja Aktif</div>
+                  <div className="text-sm font-black text-stone-900">{tableInfo?.tableNo || tableInfo?.name || `Meja ${tableRef}`}</div>
+                </div>
               </div>
-              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                {cart.map(item => (
-                  <div key={item.productId} className="flex justify-between items-center text-xs">
-                    <span className="text-stone-300 line-clamp-1 flex-1 pr-2">{item.qty}x {item.name}</span>
-                    <span className="text-white font-bold whitespace-nowrap">{formatCurrency(item.price * item.qty)}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="border-t border-white/10 pt-2.5 flex justify-between items-center">
-                <span className="text-xs text-stone-400">Subtotal</span>
-                <span className="text-sm font-black text-amber-400">{formatCurrency(cartSubtotal)}</span>
-              </div>
+              {storeBranding.address && (
+                <div className="text-[11px] text-stone-400 leading-snug border-t border-stone-100 pt-2.5">
+                  {storeBranding.address}
+                </div>
+              )}
               <button
                 type="button"
-                onClick={() => setIsCartOpen(true)}
-                className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-black text-xs rounded-xl transition-all flex items-center justify-center gap-1.5"
+                onClick={handleCallWaiter}
+                className="w-full py-2 bg-stone-100 hover:bg-stone-200 active:scale-[0.98] text-stone-700 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5"
               >
-                <ShoppingCart size={14} /> Lihat &amp; Pesan
+                <MessageSquare size={13} /> Panggil Pelayan
               </button>
             </div>
-          )}
-        </aside>
 
-        {/* ─── Konten Kanan (Search + Grid Produk) ─── */}
-        <section className="flex-1 space-y-4 min-w-0">
-
-          {/* Search Bar */}
-          <div className="relative">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400" size={17} />
-            <input 
-              type="text" 
-              placeholder="Cari makanan lezat atau minuman segar..." 
-              className="w-full pl-10 pr-10 py-3 bg-white border border-stone-200/80 rounded-2xl text-xs sm:text-sm font-medium text-stone-800 placeholder-stone-400 outline-none focus:border-amber-500 focus:ring-3 focus:ring-amber-500/10 shadow-xs transition-all"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
-            {searchQuery && (
-              <button 
-                onClick={() => setSearchQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 p-1"
-              >
-                <X size={15} />
-              </button>
-            )}
-          </div>
-
-          {/* Category Filter Pills (Smooth Horizontal Scroll) */}
-          <div className="flex gap-2 overflow-x-auto pb-1.5 pt-0.5 scrollbar-none -mx-4 px-4 lg:mx-0 lg:px-0 lg:flex-wrap">
-            <button 
-              onClick={() => setSelectedCategoryId(null)}
-              className={`px-4 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
-                selectedCategoryId === null 
-                  ? 'bg-stone-900 text-white shadow-md shadow-stone-900/10 scale-[1.02]' 
-                  : 'bg-white text-stone-600 border border-stone-200/80 hover:bg-stone-50 shadow-xs'
-              }`}
-            >
-              <span>Semua Menu</span>
-              <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${selectedCategoryId === null ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-500'}`}>
-                {products.length}
-              </span>
-            </button>
-            
-            {categories.map(cat => {
-              const count = products.filter(p => p.categoryId === cat.id).length;
-              const isSelected = selectedCategoryId === cat.id;
-              return (
-                <button 
-                  key={cat.id}
-                  onClick={() => setSelectedCategoryId(cat.id)}
-                  className={`px-4 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
-                    isSelected 
-                      ? 'bg-amber-600 text-white shadow-md shadow-amber-600/20 scale-[1.02]' 
-                      : 'bg-white text-stone-600 border border-stone-200/80 hover:bg-stone-50 shadow-xs'
-                  }`}
+            {/* Cart Summary (Visible di Sidebar Desktop saat ada item) */}
+            {cart.length > 0 && (
+              <div className="hidden lg:block bg-stone-900 rounded-2xl p-4 text-white space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-stone-300">Pesanan Saya</span>
+                  <span className="text-xs font-black bg-amber-500 text-stone-900 px-2 py-0.5 rounded-full">{totalCartItems} item</span>
+                </div>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                  {cart.map(item => (
+                    <div key={item.productId} className="flex justify-between items-center text-xs">
+                      <span className="text-stone-300 line-clamp-1 flex-1 pr-2">{item.qty}x {item.name}</span>
+                      <span className="text-white font-bold whitespace-nowrap">{formatCurrency(item.price * item.qty)}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="border-t border-white/10 pt-2.5 flex justify-between items-center">
+                  <span className="text-xs text-stone-400">Subtotal</span>
+                  <span className="text-sm font-black text-amber-400">{formatCurrency(cartSubtotal)}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCartOpen(true)}
+                  className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-black text-xs rounded-xl transition-all flex items-center justify-center gap-1.5"
                 >
-                  {cat.icon && <span>{cat.icon}</span>}
-                  <span>{cat.name}</span>
-                  {count > 0 && (
-                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-500'}`}>
-                      {count}
-                    </span>
-                  )}
+                  <ShoppingCart size={14} /> Lihat &amp; Pesan
                 </button>
-              );
-            })}
-          </div>
-
-          {/* Product Catalog Grid */}
-          {filteredProducts.length === 0 ? (
-            <div className="bg-white rounded-3xl p-10 text-center border border-stone-200/70 shadow-xs space-y-3">
-              <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
-                <Utensils size={24} />
               </div>
-              {products.length === 0 ? (
-                // Tidak ada produk sama sekali dari tenant ini
-                <>
-                  <h3 className="text-sm font-bold text-stone-800">Menu Belum Tersedia</h3>
-                  <p className="text-xs text-stone-400 max-w-xs mx-auto leading-relaxed">
-                    Restoran ini belum memiliki menu yang aktif saat ini. Silakan hubungi kasir untuk memesan.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleCallWaiter}
-                    className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-all inline-flex items-center gap-1.5"
-                  >
-                    <MessageSquare size={13} /> Panggil Pelayan
-                  </button>
-                </>
-              ) : (
-                // Ada produk, tapi tidak ada hasil pencarian
-                <>
-                  <h3 className="text-sm font-bold text-stone-800">Menu Tidak Ditemukan</h3>
-                  <p className="text-xs text-stone-400 max-w-xs mx-auto">
-                    {searchQuery
-                      ? `Tidak ada menu yang sesuai dengan pencarian "${searchQuery}".`
-                      : 'Tidak ada menu di kategori ini.'}
-                  </p>
-                  <button
-                    onClick={() => { setSearchQuery(''); setSelectedCategoryId(null); }}
-                    className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold transition-all"
-                  >
-                    Reset Filter
-                  </button>
-                </>
+            )}
+          </aside>
+
+          {/* ─── Konten Kanan (Search + Grid Produk) ─── */}
+          <section className="flex-1 space-y-4 min-w-0">
+
+            {/* Search Bar */}
+            <div className="relative">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400" size={17} />
+              <input
+                type="text"
+                placeholder="Cari makanan lezat atau minuman segar..."
+                className="w-full pl-10 pr-10 py-3 bg-white border border-stone-200/80 rounded-2xl text-xs sm:text-sm font-medium text-stone-800 placeholder-stone-400 outline-none focus:border-amber-500 focus:ring-3 focus:ring-amber-500/10 shadow-xs transition-all"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 p-1"
+                >
+                  <X size={15} />
+                </button>
               )}
             </div>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5 sm:gap-4">
-            {filteredProducts.map(prod => {
-              const isSoldOut = Boolean(prod.isSoldOut || (prod.stock !== undefined && prod.stock <= 0 && !prod.hasRecipe));
-              const cartItem = cart.find(item => item.productId === prod.id);
 
-              return (
-                <div 
-                  key={prod.id} 
-                  className={`group bg-white rounded-3xl border p-3 flex flex-col justify-between transition-all duration-300 shadow-[0_4px_16px_rgba(0,0,0,0.03)] hover:shadow-[0_8px_26px_rgba(0,0,0,0.06)] ${
-                    isSoldOut 
-                      ? 'border-stone-200/60 opacity-60 grayscale-[40%]' 
-                      : 'border-stone-200/70 hover:border-amber-300/80'
+            {/* Category Filter Pills (Smooth Horizontal Scroll) */}
+            <div className="flex gap-2 overflow-x-auto pb-1.5 pt-0.5 scrollbar-none -mx-4 px-4 lg:mx-0 lg:px-0 lg:flex-wrap">
+              <button
+                onClick={() => setSelectedCategoryId(null)}
+                className={`px-4 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${selectedCategoryId === null
+                  ? 'bg-stone-900 text-white shadow-md shadow-stone-900/10 scale-[1.02]'
+                  : 'bg-white text-stone-600 border border-stone-200/80 hover:bg-stone-50 shadow-xs'
                   }`}
-                >
-                  <div className="space-y-2.5">
-                    
-                    {/* Image Box */}
-                    <div 
-                      className="aspect-[4/3] w-full rounded-2xl bg-stone-100 overflow-hidden relative border border-stone-200/50 cursor-pointer"
-                      onClick={() => !isSoldOut && addToCart(prod)}
-                    >
-                      <img 
-                        src={prod.imageUrl || '/assets/images/cafe_login_cover.png'} 
-                        alt={prod.name} 
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        onError={(e: any) => { e.target.src = '/assets/images/cafe_login_cover.png'; }}
-                      />
+              >
+                <span>Semua Menu</span>
+                <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${selectedCategoryId === null ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-500'}`}>
+                  {products.length}
+                </span>
+              </button>
 
-                      {/* Sold Out Overlay */}
-                      {isSoldOut ? (
-                        <div className="absolute inset-0 bg-stone-900/60 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 text-center">
-                          <span className="px-2.5 py-1 bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider rounded-lg shadow-sm">
+              {categories.map(cat => {
+                const count = products.filter(p => p.categoryId === cat.id).length;
+                const isSelected = selectedCategoryId === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    onClick={() => setSelectedCategoryId(cat.id)}
+                    className={`px-4 py-2 rounded-2xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${isSelected
+                      ? 'bg-amber-600 text-white shadow-md shadow-amber-600/20 scale-[1.02]'
+                      : 'bg-white text-stone-600 border border-stone-200/80 hover:bg-stone-50 shadow-xs'
+                      }`}
+                  >
+                    {cat.icon && <span>{cat.icon}</span>}
+                    <span>{cat.name}</span>
+                    {count > 0 && (
+                      <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-white/20 text-white' : 'bg-stone-100 text-stone-500'}`}>
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Product Catalog Grid */}
+            {filteredProducts.length === 0 ? (
+              <div className="bg-white rounded-3xl p-10 text-center border border-stone-200/70 shadow-xs space-y-3">
+                <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+                  <Utensils size={24} />
+                </div>
+                {products.length === 0 ? (
+                  // Tidak ada produk sama sekali dari tenant ini
+                  <>
+                    <h3 className="text-sm font-bold text-stone-800">Menu Belum Tersedia</h3>
+                    <p className="text-xs text-stone-400 max-w-xs mx-auto leading-relaxed">
+                      Restoran ini belum memiliki menu yang aktif saat ini. Silakan hubungi kasir untuk memesan.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleCallWaiter}
+                      className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-all inline-flex items-center gap-1.5"
+                    >
+                      <MessageSquare size={13} /> Panggil Pelayan
+                    </button>
+                  </>
+                ) : (
+                  // Ada produk, tapi tidak ada hasil pencarian
+                  <>
+                    <h3 className="text-sm font-bold text-stone-800">Menu Tidak Ditemukan</h3>
+                    <p className="text-xs text-stone-400 max-w-xs mx-auto">
+                      {searchQuery
+                        ? `Tidak ada menu yang sesuai dengan pencarian "${searchQuery}".`
+                        : 'Tidak ada menu di kategori ini.'}
+                    </p>
+                    <button
+                      onClick={() => { setSearchQuery(''); setSelectedCategoryId(null); }}
+                      className="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold transition-all"
+                    >
+                      Reset Filter
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5 sm:gap-4">
+                {filteredProducts.map(prod => {
+                  const isSoldOut = Boolean(prod.isSoldOut || (prod.stock !== undefined && prod.stock <= 0 && !prod.hasRecipe));
+                  const cartItem = cart.find(item => item.productId === prod.id);
+
+                  return (
+                    <div
+                      key={prod.id}
+                      className={`group bg-white rounded-3xl border p-3 flex flex-col justify-between transition-all duration-300 shadow-[0_4px_16px_rgba(0,0,0,0.03)] hover:shadow-[0_8px_26px_rgba(0,0,0,0.06)] ${isSoldOut
+                        ? 'border-stone-200/60 opacity-60 grayscale-[40%]'
+                        : 'border-stone-200/70 hover:border-amber-300/80'
+                        }`}
+                    >
+                      <div className="space-y-2.5">
+
+                        {/* Image Box */}
+                        <div
+                          className="aspect-[4/3] w-full rounded-2xl bg-stone-100 overflow-hidden relative border border-stone-200/50 cursor-pointer"
+                          onClick={() => !isSoldOut && addToCart(prod)}
+                        >
+                          <img
+                            src={prod.imageUrl || '/assets/images/cafe_login_cover.png'}
+                            alt={prod.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            onError={(e: any) => { e.target.src = '/assets/images/cafe_login_cover.png'; }}
+                          />
+
+                          {/* Sold Out Overlay */}
+                          {isSoldOut ? (
+                            <div className="absolute inset-0 bg-stone-900/60 backdrop-blur-[2px] flex flex-col items-center justify-center p-2 text-center">
+                              <span className="px-2.5 py-1 bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider rounded-lg shadow-sm">
+                                Habis
+                              </span>
+                            </div>
+                          ) : prod.stock !== undefined && prod.stock <= 5 && !prod.hasRecipe ? (
+                            <span className="absolute top-2 left-2 bg-amber-500 text-white text-[9px] font-bold px-2 py-0.5 rounded-full shadow-xs">
+                              Sisa {prod.stock}
+                            </span>
+                          ) : null}
+
+                          {/* In-Cart Pill Indicator */}
+                          {cartItem && (
+                            <span className="absolute top-2 right-2 bg-stone-900 text-white text-[10px] font-black w-6 h-6 rounded-full flex items-center justify-center shadow-md">
+                              {cartItem.qty}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Product Meta */}
+                        <div className="space-y-0.5">
+                          <span className="text-[10px] font-semibold text-amber-700/80 uppercase tracking-wider">
+                            {prod.category?.name || 'Menu Spesial'}
+                          </span>
+                          <h4 className="text-xs sm:text-sm font-bold text-stone-900 line-clamp-1 leading-snug">
+                            {prod.name}
+                          </h4>
+                          {prod.description && (
+                            <p className="text-[11px] text-stone-400 line-clamp-1">
+                              {prod.description}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Price & Action Button */}
+                      <div className="flex justify-between items-center mt-3 pt-2.5 border-t border-stone-100">
+                        <span className="text-xs sm:text-sm font-black text-stone-900 tracking-tight">
+                          {formatCurrency(prod.sellPrice)}
+                        </span>
+
+                        {isSoldOut ? (
+                          <span className="text-[10px] font-bold text-rose-500 uppercase bg-rose-50 px-2 py-1 rounded-xl border border-rose-200/50">
                             Habis
                           </span>
-                        </div>
-                      ) : prod.stock !== undefined && prod.stock <= 5 && !prod.hasRecipe ? (
-                        <span className="absolute top-2 left-2 bg-amber-500 text-white text-[9px] font-bold px-2 py-0.5 rounded-full shadow-xs">
-                          Sisa {prod.stock}
-                        </span>
-                      ) : null}
-
-                      {/* In-Cart Pill Indicator */}
-                      {cartItem && (
-                        <span className="absolute top-2 right-2 bg-stone-900 text-white text-[10px] font-black w-6 h-6 rounded-full flex items-center justify-center shadow-md">
-                          {cartItem.qty}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Product Meta */}
-                    <div className="space-y-0.5">
-                      <span className="text-[10px] font-semibold text-amber-700/80 uppercase tracking-wider">
-                        {prod.category?.name || 'Menu Spesial'}
-                      </span>
-                      <h4 className="text-xs sm:text-sm font-bold text-stone-900 line-clamp-1 leading-snug">
-                        {prod.name}
-                      </h4>
-                      {prod.description && (
-                        <p className="text-[11px] text-stone-400 line-clamp-1">
-                          {prod.description}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Price & Action Button */}
-                  <div className="flex justify-between items-center mt-3 pt-2.5 border-t border-stone-100">
-                    <span className="text-xs sm:text-sm font-black text-stone-900 tracking-tight">
-                      {formatCurrency(prod.sellPrice)}
-                    </span>
-
-                    {isSoldOut ? (
-                      <span className="text-[10px] font-bold text-rose-500 uppercase bg-rose-50 px-2 py-1 rounded-xl border border-rose-200/50">
-                        Habis
-                      </span>
-                    ) : cartItem ? (
-                      /* Quantity Stepper if in cart */
-                      <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-200/80 rounded-xl p-0.5">
-                        <button 
-                          onClick={(e) => updateQty(prod.id, -1, e)}
-                          className="w-6 h-6 rounded-lg bg-white text-stone-700 flex items-center justify-center shadow-xs active:scale-90 hover:bg-amber-100 transition-colors"
-                        >
-                          <Minus size={12} />
-                        </button>
-                        <span className="text-xs font-black text-amber-900 min-w-[16px] text-center">
-                          {cartItem.qty}
-                        </span>
-                        <button 
-                          onClick={(e) => updateQty(prod.id, 1, e)}
-                          className="w-6 h-6 rounded-lg bg-amber-600 text-white flex items-center justify-center shadow-xs active:scale-90 hover:bg-amber-700 transition-colors"
-                        >
-                          <Plus size={12} />
-                        </button>
+                        ) : cartItem ? (
+                          /* Quantity Stepper if in cart */
+                          <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-200/80 rounded-xl p-0.5">
+                            <button
+                              onClick={(e) => updateQty(prod.id, -1, e)}
+                              className="w-6 h-6 rounded-lg bg-white text-stone-700 flex items-center justify-center shadow-xs active:scale-90 hover:bg-amber-100 transition-colors"
+                            >
+                              <Minus size={12} />
+                            </button>
+                            <span className="text-xs font-black text-amber-900 min-w-[16px] text-center">
+                              {cartItem.qty}
+                            </span>
+                            <button
+                              onClick={(e) => updateQty(prod.id, 1, e)}
+                              className="w-6 h-6 rounded-lg bg-amber-600 text-white flex items-center justify-center shadow-xs active:scale-90 hover:bg-amber-700 transition-colors"
+                            >
+                              <Plus size={12} />
+                            </button>
+                          </div>
+                        ) : (
+                          /* Add Button */
+                          <button
+                            onClick={(e) => addToCart(prod, e)}
+                            className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200/70 shadow-xs flex items-center justify-center transition-all active:scale-90"
+                            title="Tambah ke Keranjang"
+                          >
+                            <Plus size={15} />
+                          </button>
+                        )}
                       </div>
-                    ) : (
-                      /* Add Button */
-                      <button 
-                        onClick={(e) => addToCart(prod, e)}
-                        className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-200/70 shadow-xs flex items-center justify-center transition-all active:scale-90"
-                        title="Tambah ke Keranjang"
-                      >
-                        <Plus size={15} />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-            </div>
-          )}
-        </section>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>{/* end flex layout */}
       </main>
 
       {/* 3. Floating Bottom Island (Cart Trigger) — Hanya tampil di mobile/tablet */}
       {cart.length > 0 && (
         <div className="lg:hidden fixed bottom-3 inset-x-0 z-40 max-w-xl mx-auto px-4">
-          <button 
+          <button
             onClick={() => setIsCartOpen(true)}
             className="w-full py-3.5 px-5 bg-stone-900/95 backdrop-blur-xl hover:bg-stone-900 text-white font-bold rounded-3xl shadow-[0_12px_35px_-5px_rgba(28,25,23,0.35)] border border-white/10 flex justify-between items-center transition-transform active:scale-[0.98]"
           >
@@ -1080,7 +1077,7 @@ const DineInView = () => {
       {isCartOpen && (
         <div className="fixed inset-0 bg-stone-900/50 backdrop-blur-sm z-50 flex justify-end">
           <div className="bg-white w-full max-w-md h-full flex flex-col shadow-2xl animate-in slide-in-from-right duration-300 text-stone-800">
-            
+
             {/* Drawer Header */}
             <div className="p-4 border-b border-stone-200/80 flex justify-between items-center bg-[#FAF8F5]">
               <div className="flex items-center gap-2.5">
@@ -1094,7 +1091,7 @@ const DineInView = () => {
                   </p>
                 </div>
               </div>
-              <button 
+              <button
                 onClick={() => setIsCartOpen(false)}
                 className="w-8 h-8 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-600 flex items-center justify-center transition-colors"
               >
@@ -1115,9 +1112,9 @@ const DineInView = () => {
                   <div key={item.cartKey || `${item.productId}-${idx}`} className="p-3.5 border border-stone-200/80 rounded-2xl bg-white shadow-xs space-y-2.5">
                     <div className="flex gap-3">
                       <div className="w-14 h-14 rounded-xl bg-stone-100 overflow-hidden flex-shrink-0 border border-stone-200/60">
-                        <img 
-                          src={item.imageUrl || '/assets/images/cafe_login_cover.png'} 
-                          alt={item.name} 
+                        <img
+                          src={item.imageUrl || '/assets/images/cafe_login_cover.png'}
+                          alt={item.name}
                           className="w-full h-full object-cover"
                           onError={(e: any) => { e.target.src = '/assets/images/cafe_login_cover.png'; }}
                         />
@@ -1131,7 +1128,7 @@ const DineInView = () => {
 
                         {/* Qty Controller */}
                         <div className="flex justify-end items-center gap-2 mt-1">
-                          <button 
+                          <button
                             type="button"
                             onClick={(e) => updateQty(item.productId, -1, e, item.cartKey)}
                             className="w-6 h-6 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 flex items-center justify-center active:scale-95"
@@ -1139,7 +1136,7 @@ const DineInView = () => {
                             <Minus size={12} />
                           </button>
                           <span className="text-xs font-black text-stone-800 min-w-[16px] text-center">{item.qty}</span>
-                          <button 
+                          <button
                             type="button"
                             onClick={(e) => updateQty(item.productId, 1, e, item.cartKey)}
                             className="w-6 h-6 rounded-lg bg-amber-600 hover:bg-amber-700 text-white flex items-center justify-center active:scale-95 shadow-xs"
@@ -1151,8 +1148,8 @@ const DineInView = () => {
                     </div>
 
                     {/* Note Input */}
-                    <input 
-                      type="text" 
+                    <input
+                      type="text"
                       placeholder="Catatan khusus (contoh: pedas manis, es sedikit)..."
                       className="w-full px-2.5 py-1.5 bg-stone-50 border border-stone-200/70 rounded-xl text-[11px] text-stone-700 outline-none focus:border-amber-400 focus:bg-white placeholder-stone-400 transition-colors"
                       value={item.notes}
@@ -1166,18 +1163,18 @@ const DineInView = () => {
             {/* Check-Out Form & Cost Summary */}
             {cart.length > 0 && (
               <form onSubmit={handlePlaceOrder} className="border-t border-stone-200/80 p-4 space-y-3.5 bg-[#FAF8F5]">
-                
+
                 {/* Customer Information */}
                 <div className="space-y-2">
                   <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wider block">
                     Informasi Meja & Pemesan
                   </span>
-                  
+
                   <div className="space-y-2">
                     <div className="relative">
                       <User className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" size={14} />
-                      <input 
-                        type="text" 
+                      <input
+                        type="text"
                         placeholder="Nama Pemesan (Wajib) *"
                         className="w-full pl-9 pr-3 py-2 bg-white border border-stone-200/80 rounded-xl text-xs font-medium text-stone-800 outline-none focus:border-amber-500 shadow-xs placeholder-stone-400"
                         required
@@ -1188,8 +1185,8 @@ const DineInView = () => {
 
                     <div className="relative">
                       <Phone className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" size={14} />
-                      <input 
-                        type="tel" 
+                      <input
+                        type="tel"
                         placeholder="Nomor WA (Opsional - untuk nota digital)"
                         className="w-full pl-9 pr-3 py-2 bg-white border border-stone-200/80 rounded-xl text-xs font-medium text-stone-800 outline-none focus:border-amber-500 shadow-xs placeholder-stone-400"
                         value={customerPhone}
@@ -1224,7 +1221,7 @@ const DineInView = () => {
                 </div>
 
                 {/* Submit CTA */}
-                <button 
+                <button
                   type="submit"
                   className="w-full py-3.5 bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white font-black text-sm rounded-2xl shadow-lg shadow-amber-600/20 transition-all active:scale-[0.98] flex items-center justify-center gap-2"
                 >

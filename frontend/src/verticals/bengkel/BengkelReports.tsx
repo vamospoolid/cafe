@@ -89,41 +89,45 @@ export const BengkelReports: React.FC = () => {
     return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
-  // Helper compute dates for presets
+  const toLocalYMD = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  // Helper compute dates for presets (strictly local timezone — no UTC off-by-1 shift!)
   const handleQuickFilter = useCallback((type: QuickFilterType) => {
     setQuickFilter(type);
     const today = new Date();
-    const endStr = today.toISOString().split('T')[0];
+    const endStr = toLocalYMD(today);
 
     if (type === 'today') {
       setStartDate(endStr);
       setEndDate(endStr);
     } else if (type === 'yesterday') {
-      const y = new Date();
-      y.setDate(y.getDate() - 1);
-      const yStr = y.toISOString().split('T')[0];
+      const y = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+      const yStr = toLocalYMD(y);
       setStartDate(yStr);
       setEndDate(yStr);
     } else if (type === 'week') {
-      const d = new Date();
-      d.setDate(d.getDate() - 7);
-      setStartDate(d.toISOString().split('T')[0]);
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 7);
+      setStartDate(toLocalYMD(d));
       setEndDate(endStr);
     } else if (type === 'this_month') {
-      const start = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().split('T')[0];
+      const start = toLocalYMD(new Date(today.getFullYear(), today.getMonth(), 1));
       setStartDate(start);
       setEndDate(endStr);
       setSelectedMonth(start.slice(0, 7));
     } else if (type === 'last_month') {
-      const start = new Date(today.getFullYear(), today.getMonth() - 1, 1).toISOString().split('T')[0];
-      const end = new Date(today.getFullYear(), today.getMonth(), 0).toISOString().split('T')[0];
+      const start = toLocalYMD(new Date(today.getFullYear(), today.getMonth() - 1, 1));
+      const end = toLocalYMD(new Date(today.getFullYear(), today.getMonth(), 0));
       setStartDate(start);
       setEndDate(end);
       setSelectedMonth(start.slice(0, 7));
     } else if (type === 'month_30') {
-      const d = new Date();
-      d.setDate(d.getDate() - 30);
-      setStartDate(d.toISOString().split('T')[0]);
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30);
+      setStartDate(toLocalYMD(d));
       setEndDate(endStr);
     }
   }, []);
@@ -133,8 +137,8 @@ export const BengkelReports: React.FC = () => {
     setQuickFilter('custom');
     if (!yearMonthStr) return;
     const [year, month] = yearMonthStr.split('-').map(Number);
-    const start = new Date(year, month - 1, 1).toISOString().split('T')[0];
-    const end = new Date(year, month, 0).toISOString().split('T')[0];
+    const start = toLocalYMD(new Date(year, month - 1, 1));
+    const end = toLocalYMD(new Date(year, month, 0));
     setStartDate(start);
     setEndDate(end);
   };
@@ -147,7 +151,8 @@ export const BengkelReports: React.FC = () => {
     if (!token || !startDate || !endDate) return;
     try {
       setLoading(true);
-      const res = await fetch(`/api/bengkel/reports/summary?startDate=${startDate}&endDate=${endDate}`, {
+      const tzOffset = new Date().getTimezoneOffset();
+      const res = await fetch(`/api/bengkel/reports/summary?startDate=${startDate}&endDate=${endDate}&tzOffset=${tzOffset}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
@@ -194,8 +199,8 @@ export const BengkelReports: React.FC = () => {
     try {
       setExcelLoading(true);
       exportBengkelReportExcel(
-        reportData,
         pos?.settings || {},
+        reportData,
         startDate,
         endDate,
         pos?.user?.name || pos?.user?.username
@@ -212,8 +217,8 @@ export const BengkelReports: React.FC = () => {
     if (!reportData) return;
     try {
       printBengkelThermalSummary(
-        reportData,
         pos?.settings || {},
+        reportData,
         startDate,
         endDate,
         pos?.user?.name || pos?.user?.username
@@ -538,10 +543,10 @@ export const BengkelReports: React.FC = () => {
           {/* Top 4 KPI Metrics with Margins & HPP Ratio (Symmetric Grid) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
             
-            {/* Card 1: Total Omzet Gross */}
+            {/* Card 1: Total Omzet Net */}
             <div className="bg-white p-3 sm:p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col justify-between min-h-[96px] sm:min-h-[110px]">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] sm:text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Total Omzet (Gross)</span>
+                <span className="text-[10px] sm:text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Total Omzet (Net)</span>
                 <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center shrink-0">
                   <DollarSign size={16} />
                 </div>
@@ -1535,10 +1540,10 @@ export const BengkelReports: React.FC = () => {
                     <td className="py-2 px-6 text-slate-600">Penjualan Suku Cadang &amp; Oli Mesin</td>
                     <td className="py-2 px-4 text-right font-semibold text-slate-800">{formatCurrency(summary.omzetParts)}</td>
                   </tr>
-                  {summary.totalDiskon > 0 && (
+                  {(summary.totalDiscount || 0) > 0 && (
                     <tr>
                       <td className="py-2 px-6 text-rose-600">Potongan Diskon Promo SPK</td>
-                      <td className="py-2 px-4 text-right font-semibold text-rose-600">-{formatCurrency(summary.totalDiskon)}</td>
+                      <td className="py-2 px-4 text-right font-semibold text-rose-600">-{formatCurrency(summary.totalDiscount)}</td>
                     </tr>
                   )}
                   <tr className="bg-purple-50/40 font-bold text-purple-950">
@@ -1575,7 +1580,7 @@ export const BengkelReports: React.FC = () => {
                   </tr>
                   <tr>
                     <td className="py-2 px-6 text-slate-600">Beban Kas Keluar Operasional (Listrik, Alat Pit, Konsumsi)</td>
-                    <td className="py-2 px-4 text-right font-bold text-rose-600">-{formatCurrency(summary.totalBebanOpex || cashflow.totalOutflow || 0)}</td>
+                    <td className="py-2 px-4 text-right font-bold text-rose-600">-{formatCurrency(summary.totalBebanOpex ?? 0)}</td>
                   </tr>
 
                   <tr className="bg-indigo-600 text-white font-black text-sm">
@@ -1757,10 +1762,12 @@ export const BengkelReports: React.FC = () => {
                       <tr key={idx} className="hover:bg-slate-50/50">
                         <td className="py-2 px-3">
                           <div className="font-bold text-slate-900">{j.spkNumber}</div>
-                          <div className="text-[10px] text-slate-500">{j.vehiclePlate} ({j.vehicleModel})</div>
+                          <div className="text-[10px] text-slate-500">
+                            {j.vehicle || `${j.vehiclePlate || ''} ${j.vehicleModel ? `(${j.vehicleModel})` : ''}`.trim() || 'Kendaraan Umum'}
+                          </div>
                         </td>
-                        <td className="py-2 px-3 text-slate-700 font-medium">{j.serviceName}</td>
-                        <td className="py-2 px-3 text-right text-slate-800">{formatCurrency(j.price)}</td>
+                        <td className="py-2 px-3 text-slate-700 font-medium">{j.servicesSummary || j.serviceName || 'Jasa Servis'}</td>
+                        <td className="py-2 px-3 text-right text-slate-800">{formatCurrency(j.jasaAmount ?? j.price)}</td>
                         <td className="py-2 px-3 text-right font-black text-amber-700">+{formatCurrency(j.commissionEarned)}</td>
                       </tr>
                     ))

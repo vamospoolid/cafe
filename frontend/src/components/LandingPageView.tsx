@@ -145,12 +145,15 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
   };
 
   const [activeVertical, setActiveVertical] = useState<VerticalId>(getInitialVertical);
-  const [selectedVerticalForRegister, setSelectedVerticalForRegister] = useState<string>('coffee');
-
   const currentVertical = VERTICAL_LANDING_ITEMS.find(v => v.id === activeVertical) || VERTICAL_LANDING_ITEMS[0];
+  const [selectedVerticalForRegister, setSelectedVerticalForRegister] = useState<string>(() => currentVertical.wizardType);
 
   const handleSelectVertical = (vId: VerticalId) => {
     setActiveVertical(vId);
+    const matched = VERTICAL_LANDING_ITEMS.find(v => v.id === vId);
+    if (matched) {
+      setSelectedVerticalForRegister(matched.wizardType);
+    }
     if (typeof window !== 'undefined' && window.history) {
       const url = new URL(window.location.href);
       url.searchParams.set('vertical', vId);
@@ -219,7 +222,7 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
       icon: '☕',
       username: 'kopinusa',
       password: '123456',
-      fallbackUser: 'admin',
+      fallbackUser: undefined,
       desc: 'Denah tata letak meja interaktif, antrean Kitchen Display (KDS), dan auto-deduct resep bahan baku (BOM).',
       features: ['Kitchen Display (KDS)', 'Layout Denah Meja', 'Resep Bahan Baku (BOM)', 'QRIS Dinamis'],
       btnGradient: 'from-amber-600 to-orange-600',
@@ -280,20 +283,6 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
       features: ['Jadwal Pinjam & Kembali', 'Denda Keterlambatan Otomatis', 'Uang Jaminan Deposit', 'Fitting & Paket Rias Adat'],
       btnGradient: 'from-rose-600 to-pink-600',
       badgeBg: 'bg-rose-50 border-rose-200 text-rose-800'
-    },
-    {
-      id: 'admin' as any,
-      name: 'Platform SuperAdmin Console',
-      verticalLabel: 'Developer & Platform Control Plane',
-      badge: 'SuperAdmin SaaS',
-      icon: '👑',
-      username: 'admin',
-      password: 'admin123',
-      fallbackUser: undefined,
-      desc: 'Master console pengelola SaaS untuk monitoring seluruh tenant, kontrol lisensi paket, dan audit log platform.',
-      features: ['Monitoring Seluruh Tenant', 'Kelola Lisensi & Paket', 'Audit Security & IDOR Guard', 'Tenant Provisioning'],
-      btnGradient: 'from-slate-800 to-slate-950',
-      badgeBg: 'bg-slate-100 border-slate-300 text-slate-800'
     }
   ];
 
@@ -344,12 +333,69 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
   };
 
   const handleOpenRegisterWithPlan = (planCode: string) => {
+    setSelectedVerticalForRegister(currentVertical.wizardType);
     setSelectedPlanCode(planCode);
     setIsRegisterOpen(true);
   };
 
-  // Pricing Data
-  const pricingPlans = [
+  // Pricing Data (Sadar-Vertikal: Bengkel memiliki kuota SKU sparepart & CRM Starter khusus)
+  const isBengkelLanding = activeVertical === 'bengkel';
+  const pricingPlans = isBengkelLanding ? [
+    {
+      code: 'STARTER',
+      name: 'Starter (Bengkel Mandiri)',
+      description: 'Ideal untuk bengkel motor/mobil 1-3 pit dengan SPK digital & katalog sparepart lengkap.',
+      priceMonthly: 79000,
+      priceYearly: 65000,
+      badge: null,
+      features: [
+        '1 Cabang Bengkel',
+        'Hingga 5 Akun Kasir & Mekanik',
+        'Maksimal 500 SKU Sparepart & Jasa',
+        'CRM Pelanggan, Nopol & Voucher Promo',
+        'SPK / Work Order & Papan Antrean Mekanik',
+        '3-Tier Harga (Umum, Mitra, Grosir)',
+        'Buku Kas Harian & Z-Report Shift',
+        'Cetak Nota Thermal Bluetooth/USB'
+      ]
+    },
+    {
+      code: 'GROWTH',
+      name: 'Growth (Bengkel Berkembang)',
+      description: 'Paling diminati untuk bengkel ramai dengan komisi mekanik otomatis & pengingat ganti oli.',
+      priceMonthly: 165000,
+      priceYearly: 137000,
+      badge: 'Paling Populer',
+      features: [
+        'Hingga 2 Cabang Bengkel',
+        '5+ Akun Kasir, SA & Mekanik',
+        'Maksimal 2.000 SKU Sparepart',
+        'Komisi Mekanik & Leaderboard Otomatis',
+        'Pengingat Servis & Ganti Oli WhatsApp',
+        'Absensi GPS & Selfie Mekanik/Staf',
+        'Dynamic QRIS & Transfer Bank Kasir',
+        'Semua Fitur di Paket Starter'
+      ]
+    },
+    {
+      code: 'BUSINESS',
+      name: 'Business (Bengkel & Fleet)',
+      description: 'Solusi lengkap multi-cabang dengan SKU unlimited, faktur supplier, & invoice B2B.',
+      priceMonthly: 299000,
+      priceYearly: 249000,
+      badge: 'Multi-Cabang',
+      features: [
+        'Hingga 5 Cabang Bengkel',
+        '20 Akun Mekanik, Gudang & Manajer',
+        'SKU Sparepart Tanpa Batas (Unlimited)',
+        'Gudang Sparepart & Faktur Supplier (AP)',
+        'Invoice B2B Fleet / Korporat & PDF A4',
+        'Penggajian (Payroll) & Kasbon Mekanik',
+        'Laporan P&L Akuntansi Zero-Variance',
+        'Semua Fitur di Paket Growth'
+      ]
+    }
+  ] : [
     {
       code: 'STARTER',
       name: 'Starter (UMKM)',
@@ -360,7 +406,7 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
       features: [
         '1 Outlet / Cabang Toko',
         '1 Akun Kasir',
-        'Maksimal 25 Menu Produk',
+        'Maksimal 50 Menu Produk',
         'POS Kasir Cepat & Offline-First',
         'Layar Antrean Dapur & Bar (KDS)',
         'Manajemen Meja Pelanggan',

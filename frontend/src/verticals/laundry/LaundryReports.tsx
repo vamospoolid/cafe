@@ -242,11 +242,10 @@ export const LaundryReports: React.FC = () => {
                   <button
                     key={f.key}
                     onClick={() => setQuickFilter(f.key)}
-                    className={`px-3 py-1.5 rounded-lg transition-all ${
-                      quickFilter === f.key
-                        ? 'bg-white text-cyan-700 shadow-sm font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    className={`px-3 py-1.5 rounded-lg transition-all ${quickFilter === f.key
+                      ? 'bg-white text-cyan-700 shadow-sm font-semibold'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
                   >
                     {f.label}
                   </button>
@@ -330,21 +329,19 @@ export const LaundryReports: React.FC = () => {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id as ActiveTabType)}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap transition-all ${
-                    isActive
-                      ? 'bg-cyan-50 text-cyan-700 font-bold border border-cyan-200/80 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap transition-all ${isActive
+                    ? 'bg-cyan-50 text-cyan-700 font-bold border border-cyan-200/80 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
                 >
                   <Icon size={15} className={isActive ? 'text-cyan-600' : 'text-slate-400'} />
                   <span>{tab.label}</span>
                   {Boolean(tab.badge && tab.badge > 0) && (
                     <span
-                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                        tab.id === 'aging_rack'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-rose-100 text-rose-800'
-                      }`}
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${tab.id === 'aging_rack'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-rose-100 text-rose-800'
+                        }`}
                     >
                       {tab.badge}
                     </span>
@@ -692,11 +689,10 @@ export const LaundryReports: React.FC = () => {
                           <td className="py-3 px-4 font-semibold text-slate-900">{s.name}</td>
                           <td className="py-3 px-4">
                             <span
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                                s.unitType === 'KG'
-                                  ? 'bg-cyan-100 text-cyan-800'
-                                  : 'bg-indigo-100 text-indigo-800'
-                              }`}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${s.unitType === 'KG'
+                                ? 'bg-cyan-100 text-cyan-800'
+                                : 'bg-indigo-100 text-indigo-800'
+                                }`}
                             >
                               {s.unitType === 'KG' ? 'Kiloan (Kg)' : 'Satuan (Pcs)'}
                             </span>
@@ -848,15 +844,14 @@ export const LaundryReports: React.FC = () => {
                           </td>
                           <td className="py-3 px-4 text-center">
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                                ord.daysInRack > 30
-                                  ? 'bg-slate-900 text-white'
-                                  : ord.daysInRack > 14
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${ord.daysInRack > 30
+                                ? 'bg-slate-900 text-white'
+                                : ord.daysInRack > 14
                                   ? 'bg-rose-100 text-rose-800'
                                   : ord.daysInRack > 7
-                                  ? 'bg-orange-100 text-orange-800'
-                                  : 'bg-amber-100 text-amber-800'
-                              }`}
+                                    ? 'bg-orange-100 text-orange-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
                             >
                               {ord.daysInRack} hari
                             </span>
@@ -869,30 +864,28 @@ export const LaundryReports: React.FC = () => {
                           </td>
                           <td className="py-3 px-4 text-center">
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                ord.paymentStatus === 'PAID'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : ord.paymentStatus === 'PARTIAL'
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ord.paymentStatus === 'PAID'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : ord.paymentStatus === 'PARTIAL'
                                   ? 'bg-amber-100 text-amber-800'
                                   : 'bg-rose-100 text-rose-800'
-                              }`}
+                                }`}
                             >
                               {ord.paymentStatus === 'PAID'
                                 ? 'LUNAS'
                                 : ord.paymentStatus === 'PARTIAL'
-                                ? 'SEBAGIAN'
-                                : 'BELUM BAYAR'}
+                                  ? 'SEBAGIAN'
+                                  : 'BELUM BAYAR'}
                             </span>
                           </td>
                           <td className="py-3 px-4 text-center">
                             <button
                               onClick={() => sendWhatsAppReminder(ord)}
                               disabled={!ord.customerPhone}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-xs ${
-                                ord.customerPhone
-                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                  : 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                              }`}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-xs ${ord.customerPhone
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                }`}
                             >
                               <MessageSquare size={13} />
                               <span>Kirim WA</span>
@@ -1095,9 +1088,8 @@ export const LaundryReports: React.FC = () => {
                             </td>
                             <td className="py-3 px-4 text-center">
                               <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  isLow ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
-                                }`}
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isLow ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
+                                  }`}
                               >
                                 {isLow ? 'Menipis - Segera Kulakan' : 'Aman'}
                               </span>
@@ -1168,11 +1160,10 @@ export const LaundryReports: React.FC = () => {
                             <button
                               onClick={() => sendWhatsAppChurnOffer(cust)}
                               disabled={!cust.customerPhone}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-xs ${
-                                cust.customerPhone
-                                  ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                                  : 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                              }`}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-xs ${cust.customerPhone
+                                ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                                : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                }`}
                             >
                               <MessageSquare size={13} />
                               <span>Kirim Voucher Sapaan</span>

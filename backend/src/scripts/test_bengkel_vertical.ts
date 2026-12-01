@@ -66,7 +66,7 @@ async function runTests() {
   });
 
   const profileMekanik = await prisma.mechanicProfile.upsert({
-    where: { userId: mekanikUser.id },
+    where: { tenantId_userId: { tenantId: tenantBengkelA.id, userId: mekanikUser.id } },
     update: {
       commissionType: 'PERCENT',
       commissionRate: 0.20

@@ -8,10 +8,10 @@ interface FeatureGuardProps {
   fallback?: React.ReactNode;
 }
 
-export const FeatureGuard: React.FC<FeatureGuardProps> = ({ 
-  featureKey, 
-  children, 
-  fallback 
+export const FeatureGuard: React.FC<FeatureGuardProps> = ({
+  featureKey,
+  children,
+  fallback
 }) => {
   const { hasFeature, user } = usePOS();
 

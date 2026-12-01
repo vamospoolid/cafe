@@ -1,14 +1,14 @@
 import { useState, useEffect, useContext, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  TrendingUp, 
-  DollarSign, 
-  Activity, 
-  PieChart as PieChartIcon, 
-  Clock, 
-  AlertTriangle, 
-  Users, 
-  RefreshCw, 
+import {
+  TrendingUp,
+  DollarSign,
+  Activity,
+  PieChart as PieChartIcon,
+  Clock,
+  AlertTriangle,
+  Users,
+  RefreshCw,
   Lightbulb,
   Wallet,
   QrCode,
@@ -139,7 +139,7 @@ const DashboardView = () => {
     try {
       const headers = { Authorization: `Bearer ${posContext?.token}` };
       const tzOffset = new Date().getTimezoneOffset();
-      
+
       const [summaryRes, bestSellersRes, onboardingRes] = await Promise.all([
         fetch(`/api/analytics/summary?tzOffset=${tzOffset}`, { headers }),
         fetch('/api/analytics/best-sellers', { headers }),
@@ -154,7 +154,7 @@ const DashboardView = () => {
       if (onboardingRes && onboardingRes.ok) {
         setOnboardingStatus(await onboardingRes.json());
       }
-      
+
       // Also fetch chart based on current mode
       if (chartMode === 'weekly') fetchSalesChart(7);
       if (chartMode === 'monthly') fetchSalesChart(30);
@@ -167,6 +167,9 @@ const DashboardView = () => {
   };
 
   useEffect(() => {
+    // Jangan panggil API analitik Kafe jika vertikal adalah Bengkel (sudah punya BengkelDashboardStats independen)
+    if (isBengkel) return;
+
     if (posContext?.token) {
       fetchAnalytics();
     }
@@ -190,14 +193,15 @@ const DashboardView = () => {
       socket.off('shift:opened', handleRealtimeUpdate);
       socket.off('shift:closed', handleRealtimeUpdate);
     };
-  }, [socket, posContext?.token]);
+  }, [socket, posContext?.token, isBengkel]);
 
   useEffect(() => {
+    if (isBengkel) return;
     if (posContext?.token && !loading) {
       if (chartMode === 'weekly') fetchSalesChart(7);
       if (chartMode === 'monthly') fetchSalesChart(30);
     }
-  }, [chartMode]);
+  }, [chartMode, isBengkel]);
 
   // ─── BENGKEL VERTICAL: Tampilkan dashboard bengkel khusus ────────────────
   if (isBengkel) {
@@ -225,7 +229,7 @@ const DashboardView = () => {
             <p className="text-xs font-semibold text-slate-500">Memuat dashboard rental...</p>
           </div>
         }>
-          <RentalDashboardStats 
+          <RentalDashboardStats
             activeShift={summary.activeShift}
             onOpenShift={() => {
               setShiftModalMode('open');
@@ -285,14 +289,14 @@ const DashboardView = () => {
   const digitalAmount = summary.cashBreakdown?.digital ?? ((summary.revenue || 0) - cashAmount);
 
   // ─── VERTICAL IDENTITY HELPERS ──────────────────────────────────────────
-  const dashboardTitle = isRetail 
-    ? 'Dashboard Toko & Grosir' 
-    : isLaundry 
-      ? 'Dashboard Laundry & Kiloan' 
-      : isRental 
-        ? 'Dashboard Sanggar & Rental' 
-        : isBengkel 
-          ? 'Dashboard Bengkel & Servis' 
+  const dashboardTitle = isRetail
+    ? 'Dashboard Toko & Grosir'
+    : isLaundry
+      ? 'Dashboard Laundry & Kiloan'
+      : isRental
+        ? 'Dashboard Sanggar & Rental'
+        : isBengkel
+          ? 'Dashboard Bengkel & Servis'
           : 'Dashboard Eksekutif Kafe';
 
   const dashboardSubtitle = (() => {
@@ -309,21 +313,20 @@ const DashboardView = () => {
 
   return (
     <div className="p-3 sm:p-6 pb-28 sm:pb-16 w-full flex flex-col gap-5 sm:gap-6 max-w-[1600px] mx-auto">
-      
+
       {/* ─── 1. TOP HEADER & SHIFT LIVE STATUS ────────────────────────────── */}
       <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs">
         <div className="flex items-center gap-3">
-          <div className={`w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-md shrink-0 ${
-            isRetail 
-              ? 'bg-gradient-to-tr from-emerald-600 to-teal-500 shadow-emerald-100'
-              : isLaundry
-                ? 'bg-gradient-to-tr from-cyan-600 to-blue-500 shadow-cyan-100'
-                : isRental
-                  ? 'bg-gradient-to-tr from-amber-600 to-orange-500 shadow-amber-100'
-                  : isBengkel
-                    ? 'bg-gradient-to-tr from-violet-600 to-indigo-600 shadow-violet-100'
-                    : 'bg-gradient-to-tr from-indigo-600 to-indigo-500 shadow-indigo-100'
-          }`}>
+          <div className={`w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-md shrink-0 ${isRetail
+            ? 'bg-gradient-to-tr from-emerald-600 to-teal-500 shadow-emerald-100'
+            : isLaundry
+              ? 'bg-gradient-to-tr from-cyan-600 to-blue-500 shadow-cyan-100'
+              : isRental
+                ? 'bg-gradient-to-tr from-amber-600 to-orange-500 shadow-amber-100'
+                : isBengkel
+                  ? 'bg-gradient-to-tr from-violet-600 to-indigo-600 shadow-violet-100'
+                  : 'bg-gradient-to-tr from-indigo-600 to-indigo-500 shadow-indigo-100'
+            }`}>
             {isRetail ? <Store size={22} /> : isLaundry ? <Sparkles size={22} /> : isRental ? <Layers size={22} /> : isBengkel ? <Wrench size={22} /> : <Activity size={22} />}
           </div>
           <div>
@@ -331,15 +334,14 @@ const DashboardView = () => {
               <h2 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
                 {dashboardTitle}
               </h2>
-              <span className={`hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                isRetail 
-                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-100'
-                  : isLaundry
-                    ? 'bg-cyan-50 text-cyan-700 border border-cyan-100'
-                    : isRental
-                      ? 'bg-amber-50 text-amber-700 border border-amber-100'
-                      : 'bg-indigo-50 text-indigo-700 border border-indigo-100'
-              }`}>
+              <span className={`hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${isRetail
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-100'
+                : isLaundry
+                  ? 'bg-cyan-50 text-cyan-700 border border-cyan-100'
+                  : isRental
+                    ? 'bg-amber-50 text-amber-700 border border-amber-100'
+                    : 'bg-indigo-50 text-indigo-700 border border-indigo-100'
+                }`}>
                 {isRetail ? 'Retail & Grosir' : isLaundry ? 'Laundry POS' : isRental ? 'Rental POS' : 'F&B POS'}
               </span>
             </div>
@@ -383,22 +385,19 @@ const DashboardView = () => {
           <button
             type="button"
             onClick={() => setIsOfflinePanelOpen(true)}
-            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold border shadow-xs transition-all active:scale-95 cursor-pointer ${
-              posContext?.isOnline
-                ? (posContext?.offlineQueueCount && posContext.offlineQueueCount > 0)
-                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
-                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
-                : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200 animate-pulse'
-            }`}
+            className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold border shadow-xs transition-all active:scale-95 cursor-pointer ${posContext?.isOnline
+              ? (posContext?.offlineQueueCount && posContext.offlineQueueCount > 0)
+                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+              : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200 animate-pulse'
+              }`}
             title={posContext?.isOnline ? 'Cloud SaaS Online (Klik untuk Pengaturan Offline & Cache)' : 'Mode Offline Lokal Aktif (Klik untuk Sinkronisasi)'}
           >
             <span className="relative flex h-2 w-2">
-              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                posContext?.isOnline ? 'bg-emerald-400' : 'bg-rose-400'
-              }`} />
-              <span className={`relative inline-flex rounded-full h-2 w-2 ${
-                posContext?.isOnline ? 'bg-emerald-500' : 'bg-rose-500'
-              }`} />
+              <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${posContext?.isOnline ? 'bg-emerald-400' : 'bg-rose-400'
+                }`} />
+              <span className={`relative inline-flex rounded-full h-2 w-2 ${posContext?.isOnline ? 'bg-emerald-500' : 'bg-rose-500'
+                }`} />
             </span>
             {posContext?.isOnline ? <Wifi size={13} className="text-emerald-600" /> : <WifiOff size={13} className="text-rose-600" />}
             <span className="font-extrabold text-[11px] hidden sm:inline">
@@ -471,15 +470,13 @@ const DashboardView = () => {
                 key={step.id}
                 onClick={() => navigate(step.actionUrl === '/products' ? '/produk' : step.actionUrl === '/tables' ? '/meja' : step.actionUrl === '/ingredients' ? '/bahan-baku' : step.actionUrl === '/users' ? '/karyawan' : '/pengaturan')}
                 title={step.tooltip}
-                className={`p-3 rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
-                  step.completed
-                    ? 'bg-emerald-950/40 border-emerald-700/50 text-emerald-100'
-                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
-                }`}
+                className={`p-3 rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${step.completed
+                  ? 'bg-emerald-950/40 border-emerald-700/50 text-emerald-100'
+                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                  }`}
               >
-                <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-black shrink-0 mt-0.5 ${
-                  step.completed ? 'bg-emerald-500 text-slate-950' : 'bg-indigo-500/40 text-indigo-200 border border-indigo-400/40'
-                }`}>
+                <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-black shrink-0 mt-0.5 ${step.completed ? 'bg-emerald-500 text-slate-950' : 'bg-indigo-500/40 text-indigo-200 border border-indigo-400/40'
+                  }`}>
                   {step.completed ? '✓' : '•'}
                 </div>
                 <div className="min-w-0 flex-1">
@@ -505,9 +502,9 @@ const DashboardView = () => {
           {/* 1. Kasir POS */}
           <button
             type="button"
-            onClick={() => { 
-              posContext?.triggerHaptic(20); 
-              navigate(isLaundry ? '/laundry' : isBengkel ? '/bengkel' : isRental ? '/rental' : '/pos'); 
+            onClick={() => {
+              posContext?.triggerHaptic(20);
+              navigate(isLaundry ? '/laundry' : isBengkel ? '/bengkel' : isRental ? '/rental' : '/pos');
             }}
             className="flex flex-col items-center justify-center p-2.5 rounded-2xl bg-indigo-50/60 hover:bg-indigo-100/60 border border-indigo-100/80 transition-all active:scale-95 cursor-pointer text-center group"
           >
@@ -665,7 +662,7 @@ const DashboardView = () => {
 
       {/* ─── 3. FOUR SYSTEMATIC & SYMMETRIC KPI CARDS (2-COL MOBILE GRID) ─── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
-        
+
         {/* 1. Pendapatan Kotor (Revenue) */}
         <div className="bg-white rounded-2xl p-3 sm:p-4 border border-slate-200/80 shadow-xs hover:shadow-md transition-all flex flex-col justify-between relative overflow-hidden group min-h-[105px] sm:min-h-[130px]">
           <div className="flex justify-between items-start mb-1.5">
@@ -762,7 +759,7 @@ const DashboardView = () => {
 
       {/* ─── 3. ROW 2: TREN PENJUALAN & TIER TARGET HARIAN ────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-        
+
         {/* Sales Chart Card (2 Columns) */}
         <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 flex flex-col justify-between shadow-xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
@@ -800,18 +797,18 @@ const DashboardView = () => {
               <AreaChart data={chartMode === 'hourly' ? (summary.hourlySales?.filter((d: any) => d.sales > 0) || []) : salesChart} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                 <defs>
                   <linearGradient id="colorSales" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#6366f1" stopOpacity={0.35}/>
-                    <stop offset="95%" stopColor="#6366f1" stopOpacity={0}/>
+                    <stop offset="5%" stopColor="#6366f1" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
                 <XAxis dataKey={chartMode === 'hourly' ? "hour" : "name"} axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 11, fontWeight: 700 }} dy={10} />
                 <YAxis axisLine={false} tickLine={false} tick={{ fill: '#94a3b8', fontSize: 11, fontWeight: 700 }} tickFormatter={val => `Rp ${val / 1000}k`} dx={0} />
-                <Tooltip 
-                  cursor={{ stroke: '#6366f1', strokeWidth: 1, strokeDasharray: '4 4' }} 
-                  formatter={(val: any) => [formatCurrency(Number(val)), 'Omzet']} 
-                  labelStyle={{ fontWeight: 800, color: '#1e293b', paddingBottom: '0.25rem' }} 
-                  contentStyle={{ borderRadius: '0.75rem', border: 'none', boxShadow: '0 10px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1)', padding: '0.75rem 1rem' }} 
+                <Tooltip
+                  cursor={{ stroke: '#6366f1', strokeWidth: 1, strokeDasharray: '4 4' }}
+                  formatter={(val: any) => [formatCurrency(Number(val)), 'Omzet']}
+                  labelStyle={{ fontWeight: 800, color: '#1e293b', paddingBottom: '0.25rem' }}
+                  contentStyle={{ borderRadius: '0.75rem', border: 'none', boxShadow: '0 10px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1)', padding: '0.75rem 1rem' }}
                 />
                 <Area type="monotone" dataKey="sales" stroke="#6366f1" strokeWidth={3} fillOpacity={1} fill="url(#colorSales)" activeDot={{ r: 6, fill: '#6366f1', stroke: 'white', strokeWidth: 2 }} />
               </AreaChart>
@@ -821,7 +818,7 @@ const DashboardView = () => {
 
         {/* Bonus Tier & Payment Methods (1 Column) */}
         <div className="lg:col-span-1 flex flex-col gap-4 justify-between">
-          
+
           {/* Target Tier Bonus Omzet Harian */}
           <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-indigo-900 text-white rounded-2xl p-5 shadow-sm border border-indigo-800/40 flex flex-col justify-between">
             <div>
@@ -870,8 +867,8 @@ const DashboardView = () => {
                         <span className="font-bold text-amber-300">Sisa {formatCurrency(bonusTier.remainingToNext)}</span>
                       </div>
                       <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
-                        <div 
-                          className="h-full bg-gradient-to-r from-amber-400 to-amber-300 rounded-full transition-all duration-500" 
+                        <div
+                          className="h-full bg-gradient-to-r from-amber-400 to-amber-300 rounded-full transition-all duration-500"
                           style={{ width: `${bonusTier.progressPercent}%` }}
                         />
                       </div>
@@ -920,7 +917,7 @@ const DashboardView = () => {
       {/* ─── 4. ROW 3: OPERASIONAL (RETAIL: ARMADA & PIUTANG vs CAFE: DAPUR & MEJA) ─── */}
       {isRetail ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-          
+
           {/* Card 1: Status Pengiriman Armada & Surat Jalan (DO) */}
           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col justify-between shadow-xs">
             <div className="flex justify-between items-center mb-3">
@@ -1034,11 +1031,11 @@ const DashboardView = () => {
               {bestSellers.slice(0, 5).map((item, index) => {
                 const maxQty = bestSellers[0]?.qty || 1;
                 const percent = (item.qty / maxQty) * 100;
-                
+
                 return (
                   <div key={item.id} className="relative overflow-hidden rounded-xl bg-slate-50 border border-slate-100 p-2 flex items-center justify-between">
                     <div className="absolute top-0 left-0 h-full bg-amber-50/80" style={{ width: `${percent}%`, zIndex: 0 }} />
-                    
+
                     <div className="flex items-center gap-2 relative z-10 min-w-0 pr-2">
                       <div className="w-5 h-5 rounded-md bg-white shadow-xs border border-slate-200/60 flex items-center justify-center text-[10px] font-black shrink-0" style={{ color: COLORS[index % COLORS.length] }}>
                         #{index + 1}
@@ -1066,7 +1063,7 @@ const DashboardView = () => {
         </div>
       ) : isLaundry ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-          
+
           {/* Card 1: Antrean Cucian & Status Kanban */}
           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col justify-between shadow-xs">
             <div className="flex justify-between items-center mb-3">
@@ -1139,7 +1136,7 @@ const DashboardView = () => {
               <div className="text-xs font-bold text-slate-500 mt-0.5">Kapasitas Rak Simpan Terpakai</div>
 
               <div className="w-44 h-2.5 rounded-full bg-slate-200 mt-3 overflow-hidden">
-                <div 
+                <div
                   className="h-full bg-cyan-600 rounded-full transition-all duration-500"
                   style={{ width: `${summary.tableOccupancy?.percentage || 0}%` }}
                 />
@@ -1165,11 +1162,11 @@ const DashboardView = () => {
               {bestSellers.slice(0, 5).map((item, index) => {
                 const maxQty = bestSellers[0]?.qty || 1;
                 const percent = (item.qty / maxQty) * 100;
-                
+
                 return (
                   <div key={item.id} className="relative overflow-hidden rounded-xl bg-slate-50 border border-slate-100 p-2 flex items-center justify-between">
                     <div className="absolute top-0 left-0 h-full bg-cyan-50/70" style={{ width: `${percent}%`, zIndex: 0 }} />
-                    
+
                     <div className="flex items-center gap-2 relative z-10 min-w-0 pr-2">
                       <div className="w-5 h-5 rounded-md bg-white shadow-xs border border-slate-200/60 flex items-center justify-center text-[10px] font-black shrink-0" style={{ color: COLORS[index % COLORS.length] }}>
                         #{index + 1}
@@ -1197,7 +1194,7 @@ const DashboardView = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">
-          
+
           {/* Card 1: Kecepatan Dapur & Antrean KDS */}
           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col justify-between shadow-xs">
             <div className="flex justify-between items-center mb-3">
@@ -1257,7 +1254,7 @@ const DashboardView = () => {
               <div className="text-xs font-bold text-slate-500 mt-0.5">Tingkat Okupansi Meja Saat Ini</div>
 
               <div className="w-44 h-2.5 rounded-full bg-slate-200 mt-3 overflow-hidden">
-                <div 
+                <div
                   className="h-full bg-indigo-600 rounded-full transition-all duration-500"
                   style={{ width: `${summary.tableOccupancy?.percentage || 0}%` }}
                 />
@@ -1283,11 +1280,11 @@ const DashboardView = () => {
               {bestSellers.slice(0, 5).map((item, index) => {
                 const maxQty = bestSellers[0]?.qty || 1;
                 const percent = (item.qty / maxQty) * 100;
-                
+
                 return (
                   <div key={item.id} className="relative overflow-hidden rounded-xl bg-slate-50 border border-slate-100 p-2 flex items-center justify-between">
                     <div className="absolute top-0 left-0 h-full bg-indigo-50/70" style={{ width: `${percent}%`, zIndex: 0 }} />
-                    
+
                     <div className="flex items-center gap-2 relative z-10 min-w-0 pr-2">
                       <div className="w-5 h-5 rounded-md bg-white shadow-xs border border-slate-200/60 flex items-center justify-center text-[10px] font-black shrink-0" style={{ color: COLORS[index % COLORS.length] }}>
                         #{index + 1}
@@ -1317,7 +1314,7 @@ const DashboardView = () => {
 
       {/* ─── 5. ROW 4: KRU BERTUGAS & PERINGATAN STOK ─────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
-        
+
         {/* Crew on Duty (Live Attendance) */}
         <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-col justify-between shadow-xs">
           <div className="flex justify-between items-center mb-3">
@@ -1457,8 +1454,8 @@ const DashboardView = () => {
 
           {/* Feature Grid Shortcut */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 mt-5 relative z-10">
-            
-            <div 
+
+            <div
               onClick={() => navigate('/platform-admin?tab=tenants')}
               className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-indigo-500/50 hover:bg-slate-800/60 transition-all cursor-pointer group"
             >
@@ -1472,7 +1469,7 @@ const DashboardView = () => {
               <p className="text-[11px] text-slate-400 mt-1 leading-snug">Kelola tenant kafe, bengkel, grosir, dan aktivasi merchant.</p>
             </div>
 
-            <div 
+            <div
               onClick={() => navigate('/platform-admin?tab=plans')}
               className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-violet-500/50 hover:bg-slate-800/60 transition-all cursor-pointer group"
             >
@@ -1486,7 +1483,7 @@ const DashboardView = () => {
               <p className="text-[11px] text-slate-400 mt-1 leading-snug">Atur kuota outlet, user, produk, dan fitur tiap tier paket SaaS.</p>
             </div>
 
-            <div 
+            <div
               onClick={() => navigate('/platform-admin?tab=database')}
               className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-emerald-500/50 hover:bg-slate-800/60 transition-all cursor-pointer group"
             >
@@ -1500,7 +1497,7 @@ const DashboardView = () => {
               <p className="text-[11px] text-slate-400 mt-1 leading-snug">Metrik kapasitas PostgreSQL, pool health, dan trigger safe backup .sql.</p>
             </div>
 
-            <div 
+            <div
               onClick={() => navigate('/cabang')}
               className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-amber-500/50 hover:bg-slate-800/60 transition-all cursor-pointer group"
             >
@@ -1521,11 +1518,10 @@ const DashboardView = () => {
       {/* ─── 7. OFFLINE READINESS & SYNC HUB (DISIMPAN DI BAGIAN PALING BAWAH) ─── */}
       <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-4 sm:p-5 rounded-3xl border border-slate-800/80 shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4 mt-2">
         <div className="flex items-start sm:items-center gap-3.5">
-          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border shadow-inner ${
-            posContext?.isOnline 
-              ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' 
-              : 'bg-rose-500/20 text-rose-400 border-rose-500/40 animate-pulse'
-          }`}>
+          <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border shadow-inner ${posContext?.isOnline
+            ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+            : 'bg-rose-500/20 text-rose-400 border-rose-500/40 animate-pulse'
+            }`}>
             {posContext?.isOnline ? <Wifi size={22} /> : <WifiOff size={22} />}
           </div>
           <div>
@@ -1533,11 +1529,10 @@ const DashboardView = () => {
               <h3 className="text-sm sm:text-base font-extrabold tracking-tight text-white flex items-center gap-1.5">
                 Kesiapan Mode Offline &amp; Sinkronisasi Lokal
               </h3>
-              <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-black uppercase tracking-wider ${
-                posContext?.isOnline 
-                  ? 'bg-emerald-500/30 text-emerald-300 border border-emerald-500/40' 
-                  : 'bg-rose-500/30 text-rose-300 border border-rose-500/40 animate-pulse'
-              }`}>
+              <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-black uppercase tracking-wider ${posContext?.isOnline
+                ? 'bg-emerald-500/30 text-emerald-300 border border-emerald-500/40'
+                : 'bg-rose-500/30 text-rose-300 border border-rose-500/40 animate-pulse'
+                }`}>
                 {posContext?.isOnline ? '🌐 Cloud SaaS Aktif' : '⚠️ Mode Offline (Lokal)'}
               </span>
               {Boolean(posContext?.offlineQueueCount && posContext.offlineQueueCount > 0) && (

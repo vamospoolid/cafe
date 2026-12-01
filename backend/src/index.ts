@@ -178,6 +178,15 @@ const paymentLimiter = rateLimit({
   message: { error: 'Terlalu banyak request transaksi pembayaran. Silakan tunggu beberapa saat.' }
 });
 
+// Rate limiter khusus endpoint pembayaran publik (tanpa bypass header Authorization palsu)
+const publicPaymentLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak permintaan pembayaran publik. Silakan coba lagi setelah beberapa saat.' }
+});
+
 const analyticsLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 60,
@@ -214,11 +223,15 @@ app.use('/api/attendance/clock', authLimiter);
 app.use('/api/upload', uploadLimiter);
 app.use('/api/payments/pos/charge-order', paymentLimiter);
 app.use('/api/analytics', analyticsLimiter);
+app.use('/api/bengkel/reports', analyticsLimiter);
 app.use('/api/orders/dinein', publicDineInLimiter);
 app.use('/api/tables/public', publicDineInLimiter);
 app.use('/api/products/public', publicDineInLimiter);
 app.use('/api/public/invoice', publicDineInLimiter);
-app.use('/api/payments/public/charge-dinein', paymentLimiter);
+app.use('/api/invoice', publicDineInLimiter);
+app.use('/api/tracking/public', publicDineInLimiter);
+app.use('/api/payments/public/charge-dinein', publicPaymentLimiter);
+app.use('/api/payments/public/generate-qris', publicPaymentLimiter);
 
 const uploadDir = path.resolve(process.cwd(), 'uploads');
 if (!fs.existsSync(uploadDir)) {

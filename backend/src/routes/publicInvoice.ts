@@ -5,38 +5,52 @@ import { verifyReceiptToken } from '../utils/publicTokens';
 
 const router = Router();
 
-async function resolvePublicInvoiceTenantId(req: Request, docNumber: string): Promise<{ tenantId: string | null; error?: { status: number; body: any } }> {
+function formatPublicPhone(rawPhone: string | null | undefined, revealFull: boolean): string | null {
+  const cleaned = String(rawPhone || '').trim();
+  if (!cleaned || cleaned.startsWith('WALKIN-')) return null;
+  if (revealFull) return cleaned;
+  const digits = cleaned.replace(/[^0-9+]/g, '');
+  if (digits.length <= 6) return '***';
+  return `${digits.slice(0, 4)}****${digits.slice(-3)}`;
+}
+
+async function resolvePublicInvoiceTenantId(
+  req: Request,
+  docNumber: string
+): Promise<{ tenantId: string | null; hasVerifiedToken: boolean; error?: { status: number; body: any } }> {
   const rawReceiptToken = (req.query.t as string) || (req.query.token as string) || (req.query.receiptToken as string) || '';
   if (rawReceiptToken) {
     const verified = verifyReceiptToken(rawReceiptToken);
     if (!verified || verified.docNumber !== docNumber) {
       return {
         tenantId: null,
+        hasVerifiedToken: false,
         error: { status: 401, body: { error: 'Token struk digital tidak valid atau tidak cocok dengan nomor nota.', code: 'INVALID_RECEIPT_TOKEN' } }
       };
     }
-    return { tenantId: verified.tenantId };
+    return { tenantId: verified.tenantId, hasVerifiedToken: true };
   }
 
   const rawTenantId = (req.query.tenantId as string) || (req.headers['x-tenant-id'] as string) || '';
   if (rawTenantId.trim()) {
-    return { tenantId: rawTenantId.trim() };
+    return { tenantId: rawTenantId.trim(), hasVerifiedToken: false };
   }
 
   const rawSlug = (req.query.tenant as string) || (req.query.tenantSlug as string) || '';
   if (rawSlug.trim()) {
     const tenant = await prisma.tenant.findUnique({ where: { slug: rawSlug.trim().toLowerCase() }, select: { id: true } });
-    if (tenant) return { tenantId: tenant.id };
-    return { tenantId: null, error: { status: 404, body: { error: 'Toko / restoran tidak ditemukan.' } } };
+    if (tenant) return { tenantId: tenant.id, hasVerifiedToken: false };
+    return { tenantId: null, hasVerifiedToken: false, error: { status: 404, body: { error: 'Toko / restoran tidak ditemukan.' } } };
   }
 
   const resolved = await resolveTenantFromRequest(req);
   if (resolved?.id) {
-    return { tenantId: resolved.id };
+    return { tenantId: resolved.id, hasVerifiedToken: false };
   }
 
   return {
     tenantId: null,
+    hasVerifiedToken: false,
     error: {
       status: 400,
       body: {
@@ -49,7 +63,7 @@ async function resolvePublicInvoiceTenantId(req: Request, docNumber: string): Pr
 
 /**
  * GET /api/public/invoice/order/:orderNumber
- * Mengambil detail nota publik POS (Kafe, Resto, Retail, Laundry) — WAJIB terisolasi tenant
+ * Mengambil detail nota publik POS (Kafe, Resto, Retail, Laundry) — WAJIB terisolasi tenant & hanya tenant ACTIVE
  */
 router.get('/order/:orderNumber', async (req: Request, res: Response) => {
   try {
@@ -58,9 +72,21 @@ router.get('/order/:orderNumber', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Nomor nota tidak valid' });
     }
 
-    const { tenantId, error } = await resolvePublicInvoiceTenantId(req, orderNumber);
+    const { tenantId, hasVerifiedToken, error } = await resolvePublicInvoiceTenantId(req, orderNumber);
     if (error || !tenantId) {
       return res.status(error?.status || 400).json(error?.body || { error: 'Tenant context wajib disertakan.', code: 'TENANT_CONTEXT_REQUIRED' });
+    }
+
+    // Tolak akses struk publik bila tenant sudah SUSPENDED / INACTIVE (izinkan ACTIVE & TRIAL)
+    const tenantStatusRow = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { status: true }
+    });
+    if (!tenantStatusRow || ['SUSPENDED', 'INACTIVE', 'BANNED', 'DELETED'].includes(String(tenantStatusRow.status || '').toUpperCase())) {
+      return res.status(403).json({
+        error: 'Layanan struk digital untuk bisnis ini sedang ditangguhkan atau tidak aktif.',
+        code: 'TENANT_NOT_ACTIVE'
+      });
     }
 
     // 1. Cari di tabel Order (Kafe, Resto, Retail) terikat ketat pada tenantId
@@ -126,7 +152,7 @@ router.get('/order/:orderNumber', async (req: Request, res: Response) => {
           paidAt: order.paidAt || order.createdAt,
           status: order.status,
           customerName: order.customerName || order.customer?.name || 'Pelanggan Umum',
-          customerPhone: order.customerPhone || order.customer?.phone || null,
+          customerPhone: formatPublicPhone(order.customerPhone || order.customer?.phone, hasVerifiedToken),
           tableName: order.table?.name || (order.table?.tableNo ? `Meja ${order.table.tableNo}` : null),
           paymentMethod: order.paymentMethod || 'Tunai',
           subtotal: order.subtotal,
@@ -199,7 +225,7 @@ router.get('/order/:orderNumber', async (req: Request, res: Response) => {
           status: laundry.status,
           paymentStatus: laundry.paymentStatus,
           customerName: laundry.customerName || laundry.customer?.name || 'Pelanggan Laundry',
-          customerPhone: laundry.customerPhone || laundry.customer?.phone || null,
+          customerPhone: formatPublicPhone(laundry.customerPhone || laundry.customer?.phone, hasVerifiedToken),
           rackNumber: laundry.rackLocation || null,
           perfume: laundry.perfumeVariant || null,
           speedTier: laundry.serviceSpeed,
@@ -277,7 +303,7 @@ router.get('/order/:orderNumber', async (req: Request, res: Response) => {
           status: rental.status,
           paymentStatus: rental.paymentStatus,
           customerName: rental.customerName || rental.customer?.name || 'Penyewa Busana',
-          customerPhone: rental.customerPhone || rental.customer?.phone || null,
+          customerPhone: formatPublicPhone(rental.customerPhone || rental.customer?.phone, hasVerifiedToken),
           paymentMethod: rental.paymentMethod || 'Tunai',
           subtotal: rental.rentalSubtotal,
           discount: rental.discount,
@@ -324,7 +350,7 @@ router.get('/order/:orderNumber', async (req: Request, res: Response) => {
 
 /**
  * GET /api/public/invoice/spk/:spkNumber
- * Mengambil detail nota / SPK publik Bengkel Motor & Mobil
+ * Mengambil detail nota / SPK publik Bengkel Motor & Mobil — terisolasi tenant, blokir SUSPENDED, masker PII nomor HP
  */
 router.get('/spk/:spkNumber', async (req: Request, res: Response) => {
   try {
@@ -333,9 +359,21 @@ router.get('/spk/:spkNumber', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Nomor SPK tidak valid' });
     }
 
-    const { tenantId, error } = await resolvePublicInvoiceTenantId(req, spkNumber);
+    const { tenantId, hasVerifiedToken, error } = await resolvePublicInvoiceTenantId(req, spkNumber);
     if (error || !tenantId) {
       return res.status(error?.status || 400).json(error?.body || { error: 'Tenant context wajib disertakan.', code: 'TENANT_CONTEXT_REQUIRED' });
+    }
+
+    // Tolak akses struk SPK bila bengkel SUSPENDED / INACTIVE (izinkan ACTIVE & TRIAL)
+    const tenantStatusRow = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { status: true }
+    });
+    if (!tenantStatusRow || ['SUSPENDED', 'INACTIVE', 'BANNED', 'DELETED'].includes(String(tenantStatusRow.status || '').toUpperCase())) {
+      return res.status(403).json({
+        error: 'Layanan nota SPK untuk bengkel ini sedang ditangguhkan atau tidak aktif.',
+        code: 'TENANT_NOT_ACTIVE'
+      });
     }
 
     const wo = await prisma.workOrder.findFirst({
@@ -375,6 +413,7 @@ router.get('/spk/:spkNumber', async (req: Request, res: Response) => {
     }
 
     const storeSettings = (wo.tenant as any)?.settings?.[0] || (wo.tenant as any)?.settings || {};
+    const subtotal = (wo.totalServices || 0) + (wo.totalParts || 0);
 
     return res.json({
       success: true,
@@ -385,7 +424,7 @@ router.get('/spk/:spkNumber', async (req: Request, res: Response) => {
         completedAt: wo.completedAt,
         status: wo.status,
         customerName: wo.customer?.name || 'Pelanggan Bengkel',
-        customerPhone: wo.customer?.phone || null,
+        customerPhone: formatPublicPhone(wo.customer?.phone, hasVerifiedToken),
         vehiclePlate: wo.vehiclePlate || '-',
         vehicleBrand: wo.vehicleBrand || null,
         vehicleModel: wo.vehicleModel || null,
@@ -394,6 +433,7 @@ router.get('/spk/:spkNumber', async (req: Request, res: Response) => {
         complaint: wo.complaint,
         diagnosis: wo.diagnosis,
         mechanicName: wo.mechanicName || 'Tim Mekanik',
+        subtotal,
         totalServices: wo.totalServices,
         totalParts: wo.totalParts,
         discount: wo.discount,
@@ -411,7 +451,8 @@ router.get('/spk/:spkNumber', async (req: Request, res: Response) => {
         parts: wo.parts.map((p: any) => ({
           id: p.id,
           name: p.partName,
-          partNumber: p.partNumber,
+          partCode: p.partCode || null,
+          partNumber: p.partCode || null,
           price: p.price,
           qty: p.qty,
           subtotal: p.subtotal

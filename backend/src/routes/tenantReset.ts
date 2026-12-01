@@ -614,6 +614,7 @@ router.post('/transactions', authenticateToken, requireRole('SUPERADMIN', 'OWNER
 
       // Bengkel vertical transactions deletion
       await tx.commissionPayout.deleteMany({ where: tenantCondition });
+      await tx.workOrderInvoiceItem.deleteMany({ where: { invoice: { tenantId } } });
       await tx.workOrderInvoice.deleteMany({ where: tenantCondition });
       await tx.workOrderReturnItem.deleteMany({ where: { return: { tenantId } } });
       await tx.workOrderReturn.deleteMany({ where: tenantCondition });
@@ -633,10 +634,10 @@ router.post('/transactions', authenticateToken, requireRole('SUPERADMIN', 'OWNER
       await tx.laundryOrderItem.deleteMany({ where: { order: { tenantId } } });
       const deletedLaundryOrders = await tx.laundryOrder.deleteMany({ where: tenantCondition });
 
-      // Reset pending commission pada profil mekanik
+      // Reset akumulasi komisi (pending & paid) pada profil mekanik secara simetris
       await tx.mechanicProfile.updateMany({
         where: tenantCondition,
-        data: { pendingCommission: 0 }
+        data: { pendingCommission: 0, paidCommission: 0 }
       });
 
       return {
@@ -867,15 +868,22 @@ router.post('/apply-template', authenticateToken, async (req: AuthRequest, res: 
     }
 
     const createdStats = await prisma.$transaction(async (tx) => {
-      // 1. Opsional: Bersihkan katalog lama jika dicentang
+      // 1. Opsional: Bersihkan katalog lama jika dicentang (FK-safe child -> parent order)
       if (wipeExistingFirst) {
         await tx.recipeItem.deleteMany({ where: { product: { tenantId } } });
         await tx.wasteLog.deleteMany({ where: { product: { tenantId } } });
         await tx.ingredientLog.deleteMany({ where: { tenantId } });
         await tx.purchaseOrderItem.updateMany({ where: { product: { tenantId } }, data: { productId: null } });
-        
-        // Bersihkan part bengkel jika ada relasi ke produk
+
+        // Bersihkan relasi Bengkel & Retail yang merujuk Product/ServiceType agar tidak crash P2003
         await tx.workOrderPart.updateMany({ where: { tenantId }, data: { productId: null } });
+        await tx.workOrderService.updateMany({ where: { tenantId }, data: { serviceTypeId: null } });
+        await tx.partRequest.updateMany({ where: { tenantId }, data: { productId: null } });
+        await tx.supplierInvoicePayment.deleteMany({ where: { tenantId } });
+        await tx.supplierInvoiceItem.deleteMany({ where: { invoice: { tenantId } } });
+        await tx.supplierInvoice.deleteMany({ where: { tenantId } });
+        await tx.productUOM.deleteMany({ where: { tenantId } });
+        await tx.productPriceTier.deleteMany({ where: { tenantId } });
         await tx.serviceType.deleteMany({ where: { tenantId } });
 
         await tx.product.deleteMany({ where: { tenantId } });
@@ -1041,7 +1049,7 @@ router.post('/apply-template', authenticateToken, async (req: AuthRequest, res: 
       if (template.serviceTypes && template.serviceTypes.length > 0) {
         for (const st of template.serviceTypes) {
           const existingSt = await tx.serviceType.findFirst({
-            where: { tenantId, name: st.name }
+            where: { tenantId, name: st.name, deletedAt: null }
           });
           if (!existingSt) {
             await tx.serviceType.create({
@@ -1052,9 +1060,7 @@ router.post('/apply-template', authenticateToken, async (req: AuthRequest, res: 
                 priceMitra: st.priceMitra,
                 priceGrosir: st.priceGrosir,
                 vehicleType: st.vehicleType || 'ALL',
-                commissionValue: Math.round(st.priceRetail * 0.2), // Default 20% komisi jasa
-                commissionType: 'PERCENTAGE',
-                status: 'ACTIVE'
+                isActive: true
               }
             });
             createdServicesCount++;
@@ -1116,8 +1122,10 @@ async function captureTenantStateSnapshot(tenantId: string) {
     ingredients, recipeItems, ingredientLogs, purchaseOrders,
     debts, debtPayments, leaveRequests, shiftHandovers, kitchenChecklists,
     // Bengkel
-    workOrders, workOrderParts, workOrderServices, workOrderInvoices,
+    workOrders, workOrderParts, workOrderServices, workOrderInvoices, workOrderInvoiceItems,
+    workOrderReturns, workOrderReturnItems,
     vehicles, serviceTypes, mechanicProfiles, commissionPayouts, partRequests,
+    supplierInvoices, supplierInvoiceItems, supplierInvoicePayments,
     // Retail
     productUoms, productPriceTiers, deliveryOrders, deliveryOrderItems,
     // Laundry
@@ -1150,11 +1158,17 @@ async function captureTenantStateSnapshot(tenantId: string) {
     prisma.workOrderPart.findMany({ where: whereTenant }),
     prisma.workOrderService.findMany({ where: whereTenant }),
     prisma.workOrderInvoice.findMany({ where: whereTenant }),
+    prisma.workOrderInvoiceItem.findMany({ where: { invoice: { tenantId } } }),
+    prisma.workOrderReturn.findMany({ where: whereTenant }),
+    prisma.workOrderReturnItem.findMany({ where: { return: { tenantId } } }),
     prisma.vehicle.findMany({ where: whereTenant }),
     prisma.serviceType.findMany({ where: whereTenant }),
     prisma.mechanicProfile.findMany({ where: whereTenant }),
     prisma.commissionPayout.findMany({ where: whereTenant }),
     prisma.partRequest.findMany({ where: whereTenant }),
+    prisma.supplierInvoice.findMany({ where: whereTenant }),
+    prisma.supplierInvoiceItem.findMany({ where: { invoice: { tenantId } } }),
+    prisma.supplierInvoicePayment.findMany({ where: whereTenant }),
     // Retail
     prisma.productUOM.findMany({ where: whereTenant }),
     prisma.productPriceTier.findMany({ where: whereTenant }),
@@ -1171,8 +1185,10 @@ async function captureTenantStateSnapshot(tenantId: string) {
     ingredients, recipeItems, ingredientLogs, purchaseOrders,
     debts, debtPayments, leaveRequests, shiftHandovers, kitchenChecklists,
     // Bengkel
-    workOrders, workOrderParts, workOrderServices, workOrderInvoices,
+    workOrders, workOrderParts, workOrderServices, workOrderInvoices, workOrderInvoiceItems,
+    workOrderReturns, workOrderReturnItems,
     vehicles, serviceTypes, mechanicProfiles, commissionPayouts, partRequests,
+    supplierInvoices, supplierInvoiceItems, supplierInvoicePayments,
     // Retail
     productUoms, productPriceTiers, deliveryOrders, deliveryOrderItems,
     // Laundry
@@ -1606,7 +1622,16 @@ export async function executeTenantRestoreTransaction(
             stock: Number(prod.stock) || 0,
             minStock: Number(prod.minStock) || 1,
             imageUrl: prod.imageUrl || null,
-            status: prod.status || 'Aktif'
+            status: prod.status || 'Aktif',
+            // Preserve Bengkel 3-tier pricing & sparepart fields
+            sellPriceRetail: prod.sellPriceRetail != null ? Number(prod.sellPriceRetail) : null,
+            sellPriceMitra: prod.sellPriceMitra != null ? Number(prod.sellPriceMitra) : null,
+            sellPriceGrosir: prod.sellPriceGrosir != null ? Number(prod.sellPriceGrosir) : null,
+            minQtyGrosir: prod.minQtyGrosir != null ? Number(prod.minQtyGrosir) : null,
+            brand: prod.brand || null,
+            vehicleType: prod.vehicleType || null,
+            storageLocation: prod.storageLocation || null,
+            baseUom: prod.baseUom || 'PCS'
           }
         });
         productMap.set(prod.id, created.id);
@@ -1783,20 +1808,35 @@ export async function executeTenantRestoreTransaction(
     });
     const validTenantUserIds = new Set<number>([userId, ...tenantMembers.map(m => m.userId)]);
 
+    const mechanicProfileMap = new Map<string, string>();
     if (Array.isArray(data.mechanicProfiles)) {
       for (const mp of data.mechanicProfiles) {
         const safeUserId = (mp.userId && validTenantUserIds.has(Number(mp.userId))) ? Number(mp.userId) : userId;
-        await tx.mechanicProfile.create({
-          data: {
+        const createdMp = await tx.mechanicProfile.upsert({
+          where: {
+            tenantId_userId: {
+              tenantId,
+              userId: safeUserId
+            }
+          },
+          update: {
+            commissionRate: Number(mp.commissionRate) || 0,
+            commissionType: mp.commissionType || 'PERCENT',
+            pendingCommission: Number(mp.pendingCommission) || 0,
+            paidCommission: Number(mp.paidCommission) || 0
+          },
+          create: {
             tenantId,
             userId: safeUserId,
-            specialization: mp.specialization || 'Mekanik Umum',
             commissionRate: Number(mp.commissionRate) || 0,
             commissionType: mp.commissionType || 'PERCENT',
             pendingCommission: Number(mp.pendingCommission) || 0,
             paidCommission: Number(mp.paidCommission) || 0
           }
         }).catch(() => null);
+        if (createdMp && mp.id) {
+          mechanicProfileMap.set(mp.id, createdMp.id);
+        }
       }
     }
 
@@ -1997,13 +2037,14 @@ export async function executeTenantRestoreTransaction(
       }
     }
 
-    // l. If FULL_OVERWRITE: Restore Bengkel Transactions (WorkOrders, Parts, Services)
+    // l. If FULL_OVERWRITE: Restore Bengkel Transactions (WorkOrders, Parts, Services, Invoices, Returns, Payouts, Defecta, SupplierInvoices)
     let restoredWorkOrdersCount = 0;
     const workOrderMap = new Map<string, string>();
     if (mode === 'FULL_OVERWRITE' && Array.isArray(data.workOrders)) {
       for (const wo of data.workOrders) {
         const newVehicleId = wo.vehicleId ? (vehicleMap.get(wo.vehicleId) || null) : null;
         const newCustomerId = wo.customerId ? (customerMap.get(wo.customerId) || null) : null;
+        const safeMechanicId = (wo.mechanicId && validTenantUserIds.has(Number(wo.mechanicId))) ? Number(wo.mechanicId) : null;
         const createdWo = await tx.workOrder.create({
           data: {
             tenantId,
@@ -2021,6 +2062,7 @@ export async function executeTenantRestoreTransaction(
             notes: wo.notes || null,
             status: wo.status || 'DONE',
             priceTier: wo.priceTier || 'UMUM',
+            mechanicId: safeMechanicId,
             mechanicName: wo.mechanicName || null,
             totalServices: Number(wo.totalServices) || 0,
             totalParts: Number(wo.totalParts) || 0,
@@ -2028,6 +2070,10 @@ export async function executeTenantRestoreTransaction(
             taxAmount: Number(wo.taxAmount) || 0,
             totalAmount: Number(wo.totalAmount) || 0,
             paidAmount: Number(wo.paidAmount) || 0,
+            completedAt: wo.completedAt ? new Date(wo.completedAt) : null,
+            deliveredAt: wo.deliveredAt ? new Date(wo.deliveredAt) : null,
+            cancelledAt: wo.cancelledAt ? new Date(wo.cancelledAt) : null,
+            cancelReason: wo.cancelReason || null,
             createdAt: wo.createdAt ? new Date(wo.createdAt) : new Date()
           }
         });
@@ -2038,8 +2084,9 @@ export async function executeTenantRestoreTransaction(
       if (Array.isArray(data.workOrderParts)) {
         for (const part of data.workOrderParts) {
           const newWoId = workOrderMap.get(part.workOrderId);
-          const newProdId = productMap.get(part.productId) || Array.from(productMap.values())[0];
-          if (newWoId && newProdId) {
+          // Jangan kaitkan sparepart manual (productId null) ke produk acak
+          const newProdId = part.productId ? (productMap.get(part.productId) || null) : null;
+          if (newWoId) {
             await tx.workOrderPart.create({
               data: {
                 tenantId,
@@ -2048,8 +2095,10 @@ export async function executeTenantRestoreTransaction(
                 partName: part.partName || 'Sparepart',
                 partCode: part.partCode || null,
                 price: Number(part.price || part.sellPrice) || 0,
+                buyPrice: Number(part.buyPrice) || 0,
                 qty: Number(part.qty) || 1,
-                subtotal: Number(part.subtotal) || 0
+                subtotal: Number(part.subtotal) || 0,
+                stockDeducted: Boolean(part.stockDeducted)
               }
             });
           }
@@ -2061,6 +2110,7 @@ export async function executeTenantRestoreTransaction(
           const newWoId = workOrderMap.get(svc.workOrderId);
           if (newWoId) {
             const newStId = svc.serviceTypeId ? (serviceTypeMap.get(svc.serviceTypeId) || null) : null;
+            const safeSvcMechId = (svc.mechanicId && validTenantUserIds.has(Number(svc.mechanicId))) ? Number(svc.mechanicId) : null;
             await tx.workOrderService.create({
               data: {
                 tenantId,
@@ -2070,10 +2120,205 @@ export async function executeTenantRestoreTransaction(
                 vehicleType: svc.vehicleType || 'MOTOR',
                 price: Number(svc.price) || 0,
                 qty: Number(svc.qty) || 1,
-                subtotal: Number(svc.subtotal) || 0
+                subtotal: Number(svc.subtotal) || 0,
+                mechanicId: safeSvcMechId,
+                mechanicName: svc.mechanicName || null
               }
             });
           }
+        }
+      }
+
+      // Restore WorkOrderInvoices & Items
+      const woInvoiceMap = new Map<string, string>();
+      if (Array.isArray(data.workOrderInvoices)) {
+        for (const inv of data.workOrderInvoices) {
+          const mappedCustId = inv.customerId ? (customerMap.get(inv.customerId) || null) : null;
+          const createdInv = await tx.workOrderInvoice.create({
+            data: {
+              tenantId,
+              invoiceNumber: inv.invoiceNumber,
+              customerId: mappedCustId,
+              billingName: inv.billingName || 'Pelanggan B2B',
+              billingAddress: inv.billingAddress || null,
+              billingNpwp: inv.billingNpwp || null,
+              subtotal: Number(inv.subtotal) || 0,
+              taxRate: Number(inv.taxRate) || 0,
+              taxAmount: Number(inv.taxAmount) || 0,
+              totalAmount: Number(inv.totalAmount) || 0,
+              paidAmount: Number(inv.paidAmount) || 0,
+              dueDate: inv.dueDate ? new Date(inv.dueDate) : null,
+              status: inv.status || 'DRAFT',
+              notes: inv.notes || null,
+              createdAt: inv.createdAt ? new Date(inv.createdAt) : new Date()
+            }
+          }).catch(() => null);
+          if (createdInv && inv.id) woInvoiceMap.set(inv.id, createdInv.id);
+        }
+      }
+      if (Array.isArray(data.workOrderInvoiceItems)) {
+        for (const item of data.workOrderInvoiceItems) {
+          const newInvId = woInvoiceMap.get(item.invoiceId);
+          const newWoId = workOrderMap.get(item.workOrderId);
+          if (newInvId && newWoId) {
+            await tx.workOrderInvoiceItem.create({
+              data: {
+                tenantId,
+                invoiceId: newInvId,
+                workOrderId: newWoId,
+                amount: Number(item.amount) || 0
+              }
+            }).catch(() => null);
+          }
+        }
+      }
+
+      // Restore WorkOrderReturns & Items
+      const woReturnMap = new Map<string, string>();
+      if (Array.isArray(data.workOrderReturns)) {
+        for (const ret of data.workOrderReturns) {
+          const newWoId = workOrderMap.get(ret.workOrderId);
+          if (!newWoId) continue;
+          const safeHandler = (ret.handledBy && validTenantUserIds.has(Number(ret.handledBy))) ? Number(ret.handledBy) : userId;
+          const createdRet = await tx.workOrderReturn.create({
+            data: {
+              tenantId,
+              workOrderId: newWoId,
+              type: ret.type || 'PART_RETURN_STOCK',
+              reason: ret.reason || '-',
+              handledBy: safeHandler,
+              refundAmount: Number(ret.refundAmount) || 0,
+              createdAt: ret.createdAt ? new Date(ret.createdAt) : new Date()
+            }
+          }).catch(() => null);
+          if (createdRet && ret.id) woReturnMap.set(ret.id, createdRet.id);
+        }
+      }
+      if (Array.isArray(data.workOrderReturnItems)) {
+        for (const ri of data.workOrderReturnItems) {
+          const newRetId = woReturnMap.get(ri.returnId);
+          if (!newRetId) continue;
+          const newProdId = ri.productId ? (productMap.get(ri.productId) || null) : null;
+          await tx.workOrderReturnItem.create({
+            data: {
+              tenantId,
+              returnId: newRetId,
+              partName: ri.partName || 'Sparepart',
+              productId: newProdId,
+              qty: Number(ri.qty) || 1,
+              unitPrice: Number(ri.unitPrice) || 0,
+              subtotal: Number(ri.subtotal) || 0,
+              stockRestored: Boolean(ri.stockRestored)
+            }
+          }).catch(() => null);
+        }
+      }
+
+      // Restore CommissionPayouts
+      if (Array.isArray(data.commissionPayouts)) {
+        for (const cp of data.commissionPayouts) {
+          const newMechProfileId = mechanicProfileMap.get(cp.mechanicId);
+          if (!newMechProfileId) continue;
+          const safePaidBy = (cp.paidById && validTenantUserIds.has(Number(cp.paidById))) ? Number(cp.paidById) : userId;
+          await tx.commissionPayout.create({
+            data: {
+              tenantId,
+              mechanicId: newMechProfileId,
+              period: cp.period || new Date().toISOString().slice(0, 7),
+              amount: Number(cp.amount) || 0,
+              paidById: safePaidBy,
+              notes: cp.notes || null,
+              createdAt: cp.createdAt ? new Date(cp.createdAt) : new Date()
+            }
+          }).catch(() => null);
+        }
+      }
+
+      // Restore PartRequests (Defecta)
+      if (Array.isArray(data.partRequests)) {
+        for (const pr of data.partRequests) {
+          const newProdId = pr.productId ? (productMap.get(pr.productId) || null) : null;
+          await tx.partRequest.create({
+            data: {
+              tenantId,
+              productId: newProdId,
+              partName: pr.partName || 'Sparepart',
+              brand: pr.brand || null,
+              vehicleType: pr.vehicleType || 'MOTOR',
+              requestedQty: Number(pr.requestedQty) || 1,
+              notes: pr.notes || null,
+              customerName: pr.customerName || null,
+              customerPhone: pr.customerPhone || null,
+              status: pr.status || 'PENDING',
+              targetPurchaseDate: pr.targetPurchaseDate ? new Date(pr.targetPurchaseDate) : null,
+              createdAt: pr.createdAt ? new Date(pr.createdAt) : new Date()
+            }
+          }).catch(() => null);
+        }
+      }
+
+      // Restore SupplierInvoices, Items & Payments
+      const supInvMap = new Map<string, string>();
+      if (Array.isArray(data.supplierInvoices)) {
+        for (const si of data.supplierInvoices) {
+          const newSupId = supplierMap.get(si.supplierId);
+          if (!newSupId) continue;
+          const createdSi = await tx.supplierInvoice.create({
+            data: {
+              tenantId,
+              supplierId: newSupId,
+              invoiceNumber: si.invoiceNumber,
+              invoiceDate: si.invoiceDate ? new Date(si.invoiceDate) : new Date(),
+              paymentTerm: si.paymentTerm || 'NET_30',
+              dueDate: si.dueDate ? new Date(si.dueDate) : new Date(),
+              subtotal: Number(si.subtotal) || 0,
+              taxAmount: Number(si.taxAmount) || 0,
+              totalAmount: Number(si.totalAmount) || 0,
+              paidAmount: Number(si.paidAmount) || 0,
+              remainingAmount: Number(si.remainingAmount) || 0,
+              status: si.status || 'UNPAID',
+              notes: si.notes || null,
+              receivedBy: si.receivedBy || null,
+              proofImageUrl: si.proofImageUrl || null,
+              createdAt: si.createdAt ? new Date(si.createdAt) : new Date()
+            }
+          }).catch(() => null);
+          if (createdSi && si.id) supInvMap.set(si.id, createdSi.id);
+        }
+      }
+      if (Array.isArray(data.supplierInvoiceItems)) {
+        for (const sit of data.supplierInvoiceItems) {
+          const newSiId = supInvMap.get(sit.invoiceId);
+          const newProdId = productMap.get(sit.productId);
+          if (!newSiId || !newProdId) continue;
+          await tx.supplierInvoiceItem.create({
+            data: {
+              tenantId,
+              invoiceId: newSiId,
+              productId: newProdId,
+              partName: sit.partName || 'Sparepart',
+              qty: Number(sit.qty) || 1,
+              buyPrice: Number(sit.buyPrice) || 0,
+              subtotal: Number(sit.subtotal) || 0
+            }
+          }).catch(() => null);
+        }
+      }
+      if (Array.isArray(data.supplierInvoicePayments)) {
+        for (const sip of data.supplierInvoicePayments) {
+          const newSiId = supInvMap.get(sip.invoiceId);
+          if (!newSiId) continue;
+          await tx.supplierInvoicePayment.create({
+            data: {
+              tenantId,
+              invoiceId: newSiId,
+              amount: Number(sip.amount) || 0,
+              paymentMethod: sip.paymentMethod || 'CASH',
+              paymentDate: sip.paymentDate ? new Date(sip.paymentDate) : new Date(),
+              referenceNo: sip.referenceNo || null,
+              notes: sip.notes || null
+            }
+          }).catch(() => null);
         }
       }
     }
@@ -2322,6 +2567,7 @@ router.post('/delete-account', authenticateToken, requireRole('SUPERADMIN', 'OWN
     }
 
     await prisma.$transaction(async (tx) => {
+      // 1. Order & Payment transactions
       const orders = await tx.order.findMany({ where: { tenantId }, select: { id: true } });
       const orderIds = orders.map(o => o.id);
       if (orderIds.length > 0) {
@@ -2332,13 +2578,59 @@ router.post('/delete-account', authenticateToken, requireRole('SUPERADMIN', 'OWN
       await tx.cashFlow.deleteMany({ where: { tenantId } });
       await tx.shift.deleteMany({ where: { tenantId } });
       await tx.attendance.deleteMany({ where: { tenantId } });
+      await tx.leaveRequest.deleteMany({ where: { tenantId } });
+      await tx.employeeLoan.deleteMany({ where: { tenantId } });
       await tx.reservation.deleteMany({ where: { tenantId } });
       await tx.debtPayment.deleteMany({ where: { tenantId } });
       await tx.debt.deleteMany({ where: { tenantId } });
+      await tx.pointLog.deleteMany({ where: { tenantId } });
+      await tx.voucher.deleteMany({ where: { tenantId } });
       await tx.kitchenChecklist.deleteMany({ where: { tenantId } });
       await tx.shiftHandover.deleteMany({ where: { tenantId } });
+
+      // 2. Bengkel vertical — seluruh 15 tabel child -> parent (UU PDP Right to Erasure & anti P2003 Restrict)
+      await tx.commissionPayout.deleteMany({ where: { tenantId } });
+      await tx.workOrderInvoiceItem.deleteMany({ where: { invoice: { tenantId } } });
+      await tx.workOrderInvoice.deleteMany({ where: { tenantId } });
+      await tx.workOrderReturnItem.deleteMany({ where: { return: { tenantId } } });
+      await tx.workOrderReturn.deleteMany({ where: { tenantId } });
+      await tx.workOrderPart.deleteMany({ where: { tenantId } });
+      await tx.workOrderService.deleteMany({ where: { tenantId } });
+      await tx.workOrder.deleteMany({ where: { tenantId } });
+      await tx.partRequest.deleteMany({ where: { tenantId } });
+      await tx.supplierInvoicePayment.deleteMany({ where: { tenantId } });
+      await tx.supplierInvoiceItem.deleteMany({ where: { invoice: { tenantId } } });
+      await tx.supplierInvoice.deleteMany({ where: { tenantId } });
+      await tx.mechanicProfile.deleteMany({ where: { tenantId } });
+      await tx.serviceType.deleteMany({ where: { tenantId } });
+      await tx.vehicle.deleteMany({ where: { tenantId } });
+
+      // 3. Retail, Laundry & Rental vertical entities
+      await tx.deliveryOrderItem.deleteMany({ where: { deliveryOrder: { tenantId } } });
+      await tx.deliveryOrder.deleteMany({ where: { tenantId } });
+      await tx.productUOM.deleteMany({ where: { tenantId } });
+      await tx.productPriceTier.deleteMany({ where: { tenantId } });
+      await tx.laundryOrderItem.deleteMany({ where: { order: { tenantId } } });
+      await tx.laundryOrder.deleteMany({ where: { tenantId } });
+      await tx.rentalOrderItem.deleteMany({ where: { order: { tenantId } } });
+      await tx.rentalOrder.deleteMany({ where: { tenantId } });
+
+      // 4. Warehouse, PO & Inventory
       await tx.wasteLog.deleteMany({ where: { tenantId } });
       await tx.ingredientLog.deleteMany({ where: { tenantId } });
+      await tx.warehouseInboundItem.deleteMany({ where: { inbound: { tenantId } } });
+      await tx.warehouseInbound.deleteMany({ where: { tenantId } });
+      await tx.warehouseRequisitionItem.deleteMany({ where: { requisition: { tenantId } } });
+      await tx.warehouseRequisition.deleteMany({ where: { tenantId } });
+      await tx.warehouseSaleItem.deleteMany({ where: { sale: { tenantId } } });
+      await tx.warehouseSale.deleteMany({ where: { tenantId } });
+      const pos = await tx.purchaseOrder.findMany({ where: { tenantId }, select: { id: true } });
+      if (pos.length > 0) {
+        await tx.purchaseOrderItem.deleteMany({ where: { poId: { in: pos.map(p => p.id) } } });
+      }
+      await tx.purchaseOrder.deleteMany({ where: { tenantId } });
+
+      // 5. Catalog, CRM & Suppliers
       await tx.drinkModifier.deleteMany({ where: { tenantId } });
       await tx.recipeItem.deleteMany({ where: { product: { tenantId } } });
       await tx.product.deleteMany({ where: { tenantId } });

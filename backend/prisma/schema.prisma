@@ -187,7 +187,7 @@ model User {
   employeeLoans     EmployeeLoan[]
   auditLogs         AuditLog[]
   wasteLogs         WasteLog[]
-  mechanicProfile   MechanicProfile?
+  mechanicProfiles  MechanicProfile[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -831,6 +831,7 @@ model CashFlow {
   @@index([tenantId, type])
   @@index([tenantId, status])
   @@index([tenantId, cashPocket])
+  @@index([tenantId, cashPocket, status, date])
   @@index([userId])
 }
 
@@ -1219,9 +1220,10 @@ model Debt {
   tenant     Tenant?       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   customer   Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
   customerId Int
-  order      Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  orderId    Int?          @unique
-  amount     Float
+  order       Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderId     Int?          @unique
+  workOrderId String?
+  amount      Float
   remaining  Float
   status     String        @default("Belum Lunas")
   dueDate    DateTime?
@@ -1234,6 +1236,7 @@ model Debt {
   @@index([tenantId, status]) // Filter piutang belum lunas / lunas
   @@index([tenantId, customerId]) // Lookup piutang per customer
   @@index([tenantId, dueDate]) // Aging report — piutang jatuh tempo
+  @@index([tenantId, workOrderId])
 }
 
 model DebtPayment {
@@ -1733,6 +1736,10 @@ model WorkOrder {
   @@unique([tenantId, spkNumber])
   @@index([tenantId])
   @@index([tenantId, status])
+  @@index([tenantId, status, updatedAt])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, deliveredAt])
+  @@index([tenantId, completedAt])
   @@index([tenantId, vehiclePlate])
   @@index([customerId])
   @@index([tenantId, createdAt])
@@ -1760,6 +1767,8 @@ model WorkOrderService {
   createdAt DateTime @default(now())
 
   @@index([tenantId])
+  @@index([tenantId, workOrderId])
+  @@index([tenantId, mechanicId])
   @@index([workOrderId])
   @@index([mechanicId])
 }
@@ -1776,6 +1785,7 @@ model WorkOrderPart {
   partName      String // Snapshot / manual input jika tidak dari katalog
   partCode      String?
   price         Float // Harga sesuai priceTier saat ditambahkan
+  buyPrice      Float   @default(0) // Snapshot HPP saat part ditambahkan
   qty           Int     @default(1)
   subtotal      Float
   stockDeducted Boolean @default(false) // true = stok sudah dipotong
@@ -1783,7 +1793,9 @@ model WorkOrderPart {
   createdAt DateTime @default(now())
 
   @@index([tenantId])
+  @@index([tenantId, productId])
   @@index([workOrderId])
+  @@index([workOrderId, stockDeducted])
   @@index([productId])
 }
 
@@ -1809,6 +1821,7 @@ model WorkOrderReturn {
 
 model WorkOrderReturnItem {
   id       String          @id @default(uuid())
+  tenantId String?
   returnId String
   return   WorkOrderReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
 
@@ -1819,19 +1832,20 @@ model WorkOrderReturnItem {
   subtotal      Float
   stockRestored Boolean @default(false)
 
+  @@index([tenantId])
   @@index([returnId])
 }
 
-// W1-A-11: MechanicProfile — Profil & komisi mekanik (BENGKEL only)
+// W1-A-11: MechanicProfile — Profil & komisi mekanik (BENGKEL only, terisolasi per tenant)
 model MechanicProfile {
   id       String @id @default(uuid())
   tenantId String
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  userId   Int    @unique
+  userId   Int
   user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  commissionType String @default("PERCENT") // PERCENT | NONE
-  commissionRate Float  @default(0) // 0.20 = 20% dari subtotal jasa
+  commissionType String @default("PERCENT") // PERCENT | FLAT | NONE
+  commissionRate Float  @default(0) // 0.20 = 20% dari subtotal jasa, atau nominal rupiah untuk FLAT
 
   pendingCommission Float @default(0) // Akumulasi komisi belum dibayar
   paidCommission    Float @default(0) // Total komisi sudah dibayar
@@ -1841,7 +1855,9 @@ model MechanicProfile {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@unique([tenantId, userId])
   @@index([tenantId])
+  @@index([userId])
 }
 
 // W1-A-12: CommissionPayout — Rekap pembayaran komisi per periode
@@ -1898,11 +1914,14 @@ model WorkOrderInvoice {
   @@unique([tenantId, invoiceNumber])
   @@index([tenantId])
   @@index([tenantId, status])
+  @@index([tenantId, status, dueDate])
+  @@index([status, dueDate])
   @@index([customerId])
 }
 
 model WorkOrderInvoiceItem {
   id          String           @id @default(uuid())
+  tenantId    String?
   invoiceId   String
   invoice     WorkOrderInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   workOrderId String
@@ -1910,6 +1929,7 @@ model WorkOrderInvoiceItem {
 
   amount Float
 
+  @@index([tenantId])
   @@index([invoiceId])
   @@index([workOrderId])
 }
@@ -1937,6 +1957,7 @@ model PartRequest {
 
   @@index([tenantId])
   @@index([tenantId, status])
+  @@index([tenantId, createdAt])
   @@index([productId])
 }
 
@@ -1974,11 +1995,13 @@ model SupplierInvoice {
   @@index([tenantId])
   @@index([tenantId, supplierId])
   @@index([tenantId, status])
+  @@index([tenantId, status, dueDate])
   @@index([tenantId, dueDate])
 }
 
 model SupplierInvoiceItem {
   id        String          @id @default(uuid())
+  tenantId  String?
   invoiceId String
   invoice   SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   productId Int
@@ -1991,6 +2014,7 @@ model SupplierInvoiceItem {
 
   createdAt DateTime @default(now())
 
+  @@index([tenantId])
   @@index([invoiceId])
   @@index([productId])
 }
@@ -2011,6 +2035,7 @@ model SupplierInvoicePayment {
   createdAt DateTime @default(now())
 
   @@index([tenantId])
+  @@index([tenantId, paymentDate])
   @@index([invoiceId])
 }
 

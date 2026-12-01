@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import { authenticateToken, requirePermission, AuthRequest } from '../middlewares/authMiddleware';
 import { invalidateTenantCache } from '../middlewares/tenantResolver';
-import { quotaService } from '../services/QuotaService';
+import { quotaService, resolveEffectiveMaxProducts } from '../services/QuotaService';
 import { featureService } from '../services/FeatureService';
 import { AuditLogger } from '../services/AuditLogger';
 import prisma from '../db';
@@ -73,12 +73,14 @@ router.get('/my-subscription', authenticateToken, async (req: AuthRequest, res: 
       isTrialExpired
     );
 
+    const fallbackMaxProducts = resolveEffectiveMaxProducts(plan.code, plan.maxProducts, tenant.businessType);
+
     // Ambil pemakaian kuota saat ini
     const usageData = await quotaService.getUsageAndLimits(tenantId).catch(() => ({
       quotas: {
         outlets: { used: tenant._count.outlets, max: plan.maxOutlets, remaining: Math.max(0, plan.maxOutlets - tenant._count.outlets), isExceeded: tenant._count.outlets >= plan.maxOutlets },
         users: { used: tenant._count.memberships, max: plan.maxUsers, remaining: Math.max(0, plan.maxUsers - tenant._count.memberships), isExceeded: tenant._count.memberships >= plan.maxUsers },
-        products: { used: tenant._count.products, max: plan.maxProducts, remaining: Math.max(0, plan.maxProducts - tenant._count.products), isExceeded: tenant._count.products >= plan.maxProducts }
+        products: { used: tenant._count.products, max: fallbackMaxProducts, remaining: Math.max(0, fallbackMaxProducts - tenant._count.products), isExceeded: tenant._count.products >= fallbackMaxProducts }
       }
     }));
 

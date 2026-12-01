@@ -31,7 +31,7 @@ export function getDefaultPermissionsForRole(roleName?: string): string[] {
   const r = String(roleName || '').trim().toUpperCase();
   if (r === 'OWNER' || r === 'ADMIN' || r === 'SUPERADMIN') {
     return [
-      'pos.view', 'pos.create', 'pos.discount', 'pos.void', 'pos.reprint',
+      'pos.view', 'pos.create', 'pos.discount', 'pos.void', 'pos.refund', 'pos.reprint', 'bengkel.spk.work',
       'tables.view', 'tables.manage', 'reservations.view', 'reservations.manage',
       'products.view', 'products.manage', 'categories.view', 'categories.manage',
       'cashflow.view', 'cashflow.manage', 'shifts.manage',
@@ -44,7 +44,7 @@ export function getDefaultPermissionsForRole(roleName?: string): string[] {
   }
   if (r === 'MANAGER' || r === 'MANAJER') {
     return [
-      'pos.view', 'pos.create', 'pos.discount', 'pos.void', 'pos.reprint',
+      'pos.view', 'pos.create', 'pos.discount', 'pos.void', 'pos.refund', 'pos.reprint', 'bengkel.spk.work',
       'tables.view', 'tables.manage', 'reservations.view', 'reservations.manage',
       'products.view', 'products.manage', 'categories.view', 'categories.manage',
       'cashflow.view', 'cashflow.manage', 'shifts.manage',
@@ -56,11 +56,31 @@ export function getDefaultPermissionsForRole(roleName?: string): string[] {
   }
   if (r === 'CASHIER' || r === 'KASIR') {
     return [
-      'pos.view', 'pos.create', 'pos.reprint',
+      'pos.view', 'pos.create', 'pos.reprint', 'bengkel.spk.work',
       'tables.view', 'tables.manage', 'reservations.view', 'reservations.manage',
       'products.view', 'categories.view',
       'cashflow.view', 'cashflow.manage', 'shifts.manage',
       'attendance.clock', 'crm.view', 'crm.manage', 'kds.view'
+    ];
+  }
+  if (r === 'SERVICE_ADVISOR' || r === 'FRONT_DESK' || r === 'SA') {
+    return [
+      'pos.view', 'pos.create', 'pos.reprint', 'bengkel.spk.work',
+      'products.view', 'categories.view',
+      'crm.view', 'crm.manage', 'attendance.clock'
+    ];
+  }
+  if (r === 'MEKANIK' || r === 'MECHANIC' || r === 'MONTIR') {
+    return [
+      'pos.view', 'products.view', 'bengkel.spk.work', 'attendance.clock'
+    ];
+  }
+  if (r === 'GUDANG' || r === 'WAREHOUSE') {
+    return [
+      'products.view', 'products.manage', 'categories.view',
+      'inventory.view', 'inventory.adjust', 'inventory.po', 'suppliers.manage',
+      'warehouse.view', 'warehouse.inbound', 'warehouse.requisition', 'warehouse.sales',
+      'attendance.clock'
     ];
   }
   if (r === 'BARISTA' || r === 'KITCHEN' || r === 'DAPUR') {

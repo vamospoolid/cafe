@@ -79,7 +79,7 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
     planCode: initialPlan,
     timezone: 'Asia/Jakarta',
     currency: 'IDR',
-    taxPercentage: 10,
+    taxPercentage: resolveBusinessType(initialBusinessType) === 'coffee' ? 10 : 0,
     servicePercentage: 0
   });
 
@@ -133,9 +133,24 @@ export const TenantRegisterWizard: React.FC<WizardProps> = ({
 
   useEffect(() => {
     if (initialBusinessType) {
-      setBusinessType(resolveBusinessType(initialBusinessType));
+      const resolved = resolveBusinessType(initialBusinessType);
+      setBusinessType(resolved);
+      setFormData(prev => ({
+        ...prev,
+        taxPercentage: resolved === 'coffee' ? 10 : 0,
+        servicePercentage: 0
+      }));
     }
   }, [initialBusinessType]);
+
+  // Selaraskan default pajak saat user berpindah vertikal di wizard (Bengkel/Non-Kafe default 0%)
+  useEffect(() => {
+    setFormData(prev => ({
+      ...prev,
+      taxPercentage: businessType === 'coffee' ? (prev.taxPercentage === 0 ? 10 : prev.taxPercentage) : 0,
+      servicePercentage: businessType === 'coffee' ? prev.servicePercentage : 0
+    }));
+  }, [businessType]);
 
   // Realtime Slug Checker
   useEffect(() => {

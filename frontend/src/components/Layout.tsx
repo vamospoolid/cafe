@@ -268,6 +268,8 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
       if (ru === 'DAPUR' && (isManager || roleUpper === 'DAPUR' || roleUpper === 'KITCHEN' || roleUpper === 'BARISTA' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
       if (ru === 'WAITER' && (isManager || roleUpper === 'WAITER' || roleUpper === 'PELAYAN' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
       if (ru === 'GUDANG' && (isManager || roleUpper === 'GUDANG' || roleUpper === 'WAREHOUSE' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
+      if (ru === 'MEKANIK' && (isManager || roleUpper === 'MEKANIK' || roleUpper === 'MECHANIC' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
+      if (ru === 'SERVICE_ADVISOR' && (isManager || roleUpper === 'SERVICE_ADVISOR' || roleUpper === 'SA' || roleUpper === 'OWNER' || roleUpper === 'ADMIN')) return true;
       return ru === roleUpper;
     });
   };
@@ -471,38 +473,50 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                     <span>Dashboard</span>
                   </NavLink>
                 )}
-                {checkAccess(['Admin', 'Kasir', 'Waiter']) && (
+                {checkAccess(['Admin', 'Kasir', 'Waiter', 'Service_Advisor']) && (
                   <NavLink to="/pos" title={isRental ? "POS Sewa Busana" : "POS / Penjualan"} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <ShoppingCart size={20} className="shrink-0" />
-                    <span>{isRental ? 'POS Sewa Busana' : 'POS / Penjualan'}</span>
+                    <span>{isRental ? 'POS Sewa Busana' : isBengkel ? 'Kasir & SPK Bengkel' : 'POS / Penjualan'}</span>
                   </NavLink>
                 )}
-                {isBengkel && checkAccess(['Admin', 'Kasir']) && (
+                {isBengkel && (
                   <>
-                    <NavLink to="/bengkel/board" title="Papan SPK (Servis)" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-                      <Layers size={20} className="shrink-0 text-purple-400" />
-                      <span>Papan SPK (Servis)</span>
-                    </NavLink>
-                    <NavLink to="/bengkel/pengadaan" title="Pengadaan & Defecta" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-                      <ClipboardList size={20} className="shrink-0 text-amber-400" />
-                      <span>Pengadaan Sparepart</span>
-                    </NavLink>
-                    <NavLink to="/bengkel/kendaraan" title="Riwayat Kendaraan" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-                      <Car size={20} className="shrink-0 text-blue-400" />
-                      <span>Riwayat Kendaraan</span>
-                    </NavLink>
-                    <NavLink to="/bengkel/jasa" title="Katalog Jasa & Tarif" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-                      <Wrench size={20} className="shrink-0 text-emerald-400" />
-                      <span>Katalog Jasa Servis</span>
-                    </NavLink>
-                    <NavLink to="/bengkel/mekanik" title="Mekanik & Komisi" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-                      <Users size={20} className="shrink-0 text-indigo-400" />
-                      <span>Mekanik &amp; Komisi</span>
-                    </NavLink>
-                    <NavLink to="/bengkel/invoices" title="Invoice B2B / Faktur" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-                      <FileText size={20} className="shrink-0 text-violet-400" />
-                      <span>Invoice B2B</span>
-                    </NavLink>
+                    {checkAccess(['Admin', 'Kasir', 'Mekanik', 'Service_Advisor']) && (
+                      <NavLink to="/bengkel/board" title="Papan SPK (Servis)" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <Layers size={20} className="shrink-0 text-purple-400" />
+                        <span>Papan SPK (Servis)</span>
+                      </NavLink>
+                    )}
+                    {checkAccess(['Admin', 'Kasir', 'Gudang', 'Service_Advisor']) && (
+                      <NavLink to="/bengkel/pengadaan" title="Pengadaan & Defecta" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <ClipboardList size={20} className="shrink-0 text-amber-400" />
+                        <span>Pengadaan Sparepart</span>
+                      </NavLink>
+                    )}
+                    {checkAccess(['Admin', 'Kasir', 'Mekanik', 'Service_Advisor']) && (
+                      <NavLink to="/bengkel/kendaraan" title="Riwayat Kendaraan" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <Car size={20} className="shrink-0 text-blue-400" />
+                        <span>Riwayat Kendaraan</span>
+                      </NavLink>
+                    )}
+                    {checkAccess(['Admin', 'Service_Advisor']) && (
+                      <NavLink to="/bengkel/jasa" title="Katalog Jasa & Tarif" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <Wrench size={20} className="shrink-0 text-emerald-400" />
+                        <span>Katalog Jasa Servis</span>
+                      </NavLink>
+                    )}
+                    {checkAccess(['Admin']) && (
+                      <NavLink to="/bengkel/mekanik" title="Mekanik & Komisi" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <Users size={20} className="shrink-0 text-indigo-400" />
+                        <span>Mekanik &amp; Komisi</span>
+                      </NavLink>
+                    )}
+                    {checkAccess(['Admin', 'Kasir', 'Service_Advisor']) && (
+                      <NavLink to="/bengkel/invoices" title="Invoice B2B / Faktur" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+                        <FileText size={20} className="shrink-0 text-violet-400" />
+                        <span>Invoice B2B</span>
+                      </NavLink>
+                    )}
                   </>
                 )}
                 {isRetail && checkAccess(['Admin', 'Kasir']) && (
@@ -554,7 +568,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                     )}
                   </NavLink>
                 )}
-                {!isRental && checkAccess(['Admin']) && (
+                {!isRental && checkAccess(['Admin', 'Gudang']) && (
                   <NavLink to="/produk" title={profile.itemTerm || 'Produk'} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
                     <Package size={20} className="shrink-0" />
                     <span>{profile.itemTerm || 'Produk'}</span>
@@ -607,7 +621,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                 )}
 
                 {/* Group Pembelian */}
-                {checkAccess(['Admin', 'Dapur']) && (
+                {checkAccess(['Admin', 'Dapur', 'Gudang']) && (
                   <>
                     <div className="sidebar-section-title">
                       <span>Pembelian</span>
@@ -1130,21 +1144,23 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
               )}
             </NavLink>
 
-            {/* 2. Meja / Rak Cucian / Kanban / Produk */}
+            {/* 2. Papan SPK / Meja / Rak Cucian / Kanban / Produk */}
             <NavLink
-              to={isLaundry ? "/laundry-kanban" : (isRental ? "/rental-kanban" : (profile.enableTables && isCafe ? "/meja" : "/produk"))}
+              to={isBengkel ? "/bengkel/board" : isLaundry ? "/laundry-kanban" : (isRental ? "/rental-kanban" : (profile.enableTables && isCafe ? "/meja" : "/produk"))}
               className={({ isActive }) =>
                 `flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-2xl transition-all active:scale-90 ${isActive
-                  ? (isLaundry ? 'text-cyan-700' : isRental ? 'text-amber-700' : 'text-emerald-700')
+                  ? (isBengkel ? 'text-purple-700' : isLaundry ? 'text-cyan-700' : isRental ? 'text-amber-700' : 'text-emerald-700')
                   : 'text-slate-400'
                 }`
               }
             >
               {({ isActive }) => (
                 <>
-                  <div className={`flex items-center justify-center rounded-2xl transition-all ${isActive ? (isLaundry ? 'bg-cyan-100 text-cyan-700 px-4 py-1' : isRental ? 'bg-amber-100 text-amber-700 px-4 py-1' : 'bg-emerald-100 px-4 py-1') : 'px-4 py-1'
+                  <div className={`flex items-center justify-center rounded-2xl transition-all ${isActive ? (isBengkel ? 'bg-purple-100 text-purple-700 px-4 py-1' : isLaundry ? 'bg-cyan-100 text-cyan-700 px-4 py-1' : isRental ? 'bg-amber-100 text-amber-700 px-4 py-1' : 'bg-emerald-100 px-4 py-1') : 'px-4 py-1'
                     }`}>
-                    {isLaundry ? (
+                    {isBengkel ? (
+                      <Wrench size={22} strokeWidth={isActive ? 2.5 : 2} className={isActive ? 'text-purple-700' : ''} />
+                    ) : isLaundry ? (
                       <Layers size={22} strokeWidth={isActive ? 2.5 : 2} className={isActive ? 'text-cyan-700' : ''} />
                     ) : isRental ? (
                       <Layers size={22} strokeWidth={isActive ? 2.5 : 2} className={isActive ? 'text-amber-700' : ''} />
@@ -1155,7 +1171,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                     )}
                   </div>
                   <span className={`text-[11px] leading-none transition-all ${isActive ? 'font-bold' : 'font-medium'
-                    }`}>{isLaundry ? 'Rak Cucian' : (isRental ? 'Kanban' : ((profile.enableTables && isCafe) ? 'Meja' : 'Produk'))}</span>
+                    }`}>{isBengkel ? 'Papan SPK' : isLaundry ? 'Rak Cucian' : (isRental ? 'Kanban' : ((profile.enableTables && isCafe) ? 'Meja' : 'Produk'))}</span>
                 </>
               )}
             </NavLink>
@@ -1260,14 +1276,78 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
             </div>
 
             <div className="grid grid-cols-3 gap-2.5 max-h-[60vh] overflow-y-auto px-4 py-3">
-              {!isRental && checkAccess(['Admin']) && (
+              {!isRental && checkAccess(['Admin', 'Gudang']) && (
                 <NavLink to="/produk" onClick={() => setIsMoreMenuOpen(false)}
                   className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm">
                   <div className="w-11 h-11 rounded-2xl bg-violet-100 flex items-center justify-center">
                     <Package size={20} className="text-violet-600" />
                   </div>
-                  <span className="text-[10px] font-bold text-slate-700 leading-tight">{isRental ? 'Katalog' : 'Produk'}</span>
+                  <span className="text-[10px] font-bold text-slate-700 leading-tight">{isBengkel ? 'Sparepart' : isRental ? 'Katalog' : 'Produk'}</span>
                 </NavLink>
+              )}
+
+              {isBengkel && (
+                <>
+                  {checkAccess(['Admin', 'Kasir', 'Mekanik', 'Service_Advisor']) && (
+                    <NavLink to="/bengkel/board" onClick={() => setIsMoreMenuOpen(false)}
+                      className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm">
+                      <div className="w-11 h-11 rounded-2xl bg-purple-100 flex items-center justify-center">
+                        <Layers size={20} className="text-purple-700" />
+                      </div>
+                      <span className="text-[10px] font-bold text-slate-700 leading-tight">Papan SPK</span>
+                    </NavLink>
+                  )}
+
+                  {checkAccess(['Admin', 'Kasir', 'Gudang', 'Service_Advisor']) && (
+                    <NavLink to="/bengkel/pengadaan" onClick={() => setIsMoreMenuOpen(false)}
+                      className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm">
+                      <div className="w-11 h-11 rounded-2xl bg-amber-100 flex items-center justify-center">
+                        <ClipboardList size={20} className="text-amber-700" />
+                      </div>
+                      <span className="text-[10px] font-bold text-slate-700 leading-tight">Pengadaan</span>
+                    </NavLink>
+                  )}
+
+                  {checkAccess(['Admin', 'Kasir', 'Mekanik', 'Service_Advisor']) && (
+                    <NavLink to="/bengkel/kendaraan" onClick={() => setIsMoreMenuOpen(false)}
+                      className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm">
+                      <div className="w-11 h-11 rounded-2xl bg-blue-100 flex items-center justify-center">
+                        <Car size={20} className="text-blue-700" />
+                      </div>
+                      <span className="text-[10px] font-bold text-slate-700 leading-tight">Kendaraan</span>
+                    </NavLink>
+                  )}
+
+                  {checkAccess(['Admin', 'Service_Advisor']) && (
+                    <NavLink to="/bengkel/jasa" onClick={() => setIsMoreMenuOpen(false)}
+                      className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm">
+                      <div className="w-11 h-11 rounded-2xl bg-emerald-100 flex items-center justify-center">
+                        <Wrench size={20} className="text-emerald-700" />
+                      </div>
+                      <span className="text-[10px] font-bold text-slate-700 leading-tight">Jasa Servis</span>
+                    </NavLink>
+                  )}
+
+                  {checkAccess(['Admin']) && (
+                    <NavLink to="/bengkel/mekanik" onClick={() => setIsMoreMenuOpen(false)}
+                      className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm">
+                      <div className="w-11 h-11 rounded-2xl bg-indigo-100 flex items-center justify-center">
+                        <Users size={20} className="text-indigo-700" />
+                      </div>
+                      <span className="text-[10px] font-bold text-slate-700 leading-tight">Mekanik</span>
+                    </NavLink>
+                  )}
+
+                  {checkAccess(['Admin', 'Kasir', 'Service_Advisor']) && (
+                    <NavLink to="/bengkel/invoices" onClick={() => setIsMoreMenuOpen(false)}
+                      className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm">
+                      <div className="w-11 h-11 rounded-2xl bg-violet-100 flex items-center justify-center">
+                        <FileText size={20} className="text-violet-700" />
+                      </div>
+                      <span className="text-[10px] font-bold text-slate-700 leading-tight">Invoice B2B</span>
+                    </NavLink>
+                  )}
+                </>
               )}
 
               {isCafe && checkAccess(['Admin']) && (
@@ -1374,7 +1454,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                 </NavLink>
               )}
 
-              {checkAccess(['Admin', 'Dapur']) && (
+              {checkAccess(['Admin', 'Dapur', 'Gudang']) && (
                 <NavLink to="/gudang" onClick={() => setIsMoreMenuOpen(false)}
                   className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm relative">
                   <div className="w-11 h-11 rounded-2xl bg-cyan-100 flex items-center justify-center relative">
@@ -1406,7 +1486,7 @@ const Layout = ({ children }: { children: React.ReactNode }) => {
                 </NavLink>
               )}
 
-              {checkAccess(['Admin', 'Dapur']) && (
+              {checkAccess(['Admin', 'Dapur', 'Gudang']) && (
                 <NavLink to="/supplier" onClick={() => setIsMoreMenuOpen(false)}
                   className="flex flex-col items-center justify-center p-3 rounded-2xl bg-white active:bg-slate-50 transition-all active:scale-95 gap-1.5 text-center border border-slate-100/80 shadow-sm">
                   <div className="w-11 h-11 rounded-2xl bg-teal-100 flex items-center justify-center">

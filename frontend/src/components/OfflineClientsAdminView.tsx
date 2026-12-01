@@ -1,17 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
-import { 
-  Key, 
-  Copy, 
-  Check, 
-  Send, 
-  HardDrive, 
-  ShieldCheck, 
-  RefreshCw, 
-  Download, 
-  Activity, 
-  Clock, 
-  DollarSign, 
+import {
+  Key,
+  Copy,
+  Check,
+  Send,
+  HardDrive,
+  ShieldCheck,
+  RefreshCw,
+  Download,
+  Activity,
+  Clock,
+  DollarSign,
   Laptop,
   CheckCircle2,
   AlertCircle
@@ -55,7 +55,7 @@ export const OfflineClientsAdminView: React.FC = () => {
     try {
       const token = localStorage.getItem('token') || localStorage.getItem('pos_token') || '';
       const res = await fetch('/api/sync/clients', {
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         }
@@ -93,7 +93,7 @@ export const OfflineClientsAdminView: React.FC = () => {
       const token = localStorage.getItem('token') || localStorage.getItem('pos_token') || '';
       const res = await fetch('/api/sync/generate-license', {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
@@ -132,7 +132,7 @@ export const OfflineClientsAdminView: React.FC = () => {
     if (!generatedLicense) return;
     const cleanPhone = clientPhone.replace(/[^0-9]/g, '');
     const phone = cleanPhone.startsWith('0') ? '62' + cleanPhone.substring(1) : cleanPhone;
-    
+
     const text = encodeURIComponent(
       `Halo Kak ${ownerName || 'Pemilik Usaha'},\n\n` +
       `Berikut adalah Kunci Lisensi Resmi CodePOS (${vertical}) untuk toko *${storeName || 'Usaha Anda'}*:\n\n` +
@@ -152,7 +152,7 @@ export const OfflineClientsAdminView: React.FC = () => {
     try {
       const token = localStorage.getItem('token') || localStorage.getItem('pos_token') || '';
       const res = await fetch(`/api/sync/download-backup/${hwId}`, {
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         }

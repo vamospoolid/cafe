@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Printer, X, CheckCircle, ShieldCheck, RefreshCw } from 'lucide-react';
+import { Printer, X, ShieldCheck, RefreshCw } from 'lucide-react';
 import { usePOS } from '../../context/POSContext';
 import { getSavedBluetoothPrinter, printBluetoothBengkelWorkOrder } from '../../utils/printerBluetooth';
 import { toast } from '../../utils/alert';
@@ -19,7 +19,7 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
   const printRef = useRef<HTMLDivElement>(null);
   const [isPrinting, setIsPrinting] = useState(false);
 
-  const formatCurrency = (val: number) => `Rp ${(val || 0).toLocaleString('id-ID')}`;
+  const formatCurrency = (val: number) => `Rp ${Math.round(val || 0).toLocaleString('id-ID')}`;
 
   const formatDate = (iso: string) => {
     if (!iso) return '-';
@@ -37,6 +37,35 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
       minute: '2-digit'
     });
   };
+
+  const pmUpper = String(workOrder?.paymentMethod || 'TUNAI').toUpperCase();
+  const isCashPayment = pmUpper === 'TUNAI' || pmUpper === 'CASH';
+  const totalAmount = Number(workOrder?.totalAmount || 0);
+  const rawPaidAmount = workOrder?.paidAmount !== undefined && workOrder?.paidAmount !== null
+    ? Number(workOrder.paidAmount)
+    : (workOrder?.isPiutang || pmUpper === 'PIUTANG' ? 0 : totalAmount);
+  const isPiutang = pmUpper === 'PIUTANG' || Boolean(workOrder?.isPiutang) || (rawPaidAmount < totalAmount && ['PAID', 'DELIVERED'].includes(String(workOrder?.status || '').toUpperCase()));
+  const isUnpaidEstimate = !['PAID', 'DELIVERED'].includes(String(workOrder?.status || '').toUpperCase()) && !workOrder?.paymentMethod;
+  const remainingDebt = workOrder?.remainingDebt !== undefined
+    ? Number(workOrder.remainingDebt)
+    : Math.max(0, totalAmount - rawPaidAmount);
+  const cashTendered = workOrder?.cashGiven !== undefined && workOrder?.cashGiven !== null && isCashPayment
+    ? Number(workOrder.cashGiven)
+    : rawPaidAmount;
+  const changeAmount = workOrder?.changeAmount !== undefined && workOrder?.changeAmount !== null
+    ? Number(workOrder.changeAmount)
+    : (isCashPayment && !isPiutang ? Math.max(0, cashTendered - totalAmount) : 0);
+
+  const resolvedMechanicName =
+    workOrder?.mechanicName ||
+    Array.from(
+      new Set(
+        (workOrder?.services || [])
+          .map((s: any) => s.mechanicName)
+          .filter(Boolean)
+      )
+    ).join(', ') ||
+    null;
 
   const handlePrint = async () => {
     setIsPrinting(true);
@@ -57,12 +86,24 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
     const savedBt = getSavedBluetoothPrinter();
     if (savedBt || localStorage.getItem('bluetooth_printer_mac')) {
       try {
-        await printBluetoothBengkelWorkOrder(workOrder, {
-          storeName: settings?.storeName || 'BENGKEL REPARASI RESMI',
-          address: settings?.address || '',
-          phone: settings?.phone || '',
-          footer: settings?.receiptFooter || 'Harap simpan struk untuk klaim garansi servis.'
-        }, { autoKickDrawer: true });
+        // Hanya buka laci kasir otomatis untuk pembayaran TUNAI/CASH aktual (bukan QRIS/Transfer/Piutang/Estimasi!)
+        const shouldKickDrawer = isCashPayment && !isPiutang && !isUnpaidEstimate && rawPaidAmount > 0;
+        await printBluetoothBengkelWorkOrder(
+          {
+            ...workOrder,
+            mechanicName: resolvedMechanicName,
+            paidAmount: rawPaidAmount,
+            cashGiven: cashTendered,
+            changeAmount
+          },
+          {
+            storeName: settings?.storeName || 'BENGKEL REPARASI RESMI',
+            address: settings?.address || '',
+            phone: settings?.phone || '',
+            footer: settings?.receiptFooter || 'Garansi servis berlaku 7 hari kerja. Harap simpan struk ini.'
+          },
+          { autoKickDrawer: shouldKickDrawer }
+        );
         toast('Struk berhasil dicetak ke printer Bluetooth thermal', 'success');
         setIsPrinting(false);
         return;
@@ -72,7 +113,7 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
       }
     }
 
-    // 3. Fallback browser window.print()
+    // 3. Fallback browser window.print() — mencetak .bengkel-print-area
     setIsPrinting(false);
     window.print();
   };
@@ -89,10 +130,9 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
   if (!workOrder) return null;
 
   const subtotalBeforeDiscount = (workOrder.totalServices || 0) + (workOrder.totalParts || 0);
-  const changeAmount = Math.max(0, (workOrder.paidAmount || 0) - (workOrder.totalAmount || 0));
 
   return (
-    <div 
+    <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto cursor-pointer"
       onClick={(e) => {
         if (e.target === e.currentTarget && onClose) {
@@ -100,12 +140,10 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
         }
       }}
     >
-      {/* Container Preview */}
-      <div 
+      <div
         className="bg-white rounded-2xl shadow-2xl max-w-sm w-full overflow-hidden flex flex-col my-auto border border-slate-200 cursor-default"
         onClick={(e) => e.stopPropagation()}
       >
-        
         {/* Modal Action Bar (Hidden when printing) */}
         <div className="p-4 bg-slate-900 text-white flex items-center justify-between print:hidden">
           <div className="flex items-center gap-2">
@@ -115,7 +153,7 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition active:scale-95"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition active:scale-95 cursor-pointer"
             title="Tutup (Esc)"
           >
             <X size={18} />
@@ -124,10 +162,10 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
 
         {/* Printable Thermal Receipt Paper */}
         <div className="p-6 bg-slate-100 flex justify-center overflow-y-auto max-h-[75vh]">
-          <div 
+          <div
             ref={printRef}
             id="bengkel-thermal-receipt"
-            className="bg-white p-4 shadow-sm border border-slate-300 w-full max-w-[300px] text-slate-900 font-mono text-[11px] leading-tight select-none"
+            className="bengkel-print-area bg-white p-4 shadow-sm border border-slate-300 w-full max-w-[300px] text-slate-900 font-mono text-[11px] leading-tight select-none"
             style={{ width: '280px' }}
           >
             {/* Header Bengkel */}
@@ -140,6 +178,19 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
               </div>
               {settings?.phone && (
                 <div className="text-[10px] text-slate-600">Telp: {settings?.phone}</div>
+              )}
+              {isUnpaidEstimate ? (
+                <div className="inline-block mt-1 px-2 py-0.5 border border-slate-800 font-black text-[10px] uppercase">
+                  SURAT PERINTAH KERJA (SPK)
+                </div>
+              ) : isPiutang || remainingDebt > 0 ? (
+                <div className="inline-block mt-1 px-2 py-0.5 border border-rose-700 text-rose-700 font-black text-[10px] uppercase">
+                  BELUM LUNAS / PIUTANG
+                </div>
+              ) : (
+                <div className="inline-block mt-1 px-2 py-0.5 border border-emerald-700 text-emerald-700 font-black text-[10px] uppercase">
+                  NOTA LUNAS
+                </div>
               )}
             </div>
 
@@ -181,7 +232,7 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
               {workOrder.odometer && (
                 <div className="flex justify-between text-[10px]">
                   <span>Kilometer:</span>
-                  <span>{workOrder.odometer.toLocaleString('id-ID')} km</span>
+                  <span>{Number(workOrder.odometer).toLocaleString('id-ID')} km</span>
                 </div>
               )}
               {(workOrder.customerName || workOrder.customer?.name) && (
@@ -196,10 +247,10 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
                   <span className="truncate max-w-[150px]">{workOrder.customerPhone || workOrder.customer?.phone}</span>
                 </div>
               )}
-              {workOrder.mechanicName && (
+              {resolvedMechanicName && (
                 <div className="flex justify-between text-[10px]">
                   <span>Mekanik:</span>
-                  <span className="font-semibold">{workOrder.mechanicName}</span>
+                  <span className="font-semibold text-right max-w-[160px] truncate">{resolvedMechanicName}</span>
                 </div>
               )}
             </div>
@@ -212,15 +263,18 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
             {workOrder.services && workOrder.services.length > 0 && (
               <div className="mb-2">
                 <div className="font-bold text-[10px] uppercase text-purple-900 mb-1">
-                  [ JASA REPARASI & SERVIS ]
+                  [ JASA REPARASI &amp; SERVIS ]
                 </div>
                 <div className="space-y-1.5">
                   {workOrder.services.map((s: any, idx: number) => (
                     <div key={idx} className="text-[10px]">
-                      <div className="font-semibold leading-tight">{s.serviceName}</div>
+                      <div className="font-semibold leading-tight">
+                        {s.serviceName}
+                        {s.mechanicName ? <span className="text-[9px] text-slate-500"> ({s.mechanicName})</span> : null}
+                      </div>
                       <div className="flex justify-between text-slate-600 text-[9px]">
                         <span>{s.qty || 1}x @ {formatCurrency(s.price)}</span>
-                        <span className="font-bold text-slate-900">{formatCurrency(s.subtotal)}</span>
+                        <span className="font-bold text-slate-900">{formatCurrency(s.subtotal ?? (s.price * (s.qty || 1)))}</span>
                       </div>
                     </div>
                   ))}
@@ -240,7 +294,7 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
                       <div className="font-semibold leading-tight">{p.partName}</div>
                       <div className="flex justify-between text-slate-600 text-[9px]">
                         <span>{p.qty}x @ {formatCurrency(p.price)}</span>
-                        <span className="font-bold text-slate-900">{formatCurrency(p.subtotal)}</span>
+                        <span className="font-bold text-slate-900">{formatCurrency(p.subtotal ?? (p.price * (p.qty || 1)))}</span>
                       </div>
                     </div>
                   ))}
@@ -272,23 +326,27 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
               )}
               <div className="flex justify-between font-black text-xs pt-1 border-t border-slate-400 text-slate-900">
                 <span>TOTAL:</span>
-                <span>{formatCurrency(workOrder.totalAmount)}</span>
+                <span>{formatCurrency(totalAmount)}</span>
               </div>
-              <div className="flex justify-between font-semibold pt-0.5">
-                <span>BAYAR ({workOrder.paymentMethod || 'TUNAI'}):</span>
-                <span>{formatCurrency(workOrder.paidAmount || workOrder.totalAmount)}</span>
-              </div>
-              {changeAmount > 0 && (
-                <div className="flex justify-between text-slate-700">
-                  <span>KEMBALIAN:</span>
-                  <span>{formatCurrency(changeAmount)}</span>
-                </div>
-              )}
-              {workOrder.paidAmount < workOrder.totalAmount && (
-                <div className="flex justify-between text-amber-700 font-bold">
-                  <span>SISA PIUTANG:</span>
-                  <span>{formatCurrency(workOrder.totalAmount - workOrder.paidAmount)}</span>
-                </div>
+              {!isUnpaidEstimate && (
+                <>
+                  <div className="flex justify-between font-semibold pt-0.5">
+                    <span>{isPiutang ? 'DP / DIBAYAR' : `BAYAR (${pmUpper})`}:</span>
+                    <span>{formatCurrency(isCashPayment && !isPiutang ? cashTendered : rawPaidAmount)}</span>
+                  </div>
+                  {changeAmount > 0 && (
+                    <div className="flex justify-between text-slate-700 font-bold">
+                      <span>KEMBALIAN:</span>
+                      <span>{formatCurrency(changeAmount)}</span>
+                    </div>
+                  )}
+                  {remainingDebt > 0 && (
+                    <div className="flex justify-between text-rose-700 font-black pt-0.5">
+                      <span>SISA PIUTANG:</span>
+                      <span>{formatCurrency(remainingDebt)}</span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -296,14 +354,14 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
               ================================
             </div>
 
-            {/* Footer & Kartu Garansi Servis */}
+            {/* Footer & Kartu Garansi Servis (Dinamis dari Pengaturan Bengkel) */}
             <div className="text-center space-y-1 pt-1 text-[9px]">
               <div className="font-black text-[10px] uppercase text-purple-950 flex items-center justify-center gap-1">
                 <ShieldCheck size={11} className="text-purple-700" />
-                GARANSI SERVIS 7 HARI KERJA
+                BUKTI SERVIS RESMI
               </div>
-              <div className="text-slate-500 leading-tight">
-                Harap simpan struk ini sebagai bukti resmi saat klaim garansi servis kendaraan Anda.
+              <div className="text-slate-600 leading-tight whitespace-pre-line">
+                {settings?.receiptFooter || 'Garansi servis berlaku 7 hari kerja. Harap simpan struk ini sebagai bukti resmi.'}
               </div>
               <div className="text-slate-400 text-[8px] pt-1">
                 Terima kasih atas kepercayaan Anda!
@@ -317,7 +375,7 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 transition"
+            className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-700 font-semibold text-xs hover:bg-slate-50 transition cursor-pointer"
           >
             Tutup
           </button>
@@ -325,7 +383,7 @@ export const WorkOrderReceiptPrinter: React.FC<WorkOrderReceiptPrinterProps> = (
             type="button"
             onClick={handlePrint}
             disabled={isPrinting}
-            className="flex-1 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition"
+            className="flex-1 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
           >
             {isPrinting ? <RefreshCw size={15} className="animate-spin" /> : <Printer size={15} />}
             {isPrinting ? 'Mencetak...' : 'Cetak Struk Thermal'}

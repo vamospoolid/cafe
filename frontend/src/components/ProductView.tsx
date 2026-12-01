@@ -183,7 +183,7 @@ const ProductView = () => {
             <Upload size={12} /> Impor CSV
           </button>
           <button
-            onClick={() => downloadAuthenticatedCsv('/api/products/export-csv', 'katalog_menu_produk.csv')}
+            onClick={() => downloadAuthenticatedCsv('/api/products/export-csv', isBengkel ? 'katalog_sparepart_bengkel.csv' : 'katalog_menu_produk.csv')}
             className="flex items-center gap-1.5 shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-emerald-700 hover:bg-emerald-50 shadow-sm active:scale-95 transition-all cursor-pointer"
           >
             <Download size={12} /> Ekspor CSV
@@ -605,10 +605,14 @@ const ProductView = () => {
       <CsvImportModal
         isOpen={isCsvImportOpen}
         onClose={() => setIsCsvImportOpen(false)}
-        title="Impor Katalog Menu / Produk (CSV)"
+        title={isBengkel ? 'Impor Katalog Sparepart (CSV)' : isRetail ? 'Impor Katalog Barang (CSV)' : 'Impor Katalog Menu / Produk (CSV)'}
         endpoint="/api/products/import-csv"
-        sampleHeader="name,category,stationTarget,barcode,buyPrice,sellPrice,stock,minStock,status"
-        sampleExample="Kopi Susu Gula Aren,Minuman Kopi,BAR,,8000,22000,50,10,Aktif"
+        sampleHeader={isBengkel
+          ? 'name,category,sku,barcode,buyPrice,sellPrice,stock,minStock,status'
+          : 'name,category,stationTarget,barcode,buyPrice,sellPrice,stock,minStock,status'}
+        sampleExample={isBengkel
+          ? 'Oli Yamalube Super Matic 0.8L,Oli & Pelumas,OLI-YML-08,8991234567890,42000,58000,30,5,Aktif'
+          : 'Kopi Susu Gula Aren,Minuman Kopi,BAR,,8000,22000,50,10,Aktif'}
         onSuccess={() => { fetchCategories(); fetchProducts(); }}
       />
     </div>

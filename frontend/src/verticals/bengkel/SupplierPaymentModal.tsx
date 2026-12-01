@@ -25,12 +25,16 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
   const [referenceNo, setReferenceNo] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
 
-  // Sync initial amount when invoice changes
+  // Reset & sync fields every time modal opens or invoice changes
   React.useEffect(() => {
-    if (invoice) {
+    if (isOpen && invoice) {
       setAmount(invoice.remainingAmount || 0);
+      setPaymentMethod('BANK_TRANSFER');
+      setPaymentDate(new Date().toISOString().slice(0, 10));
+      setReferenceNo('');
+      setNotes('');
     }
-  }, [invoice]);
+  }, [isOpen, invoice]);
 
   if (!isOpen || !invoice) return null;
 
@@ -38,6 +42,7 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
 
     const payVal = Number(amount);
     if (isNaN(payVal) || payVal <= 0) {

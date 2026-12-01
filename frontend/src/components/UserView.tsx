@@ -2,6 +2,7 @@ import React, { useState, useEffect, useContext } from 'react';
 import { Users, UserPlus, Shield, Edit, Trash2, Search, Phone, CheckCircle, XCircle, Link2, Copy, MessageSquare, KeyRound, X, RefreshCw } from 'lucide-react';
 import UserModal from './UserModal';
 import { POSContext } from '../context/POSContext';
+import { useVertical } from '../context/VerticalContext';
 import { toast, confirmAlert } from '../utils/alert';
 import { safeOpenExternalUrl } from '../utils/htmlSanitizer';
 
@@ -16,6 +17,8 @@ const UserView = () => {
   const [inviteForm, setInviteForm] = useState({ name: '', phone: '', email: '', role: 'CASHIER', employmentType: 'FULL_TIME' });
   const [inviteResult, setInviteResult] = useState<{ inviteUrl: string; inviteCode: string; tenantSlug?: string } | null>(null);
   const posContext = useContext(POSContext);
+  const { isBengkel, isCafe, isLaundry, isRental, isRetail } = useVertical();
+  const outletLabel = isBengkel ? 'Bengkel' : isLaundry ? 'Laundry' : isRental ? 'Rental' : isRetail ? 'Toko' : 'Kafe';
 
   const roleLower = (posContext?.user?.role || '').toLowerCase();
   const isSuperUser = ['admin', 'owner', 'superadmin'].includes(roleLower);
@@ -77,6 +80,10 @@ const UserView = () => {
       case 'MANAGER': return 'bg-indigo-100 text-indigo-700 border-indigo-200 font-bold';
       case 'CASHIER':
       case 'KASIR': return 'bg-blue-100 text-blue-700 border-blue-200';
+      case 'MEKANIK':
+      case 'MECHANIC': return 'bg-orange-100 text-orange-800 border-orange-300 font-bold';
+      case 'SERVICE_ADVISOR':
+      case 'SA': return 'bg-sky-100 text-sky-800 border-sky-200 font-bold';
       case 'KITCHEN':
       case 'DAPUR': return 'bg-orange-100 text-orange-700 border-orange-200';
       case 'WAREHOUSE':
@@ -419,7 +426,7 @@ const UserView = () => {
                   <div className="font-black text-emerald-900 text-sm">✓ Undangan Berhasil Dibuat</div>
                   {inviteResult.tenantSlug && (
                     <div>
-                      <span className="text-emerald-700 block">Kode / Slug Kafe:</span>
+                      <span className="text-emerald-700 block">Kode / Slug {outletLabel}:</span>
                       <span className="font-mono text-sm font-black text-emerald-950">
                         {inviteResult.tenantSlug}
                       </span>
@@ -444,7 +451,7 @@ const UserView = () => {
                     type="button"
                     onClick={() => {
                       const fullUrl = `${window.location.origin}${inviteResult.inviteUrl}`;
-                      navigator.clipboard.writeText(`Link Aktivasi CodePOS: ${fullUrl}\nKode Kafe: ${inviteResult.tenantSlug || '-'}\nKode OTP: ${inviteResult.inviteCode}`);
+                      navigator.clipboard.writeText(`Link Aktivasi CodePOS: ${fullUrl}\nKode ${outletLabel}: ${inviteResult.tenantSlug || '-'}\nKode OTP: ${inviteResult.inviteCode}`);
                       toast('Link & OTP undangan disalin!', 'success');
                     }}
                     className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
@@ -455,7 +462,7 @@ const UserView = () => {
                     type="button"
                     onClick={() => {
                       const fullUrl = `${window.location.origin}${inviteResult.inviteUrl}`;
-                      const text = `Halo ${inviteForm.name}, silakan aktifkan akun staf Anda (${inviteForm.role}) di tautan berikut:\n${fullUrl}\nKode Kafe: ${inviteResult.tenantSlug || '-'}\nKode OTP: ${inviteResult.inviteCode}`;
+                      const text = `Halo ${inviteForm.name}, silakan aktifkan akun staf Anda (${inviteForm.role}) di tautan berikut:\n${fullUrl}\nKode ${outletLabel}: ${inviteResult.tenantSlug || '-'}\nKode OTP: ${inviteResult.inviteCode}`;
                       const phoneDigits = inviteForm.phone.replace(/[^0-9]/g, '');
                       const waPhone = phoneDigits.startsWith('0') ? '62' + phoneDigits.slice(1) : phoneDigits;
                       safeOpenExternalUrl(`https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`);
@@ -502,7 +509,7 @@ const UserView = () => {
                     required
                     value={inviteForm.name}
                     onChange={(e) => setInviteForm({ ...inviteForm, name: e.target.value })}
-                    placeholder="Contoh: Rina Barista"
+                    placeholder={isBengkel ? 'Contoh: Budi Mekanik' : isCafe ? 'Contoh: Rina Barista' : 'Contoh: Andi Kasir'}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
                   />
                 </div>
@@ -525,9 +532,21 @@ const UserView = () => {
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl font-bold bg-white"
                     >
                       <option value="CASHIER">Kasir</option>
-                      <option value="BARISTA">Barista</option>
-                      <option value="KITCHEN">Dapur (Kitchen)</option>
-                      <option value="WAITER">Waiter / Pelayan</option>
+                      {isBengkel ? (
+                        <>
+                          <option value="MEKANIK">Mekanik / Teknisi</option>
+                          <option value="SERVICE_ADVISOR">Service Advisor (SA)</option>
+                          <option value="WAREHOUSE">Gudang Sparepart</option>
+                        </>
+                      ) : isCafe ? (
+                        <>
+                          <option value="BARISTA">Barista</option>
+                          <option value="KITCHEN">Dapur (Kitchen)</option>
+                          <option value="WAITER">Waiter / Pelayan</option>
+                        </>
+                      ) : (
+                        <option value="WAREHOUSE">Gudang / Stok</option>
+                      )}
                       <option value="MANAGER">Manager</option>
                     </select>
                   </div>
@@ -538,7 +557,7 @@ const UserView = () => {
                     type="email"
                     value={inviteForm.email}
                     onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
-                    placeholder="staf@kafe.id"
+                    placeholder={isBengkel ? 'staf@bengkel.id' : isCafe ? 'staf@kafe.id' : 'staf@usaha.id'}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl font-semibold"
                   />
                 </div>

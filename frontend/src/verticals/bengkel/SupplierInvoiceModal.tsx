@@ -49,8 +49,21 @@ export const SupplierInvoiceModal: React.FC<SupplierInvoiceModalProps> = ({
   const [activeSearchIndex, setActiveSearchIndex] = useState<number | null>(null);
   const [itemSearchQuery, setItemSearchQuery] = useState('');
 
-  // Load suppliers and products
+  // Reset form state & load suppliers/products every time modal opens
   useEffect(() => {
+    if (isOpen) {
+      setSupplierId(initialSupplierId || '');
+      setInvoiceNumber('');
+      setInvoiceDate(new Date().toISOString().slice(0, 10));
+      setPaymentTerm('NET_30');
+      setCustomDueDate('');
+      setReceivedBy('');
+      setTaxAmount(0);
+      setNotes('');
+      setItems([{ productId: '', partName: '', qty: 1, buyPrice: 0 }]);
+      setActiveSearchIndex(null);
+      setItemSearchQuery('');
+    }
     if (isOpen && token) {
       fetch('/api/suppliers', { headers: { Authorization: `Bearer ${token}` } })
         .then(res => res.json())
@@ -66,8 +79,6 @@ export const SupplierInvoiceModal: React.FC<SupplierInvoiceModalProps> = ({
           setProducts(prods);
         })
         .catch(console.error);
-
-      if (initialSupplierId) setSupplierId(initialSupplierId);
     }
   }, [isOpen, token, initialSupplierId]);
 
@@ -265,7 +276,7 @@ export const SupplierInvoiceModal: React.FC<SupplierInvoiceModalProps> = ({
                 type="text"
                 value={invoiceNumber}
                 onChange={e => setInvoiceNumber(e.target.value)}
-                placeholder="Contoh: INV-MKS-8821"
+                placeholder="Contoh: INV-SUP-8821"
                 required
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 uppercase focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
               />
@@ -371,7 +382,7 @@ export const SupplierInvoiceModal: React.FC<SupplierInvoiceModalProps> = ({
               </button>
             </div>
 
-            <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-sm bg-white">
+            <div className="border border-slate-200 rounded-2xl overflow-visible shadow-sm bg-white">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-100/80 text-slate-600 font-bold border-b border-slate-200">
                   <tr>
@@ -514,7 +525,7 @@ export const SupplierInvoiceModal: React.FC<SupplierInvoiceModalProps> = ({
               <textarea
                 value={notes}
                 onChange={e => setNotes(e.target.value)}
-                placeholder="Misal: Kiriman ekspedisi Makassar, nomor resi cargo..."
+                placeholder="Misal: Kiriman ekspedisi distributor, nomor resi cargo..."
                 rows={2}
                 className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
               />

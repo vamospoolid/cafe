@@ -11,7 +11,9 @@ interface SettingsCafeModifiersAndSOPProps {
 export const SettingsCafeModifiersAndSOP: React.FC<SettingsCafeModifiersAndSOPProps> = ({
   token,
   isCafe,
+  businessType,
 }) => {
+  const isBengkel = String(businessType || '').toUpperCase() === 'BENGKEL';
   const [modifiers, setModifiers] = useState<any[]>([]);
   const [ingredients, setIngredients] = useState<any[]>([]);
   const [loadingModifiers, setLoadingModifiers] = useState(false);
@@ -42,21 +44,22 @@ export const SettingsCafeModifiersAndSOP: React.FC<SettingsCafeModifiersAndSOPPr
     if (!token) return;
     setLoadingModifiers(true);
     try {
-      const [modRes, ingRes, sopRes] = await Promise.all([
-        fetch('/api/settings/modifiers', { headers: { Authorization: `Bearer ${token}` } }),
-        fetch('/api/ingredients', { headers: { Authorization: `Bearer ${token}` } }),
+      const requests: Promise<Response | null>[] = [
+        isCafe ? fetch('/api/settings/modifiers', { headers: { Authorization: `Bearer ${token}` } }) : Promise.resolve(null),
+        isCafe ? fetch('/api/ingredients', { headers: { Authorization: `Bearer ${token}` } }) : Promise.resolve(null),
         fetch('/api/settings/sop-templates', { headers: { Authorization: `Bearer ${token}` } }),
-      ]);
+      ];
+      const [modRes, ingRes, sopRes] = await Promise.all(requests);
 
-      if (modRes.ok) {
+      if (modRes && modRes.ok) {
         const modData = await modRes.json();
         setModifiers(Array.isArray(modData) ? modData : []);
       }
-      if (ingRes.ok) {
+      if (ingRes && ingRes.ok) {
         const ingData = await ingRes.json();
         setIngredients(Array.isArray(ingData) ? ingData : []);
       }
-      if (sopRes.ok) {
+      if (sopRes && sopRes.ok) {
         const sopData = await sopRes.json();
         if (sopData?.templates) {
           setSopTemplates({
@@ -458,7 +461,7 @@ export const SettingsCafeModifiersAndSOP: React.FC<SettingsCafeModifiersAndSOPPr
             <div>
               <h4 className="font-black text-sm text-slate-800">Checklist SOP Operasional Harian (Opening &amp; Closing)</h4>
               <p className="text-[11px] text-slate-500">
-                Daftar tugas standar yang wajib dicentang staf/barista pada aplikasi Staff PWA saat buka dan tutup shift.
+                Daftar tugas standar yang wajib dicentang {isBengkel ? 'mekanik & staf bengkel' : isCafe ? 'staf/barista' : 'staf'} pada aplikasi Staff PWA saat buka dan tutup shift.
               </p>
             </div>
           </div>

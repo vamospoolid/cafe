@@ -1,3 +1,5 @@
+import { escapeHtml } from './htmlSanitizer';
+
 /**
  * Utility untuk cetak struk ringkasan harian / Z-Report Bengkel
  * Dioptimalkan untuk printer thermal POS 58mm & 80mm via window.print() iframe
@@ -10,12 +12,15 @@ export function printBengkelThermalSummary(
   endDate: string,
   printedBy?: string
 ) {
-  const storeName = settings?.storeName || 'BENGKEL MOTOR & MOBIL';
-  const address = settings?.address || '';
-  const phone = settings?.phone || '';
+  const storeName = escapeHtml(settings?.storeName || 'BENGKEL MOTOR & MOBIL');
+  const address = escapeHtml(settings?.address || '');
+  const phone = escapeHtml(settings?.phone || '');
+  const safeStartDate = escapeHtml(startDate || '-');
+  const safeEndDate = escapeHtml(endDate || '-');
+  const safePrintedBy = escapeHtml(printedBy || 'Admin/Kasir');
   const summary = reportData?.summary || {};
   const mechanicPerformance = (reportData?.mechanicPerformance || []).slice(0, 3);
-  const now = new Date().toLocaleString('id-ID');
+  const now = escapeHtml(new Date().toLocaleString('id-ID'));
 
   const fmtRp = (v: number | undefined | null) => `Rp ${(Number(v) || 0).toLocaleString('id-ID')}`;
 
@@ -58,10 +63,10 @@ export function printBengkelThermalSummary(
 
       <div class="divider"></div>
 
-      <div class="text-center font-bold">RINGKASAN OPERASIONAL & KEUANGAN</div>
-      <div>Periode: ${startDate} s/d ${endDate}</div>
+      <div class="text-center font-bold">RINGKASAN OPERASIONAL &amp; KEUANGAN</div>
+      <div>Periode: ${safeStartDate} s/d ${safeEndDate}</div>
       <div>Waktu Cetak: ${now}</div>
-      <div>Petugas: ${printedBy || 'Admin/Kasir'}</div>
+      <div>Petugas: ${safePrintedBy}</div>
 
       <div class="divider"></div>
 
@@ -123,7 +128,7 @@ export function printBengkelThermalSummary(
       <div class="font-bold">TOP MEKANIK PERIODE INI:</div>
       ${mechanicPerformance.map((m: any, idx: number) => `
         <div class="row">
-          <span>${idx + 1}. ${m.name} (${m.spkCompleted} SPK)</span>
+          <span>${idx + 1}. ${escapeHtml(m.name || 'Mekanik')} (${Number(m.spkCompleted) || 0} SPK)</span>
           <span>${fmtRp(m.totalJasaGenerated)}</span>
         </div>
       `).join('')}

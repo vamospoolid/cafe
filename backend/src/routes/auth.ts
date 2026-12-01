@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { authenticateToken, AuthRequest, getDefaultPermissionsForRole } from '../middlewares/authMiddleware';
 import { resolveTenantFromRequest } from '../middlewares/tenantResolver';
 import { AuditLogger } from '../services/AuditLogger';
+import { DemoSeederService } from '../services/DemoSeederService';
 import { getJwtSecret, revokeToken, isTokenRevoked } from '../utils/jwtSecret';
 import { validateRequestBody } from '../utils/requestValidator';
 import { setEphemeralJson, getEphemeralJson, deleteEphemeralKey } from '../lib/ephemeralStore';
@@ -787,12 +788,14 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
     const cleanEmail = rawEmail && String(rawEmail).trim() ? String(rawEmail).trim().toLowerCase() : null;
     const cleanTimezone = rawTimezone && String(rawTimezone).trim() ? String(rawTimezone).trim() : 'Asia/Jakarta';
     const cleanCurrency = rawCurrency && String(rawCurrency).trim() ? String(rawCurrency).trim().toUpperCase() : 'IDR';
+    const defaultTaxForVertical = businessType === 'CAFE' ? 10 : 0;
+    const defaultServiceForVertical = businessType === 'CAFE' ? 5 : 0;
     const cleanTaxPercentage = rawTaxPercentage !== undefined
       ? Math.max(0, Math.min(100, Number(rawTaxPercentage) || 0))
-      : (rawTaxRate !== undefined ? Math.max(0, Math.min(100, Number(rawTaxRate) || 0)) : 10);
+      : (rawTaxRate !== undefined ? Math.max(0, Math.min(100, Number(rawTaxRate) || 0)) : defaultTaxForVertical);
     const cleanServicePercentage = rawServicePercentage !== undefined
       ? Math.max(0, Math.min(100, Number(rawServicePercentage) || 0))
-      : (rawServiceCharge !== undefined ? Math.max(0, Math.min(100, Number(rawServiceCharge) || 0)) : 5);
+      : (rawServiceCharge !== undefined ? Math.max(0, Math.min(100, Number(rawServiceCharge) || 0)) : defaultServiceForVertical);
     const cleanIncludeTax = Boolean(rawIncludeTax);
 
     // 1. Validasi / Auto-generate Slug Subdomain
@@ -890,7 +893,17 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
             utmMedium: utmMedium || null,
             fbclid: fbclid || null,
             registeredVia: 'SELF_SERVE_ONBOARDING',
-            registeredAt: new Date().toISOString()
+            registeredAt: new Date().toISOString(),
+            ...(businessType === 'BENGKEL'
+              ? {
+                  bengkel: {
+                    enableCommission: true,
+                    defaultCommissionRate: 0.20,
+                    requireMechanicOnService: false,
+                    commissionBase: 'SERVICE_ONLY'
+                  }
+                }
+              : {})
           }),
           planId: targetPlan?.id,
           businessType,
@@ -981,6 +994,7 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
           taxRate: cleanTaxPercentage,
           serviceCharge: cleanServicePercentage,
           includeTax: cleanIncludeTax,
+          ingredientTrackingEnabled: businessType === 'BENGKEL' ? false : undefined,
           receiptHeader: businessType === 'RETAIL'
             ? `TOKO GROSIR & RETAIL\n${businessName}`
             : (businessType === 'BENGKEL'
@@ -992,7 +1006,9 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
                   : `Selamat Datang di ${businessName}`))),
           receiptFooter: businessType === 'RENTAL'
             ? 'Maksimal sewa 3 hari kerja. Mohon kembalikan busana & aksesoris dalam keadaan baik. Terima kasih!'
-            : 'Terima kasih atas kunjungan Anda!'
+            : (businessType === 'BENGKEL'
+              ? 'Garansi servis berlaku 7 hari kerja dengan membawa nota SPK ini. Terima kasih atas kepercayaan Anda!'
+              : 'Terima kasih atas kunjungan Anda!')
         }
       });
 
@@ -1020,24 +1036,7 @@ router.post('/register-tenant', async (req: Request, res: Response) => {
           ]
         });
       } else if (businessType === 'BENGKEL') {
-        const catOli = await tx.category.create({
-          data: { tenantId: tenant.id, name: 'Oli & Pelumas', icon: '🛢️', sortOrder: 1, printerTarget: 'NONE', stationTarget: 'NONE' }
-        });
-        const catPart = await tx.category.create({
-          data: { tenantId: tenant.id, name: 'Sparepart & Suku Cadang', icon: '⚙️', sortOrder: 2, printerTarget: 'NONE', stationTarget: 'NONE' }
-        });
-        const catJasa = await tx.category.create({
-          data: { tenantId: tenant.id, name: 'Jasa & Ongkos Servis', icon: '🔧', sortOrder: 3, printerTarget: 'NONE', stationTarget: 'NONE' }
-        });
-
-        await tx.product.createMany({
-          data: [
-            { tenantId: tenant.id, categoryId: catOli.id, name: 'Oli Mesin Matic 10W-40 0.8L', barcode: '899200100001', buyPrice: 42000, sellPrice: 55000, sellPriceRetail: 55000, sellPriceMitra: 50000, stock: 30, status: 'Aktif' },
-            { tenantId: tenant.id, categoryId: catPart.id, name: 'Kampas Rem Depan Honda/Yamaha', barcode: '899200100002', buyPrice: 30000, sellPrice: 45000, sellPriceRetail: 45000, sellPriceMitra: 40000, stock: 20, status: 'Aktif' },
-            { tenantId: tenant.id, categoryId: catPart.id, name: 'Busi Standar CPR9EA-9', barcode: '899200100003', buyPrice: 18000, sellPrice: 25000, sellPriceRetail: 25000, sellPriceMitra: 22000, stock: 25, status: 'Aktif' },
-            { tenantId: tenant.id, categoryId: catJasa.id, name: 'Jasa Servis Ringan + Tune Up', barcode: '899200100004', buyPrice: 0, sellPrice: 40000, sellPriceRetail: 40000, sellPriceMitra: 35000, stock: 999, status: 'Aktif' }
-          ]
-        });
+        await DemoSeederService.seedBengkelDefaults(tx, tenant.id, user.id, primaryOutlet.id);
       } else if (businessType === 'LAUNDRY') {
         const catKiloan = await tx.category.create({
           data: { tenantId: tenant.id, name: 'Cuci Kiloan (Kg)', icon: '🧺', sortOrder: 1, printerTarget: 'NONE', stationTarget: 'NONE' }

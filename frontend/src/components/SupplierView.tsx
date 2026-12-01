@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { Truck, Plus, Edit2, Trash2, Phone, Mail, MapPin, Search, PackageSearch, MessageCircle, X, Sparkles, Building2, User } from 'lucide-react';
 import { POSContext } from '../context/POSContext';
+import { useVertical } from '../context/VerticalContext';
 import { toast, confirmAlert } from '../utils/alert';
 
 interface Supplier {
@@ -21,6 +22,7 @@ const API = '/api';
 
 const SupplierView: React.FC = () => {
   const posContext = useContext(POSContext);
+  const { isBengkel, isCafe } = useVertical();
   const token = posContext?.token;
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
 
@@ -117,7 +119,13 @@ const SupplierView: React.FC = () => {
           <h2 className="text-xl sm:text-2xl font-black flex items-center gap-2 text-slate-900">
             <Truck className="text-primary" size={24} /> Manajemen Pemasok / Supplier
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">Kelola data vendor, kontak pemesanan bahan baku kopi &amp; dapur, serta riwayat purchase order</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {isBengkel
+              ? 'Kelola data distributor sparepart, agen oli, kontak sales, serta riwayat faktur & purchase order'
+              : isCafe
+                ? 'Kelola data vendor, kontak pemesanan bahan baku kopi & dapur, serta riwayat purchase order'
+                : 'Kelola data vendor, kontak pemesanan stok barang, serta riwayat purchase order'}
+          </p>
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -190,7 +198,11 @@ const SupplierView: React.FC = () => {
           <Truck size={36} className="mx-auto text-slate-300 mb-2" />
           <h4 className="text-sm font-bold text-slate-700">Belum Ada Pemasok</h4>
           <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-            {search ? 'Tidak ada supplier yang cocok dengan kata kunci pencarian.' : 'Silakan tambahkan supplier baru untuk melacak pemesanan bahan baku.'}
+            {search
+              ? 'Tidak ada supplier yang cocok dengan kata kunci pencarian.'
+              : isBengkel
+                ? 'Silakan tambahkan distributor / supplier sparepart baru untuk melacak pengadaan stok.'
+                : 'Silakan tambahkan supplier baru untuk melacak pemesanan bahan baku.'}
           </p>
           {!search && (
             <button
@@ -298,7 +310,9 @@ const SupplierView: React.FC = () => {
                   </div>
                   <div className="bg-emerald-50/70 border border-emerald-100 rounded-lg sm:rounded-xl p-1.5 sm:p-2">
                     <span className="text-sm sm:text-base font-black text-emerald-700 block">{s._count?.ingredients || 0}</span>
-                    <span className="text-[9px] sm:text-[10px] font-bold text-emerald-500 uppercase">Bahan Baku</span>
+                    <span className="text-[9px] sm:text-[10px] font-bold text-emerald-500 uppercase">
+                      {isBengkel ? 'Item Terkait' : isCafe ? 'Bahan Baku' : 'Item Pasokan'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -324,7 +338,11 @@ const SupplierView: React.FC = () => {
                       {editData ? 'Edit Data Pemasok' : 'Tambah Pemasok Baru'}
                     </h3>
                     <p className="text-[11px] text-slate-400 font-medium">
-                      Informasi kontak & alamat vendor bahan baku
+                      {isBengkel
+                        ? 'Informasi kontak & alamat distributor sparepart / oli'
+                        : isCafe
+                          ? 'Informasi kontak & alamat vendor bahan baku'
+                          : 'Informasi kontak & alamat pemasok barang'}
                     </p>
                   </div>
                 </div>
@@ -345,7 +363,7 @@ const SupplierView: React.FC = () => {
                     type="text"
                     value={form.name}
                     onChange={e => setForm(p => ({ ...p, name: e.target.value }))}
-                    placeholder="Contoh: CV. Sumber Biji Kopi Nusantara"
+                    placeholder={isBengkel ? 'Contoh: PT. Astra Otoparts / CV. Mitra Oli Jaya' : isCafe ? 'Contoh: CV. Sumber Biji Kopi Nusantara' : 'Contoh: CV. Sumber Makmur Distribusi'}
                     className="w-full px-3.5 py-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
                   />
                 </div>
@@ -384,7 +402,7 @@ const SupplierView: React.FC = () => {
                     type="email"
                     value={form.email}
                     onChange={e => setForm(p => ({ ...p, email: e.target.value }))}
-                    placeholder="supplier@kopi.com"
+                    placeholder={isBengkel ? 'sales@distributorsparepart.com' : 'supplier@vendor.com'}
                     className="w-full px-3.5 py-3 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
                   />
                 </div>
@@ -395,7 +413,7 @@ const SupplierView: React.FC = () => {
                     rows={2}
                     value={form.address}
                     onChange={e => setForm(p => ({ ...p, address: e.target.value }))}
-                    placeholder="Jl. Raya Kopi No. 12, Gudang Barat..."
+                    placeholder={isBengkel ? 'Jl. Otomotif Raya No. 12, Gudang Sparepart...' : 'Jl. Raya Gudang No. 12...'}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
                   />
                 </div>
@@ -406,7 +424,7 @@ const SupplierView: React.FC = () => {
                     rows={2}
                     value={form.notes}
                     onChange={e => setForm(p => ({ ...p, notes: e.target.value }))}
-                    placeholder="TOP 14 hari, minimal order 5kg roast beans..."
+                    placeholder={isBengkel ? 'TOP 30 hari, gratis ongkir minimal 2 dus oli...' : 'TOP 14 hari, minimal order...'}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
                   />
                 </div>

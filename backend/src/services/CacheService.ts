@@ -171,6 +171,7 @@ class CacheService {
   public async invalidateTenant(tenantId: string, slug?: string, customDomain?: string): Promise<void> {
     const keysToDelete: string[] = [
       `cache:tenant:id:${tenantId}`,
+      `cache:tenant:businessType:${tenantId}`,
       `cache:features:${tenantId}`
     ];
     if (slug) keysToDelete.push(`cache:tenant:slug:${slug}`);

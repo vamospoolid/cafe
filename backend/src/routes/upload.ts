@@ -167,14 +167,14 @@ router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
         const headerBuf = await readMagicHeader(file.path);
         const detectedMime = detectImageMagicType(headerBuf);
         if (!detectedMime) {
-          await fs.promises.unlink(file.path).catch(() => {});
+          await fs.promises.unlink(file.path).catch(() => { });
           return res.status(400).json({
             error: 'Isi berkas bukan file gambar yang valid (verifikasi magic bytes JPG/PNG/WEBP/GIF gagal).',
             code: 'INVALID_IMAGE_MAGIC_BYTES'
           });
         }
       } catch {
-        await fs.promises.unlink(file.path).catch(() => {});
+        await fs.promises.unlink(file.path).catch(() => { });
         return res.status(400).json({ error: 'Gagal memverifikasi keaslian berkas gambar.', code: 'INVALID_IMAGE_MAGIC_BYTES' });
       }
     }

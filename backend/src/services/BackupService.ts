@@ -233,7 +233,8 @@ export class BackupService {
       warehouseInbounds, warehouseRequisitions, warehouseSales, employeeLoans,
       wasteLogs, vouchers, subscriptions, invoices, paymentTransactions, auditLogs,
       // Bengkel vertical entities
-      workOrders, workOrderParts, workOrderServices, workOrderInvoices,
+      workOrders, workOrderParts, workOrderServices, workOrderInvoices, workOrderInvoiceItems,
+      workOrderReturns, workOrderReturnItems,
       vehicles, serviceTypes, mechanicProfiles, commissionPayouts, partRequests,
       supplierInvoices, supplierInvoiceItems, supplierInvoicePayments,
       // Retail vertical entities
@@ -299,6 +300,13 @@ export class BackupService {
       prisma.workOrderPart.findMany({ where: whereTenant }),
       prisma.workOrderService.findMany({ where: whereTenant }),
       prisma.workOrderInvoice.findMany({ where: whereTenant }),
+      prisma.workOrderInvoiceItem.findMany({
+        where: scope === 'FULL' ? {} : { invoice: { tenantId: tenantId! } }
+      }),
+      prisma.workOrderReturn.findMany({ where: whereTenant }),
+      prisma.workOrderReturnItem.findMany({
+        where: scope === 'FULL' ? {} : { return: { tenantId: tenantId! } }
+      }),
       prisma.vehicle.findMany({ where: whereTenant }),
       prisma.serviceType.findMany({ where: whereTenant }),
       prisma.mechanicProfile.findMany({ where: whereTenant }),
@@ -338,7 +346,8 @@ export class BackupService {
       warehouseInbounds, warehouseRequisitions, warehouseSales, employeeLoans,
       wasteLogs, vouchers, subscriptions, invoices, paymentTransactions, auditLogs,
       // Bengkel vertical entities
-      workOrders, workOrderParts, workOrderServices, workOrderInvoices,
+      workOrders, workOrderParts, workOrderServices, workOrderInvoices, workOrderInvoiceItems,
+      workOrderReturns, workOrderReturnItems,
       vehicles, serviceTypes, mechanicProfiles, commissionPayouts, partRequests,
       supplierInvoices, supplierInvoiceItems, supplierInvoicePayments,
       // Retail vertical entities
@@ -1384,6 +1393,389 @@ export class BackupService {
           count++;
         }
         restoredCounts.workOrders = count;
+      }
+
+      if (Array.isArray(data.workOrderServices)) {
+        let count = 0;
+        for (const s of data.workOrderServices) {
+          if (targetTenantId && s.tenantId !== targetTenantId) continue;
+          await tx.workOrderService.upsert({
+            where: { id: s.id },
+            update: {
+              tenantId: s.tenantId,
+              workOrderId: s.workOrderId,
+              serviceTypeId: s.serviceTypeId || null,
+              serviceName: s.serviceName || 'Jasa Servis',
+              vehicleType: s.vehicleType || 'MOTOR',
+              price: Number(s.price) || 0,
+              qty: Number(s.qty) || 1,
+              subtotal: Number(s.subtotal) || 0,
+              mechanicId: s.mechanicId || null,
+              mechanicName: s.mechanicName || null
+            },
+            create: {
+              id: s.id,
+              tenantId: s.tenantId,
+              workOrderId: s.workOrderId,
+              serviceTypeId: s.serviceTypeId || null,
+              serviceName: s.serviceName || 'Jasa Servis',
+              vehicleType: s.vehicleType || 'MOTOR',
+              price: Number(s.price) || 0,
+              qty: Number(s.qty) || 1,
+              subtotal: Number(s.subtotal) || 0,
+              mechanicId: s.mechanicId || null,
+              mechanicName: s.mechanicName || null
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.workOrderServices = count;
+      }
+
+      if (Array.isArray(data.workOrderParts)) {
+        let count = 0;
+        for (const p of data.workOrderParts) {
+          if (targetTenantId && p.tenantId !== targetTenantId) continue;
+          await tx.workOrderPart.upsert({
+            where: { id: p.id },
+            update: {
+              tenantId: p.tenantId,
+              workOrderId: p.workOrderId,
+              productId: p.productId || null,
+              partName: p.partName || 'Sparepart',
+              partCode: p.partCode || null,
+              price: Number(p.price) || 0,
+              buyPrice: Number(p.buyPrice) || 0,
+              qty: Number(p.qty) || 1,
+              subtotal: Number(p.subtotal) || 0,
+              stockDeducted: Boolean(p.stockDeducted)
+            },
+            create: {
+              id: p.id,
+              tenantId: p.tenantId,
+              workOrderId: p.workOrderId,
+              productId: p.productId || null,
+              partName: p.partName || 'Sparepart',
+              partCode: p.partCode || null,
+              price: Number(p.price) || 0,
+              buyPrice: Number(p.buyPrice) || 0,
+              qty: Number(p.qty) || 1,
+              subtotal: Number(p.subtotal) || 0,
+              stockDeducted: Boolean(p.stockDeducted)
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.workOrderParts = count;
+      }
+
+      if (Array.isArray(data.workOrderInvoices)) {
+        let count = 0;
+        for (const inv of data.workOrderInvoices) {
+          if (targetTenantId && inv.tenantId !== targetTenantId) continue;
+          await tx.workOrderInvoice.upsert({
+            where: { id: inv.id },
+            update: {
+              tenantId: inv.tenantId,
+              invoiceNumber: inv.invoiceNumber,
+              customerId: inv.customerId || null,
+              billingName: inv.billingName || 'Pelanggan B2B',
+              billingAddress: inv.billingAddress || null,
+              billingNpwp: inv.billingNpwp || null,
+              subtotal: Number(inv.subtotal) || 0,
+              taxRate: Number(inv.taxRate) || 0,
+              taxAmount: Number(inv.taxAmount) || 0,
+              totalAmount: Number(inv.totalAmount) || 0,
+              paidAmount: Number(inv.paidAmount) || 0,
+              dueDate: inv.dueDate ? new Date(inv.dueDate) : null,
+              status: inv.status || 'DRAFT',
+              notes: inv.notes || null
+            },
+            create: {
+              id: inv.id,
+              tenantId: inv.tenantId,
+              invoiceNumber: inv.invoiceNumber,
+              customerId: inv.customerId || null,
+              billingName: inv.billingName || 'Pelanggan B2B',
+              billingAddress: inv.billingAddress || null,
+              billingNpwp: inv.billingNpwp || null,
+              subtotal: Number(inv.subtotal) || 0,
+              taxRate: Number(inv.taxRate) || 0,
+              taxAmount: Number(inv.taxAmount) || 0,
+              totalAmount: Number(inv.totalAmount) || 0,
+              paidAmount: Number(inv.paidAmount) || 0,
+              dueDate: inv.dueDate ? new Date(inv.dueDate) : null,
+              status: inv.status || 'DRAFT',
+              notes: inv.notes || null
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.workOrderInvoices = count;
+      }
+
+      if (Array.isArray(data.workOrderInvoiceItems)) {
+        let count = 0;
+        for (const item of data.workOrderInvoiceItems) {
+          if (targetTenantId && item.tenantId && item.tenantId !== targetTenantId) continue;
+          await tx.workOrderInvoiceItem.upsert({
+            where: { id: item.id },
+            update: {
+              tenantId: item.tenantId || targetTenantId || null,
+              invoiceId: item.invoiceId,
+              workOrderId: item.workOrderId,
+              amount: Number(item.amount) || 0
+            },
+            create: {
+              id: item.id,
+              tenantId: item.tenantId || targetTenantId || null,
+              invoiceId: item.invoiceId,
+              workOrderId: item.workOrderId,
+              amount: Number(item.amount) || 0
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.workOrderInvoiceItems = count;
+      }
+
+      if (Array.isArray(data.workOrderReturns)) {
+        let count = 0;
+        for (const ret of data.workOrderReturns) {
+          if (targetTenantId && ret.tenantId !== targetTenantId) continue;
+          await tx.workOrderReturn.upsert({
+            where: { id: ret.id },
+            update: {
+              tenantId: ret.tenantId,
+              workOrderId: ret.workOrderId,
+              type: ret.type || 'PART_RETURN_STOCK',
+              reason: ret.reason || '-',
+              handledBy: Number(ret.handledBy) || 1,
+              refundAmount: Number(ret.refundAmount) || 0
+            },
+            create: {
+              id: ret.id,
+              tenantId: ret.tenantId,
+              workOrderId: ret.workOrderId,
+              type: ret.type || 'PART_RETURN_STOCK',
+              reason: ret.reason || '-',
+              handledBy: Number(ret.handledBy) || 1,
+              refundAmount: Number(ret.refundAmount) || 0
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.workOrderReturns = count;
+      }
+
+      if (Array.isArray(data.workOrderReturnItems)) {
+        let count = 0;
+        for (const ri of data.workOrderReturnItems) {
+          if (targetTenantId && ri.tenantId && ri.tenantId !== targetTenantId) continue;
+          await tx.workOrderReturnItem.upsert({
+            where: { id: ri.id },
+            update: {
+              tenantId: ri.tenantId || targetTenantId || null,
+              returnId: ri.returnId,
+              partName: ri.partName || 'Sparepart',
+              productId: ri.productId || null,
+              qty: Number(ri.qty) || 1,
+              unitPrice: Number(ri.unitPrice) || 0,
+              subtotal: Number(ri.subtotal) || 0,
+              stockRestored: Boolean(ri.stockRestored)
+            },
+            create: {
+              id: ri.id,
+              tenantId: ri.tenantId || targetTenantId || null,
+              returnId: ri.returnId,
+              partName: ri.partName || 'Sparepart',
+              productId: ri.productId || null,
+              qty: Number(ri.qty) || 1,
+              unitPrice: Number(ri.unitPrice) || 0,
+              subtotal: Number(ri.subtotal) || 0,
+              stockRestored: Boolean(ri.stockRestored)
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.workOrderReturnItems = count;
+      }
+
+      if (Array.isArray(data.commissionPayouts)) {
+        let count = 0;
+        for (const cp of data.commissionPayouts) {
+          if (targetTenantId && cp.tenantId !== targetTenantId) continue;
+          await tx.commissionPayout.upsert({
+            where: { id: cp.id },
+            update: {
+              tenantId: cp.tenantId,
+              mechanicId: cp.mechanicId,
+              period: cp.period || new Date().toISOString().slice(0, 7),
+              amount: Number(cp.amount) || 0,
+              paidById: Number(cp.paidById) || 1,
+              notes: cp.notes || null
+            },
+            create: {
+              id: cp.id,
+              tenantId: cp.tenantId,
+              mechanicId: cp.mechanicId,
+              period: cp.period || new Date().toISOString().slice(0, 7),
+              amount: Number(cp.amount) || 0,
+              paidById: Number(cp.paidById) || 1,
+              notes: cp.notes || null
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.commissionPayouts = count;
+      }
+
+      if (Array.isArray(data.partRequests)) {
+        let count = 0;
+        for (const pr of data.partRequests) {
+          if (targetTenantId && pr.tenantId !== targetTenantId) continue;
+          await tx.partRequest.upsert({
+            where: { id: pr.id },
+            update: {
+              tenantId: pr.tenantId,
+              productId: pr.productId || null,
+              partName: pr.partName || 'Sparepart',
+              brand: pr.brand || null,
+              vehicleType: pr.vehicleType || 'MOTOR',
+              requestedQty: Number(pr.requestedQty) || 1,
+              notes: pr.notes || null,
+              customerName: pr.customerName || null,
+              customerPhone: pr.customerPhone || null,
+              status: pr.status || 'PENDING',
+              targetPurchaseDate: pr.targetPurchaseDate ? new Date(pr.targetPurchaseDate) : null
+            },
+            create: {
+              id: pr.id,
+              tenantId: pr.tenantId,
+              productId: pr.productId || null,
+              partName: pr.partName || 'Sparepart',
+              brand: pr.brand || null,
+              vehicleType: pr.vehicleType || 'MOTOR',
+              requestedQty: Number(pr.requestedQty) || 1,
+              notes: pr.notes || null,
+              customerName: pr.customerName || null,
+              customerPhone: pr.customerPhone || null,
+              status: pr.status || 'PENDING',
+              targetPurchaseDate: pr.targetPurchaseDate ? new Date(pr.targetPurchaseDate) : null
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.partRequests = count;
+      }
+
+      if (Array.isArray(data.supplierInvoices)) {
+        let count = 0;
+        for (const si of data.supplierInvoices) {
+          if (targetTenantId && si.tenantId !== targetTenantId) continue;
+          await tx.supplierInvoice.upsert({
+            where: { id: si.id },
+            update: {
+              tenantId: si.tenantId,
+              supplierId: Number(si.supplierId),
+              invoiceNumber: si.invoiceNumber,
+              invoiceDate: si.invoiceDate ? new Date(si.invoiceDate) : new Date(),
+              paymentTerm: si.paymentTerm || 'NET_30',
+              dueDate: si.dueDate ? new Date(si.dueDate) : new Date(),
+              subtotal: Number(si.subtotal) || 0,
+              taxAmount: Number(si.taxAmount) || 0,
+              totalAmount: Number(si.totalAmount) || 0,
+              paidAmount: Number(si.paidAmount) || 0,
+              remainingAmount: Number(si.remainingAmount) || 0,
+              status: si.status || 'UNPAID',
+              notes: si.notes || null,
+              receivedBy: si.receivedBy || null,
+              proofImageUrl: si.proofImageUrl || null
+            },
+            create: {
+              id: si.id,
+              tenantId: si.tenantId,
+              supplierId: Number(si.supplierId),
+              invoiceNumber: si.invoiceNumber,
+              invoiceDate: si.invoiceDate ? new Date(si.invoiceDate) : new Date(),
+              paymentTerm: si.paymentTerm || 'NET_30',
+              dueDate: si.dueDate ? new Date(si.dueDate) : new Date(),
+              subtotal: Number(si.subtotal) || 0,
+              taxAmount: Number(si.taxAmount) || 0,
+              totalAmount: Number(si.totalAmount) || 0,
+              paidAmount: Number(si.paidAmount) || 0,
+              remainingAmount: Number(si.remainingAmount) || 0,
+              status: si.status || 'UNPAID',
+              notes: si.notes || null,
+              receivedBy: si.receivedBy || null,
+              proofImageUrl: si.proofImageUrl || null
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.supplierInvoices = count;
+      }
+
+      if (Array.isArray(data.supplierInvoiceItems)) {
+        let count = 0;
+        for (const sit of data.supplierInvoiceItems) {
+          if (targetTenantId && sit.tenantId && sit.tenantId !== targetTenantId) continue;
+          await tx.supplierInvoiceItem.upsert({
+            where: { id: sit.id },
+            update: {
+              tenantId: sit.tenantId || targetTenantId || null,
+              invoiceId: sit.invoiceId,
+              productId: Number(sit.productId),
+              partName: sit.partName || 'Sparepart',
+              qty: Number(sit.qty) || 1,
+              buyPrice: Number(sit.buyPrice) || 0,
+              subtotal: Number(sit.subtotal) || 0
+            },
+            create: {
+              id: sit.id,
+              tenantId: sit.tenantId || targetTenantId || null,
+              invoiceId: sit.invoiceId,
+              productId: Number(sit.productId),
+              partName: sit.partName || 'Sparepart',
+              qty: Number(sit.qty) || 1,
+              buyPrice: Number(sit.buyPrice) || 0,
+              subtotal: Number(sit.subtotal) || 0
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.supplierInvoiceItems = count;
+      }
+
+      if (Array.isArray(data.supplierInvoicePayments)) {
+        let count = 0;
+        for (const sip of data.supplierInvoicePayments) {
+          if (targetTenantId && sip.tenantId !== targetTenantId) continue;
+          await tx.supplierInvoicePayment.upsert({
+            where: { id: sip.id },
+            update: {
+              tenantId: sip.tenantId,
+              invoiceId: sip.invoiceId,
+              amount: Number(sip.amount) || 0,
+              paymentMethod: sip.paymentMethod || 'CASH',
+              paymentDate: sip.paymentDate ? new Date(sip.paymentDate) : new Date(),
+              referenceNo: sip.referenceNo || null,
+              notes: sip.notes || null
+            },
+            create: {
+              id: sip.id,
+              tenantId: sip.tenantId,
+              invoiceId: sip.invoiceId,
+              amount: Number(sip.amount) || 0,
+              paymentMethod: sip.paymentMethod || 'CASH',
+              paymentDate: sip.paymentDate ? new Date(sip.paymentDate) : new Date(),
+              referenceNo: sip.referenceNo || null,
+              notes: sip.notes || null
+            }
+          }).catch(() => null);
+          count++;
+        }
+        restoredCounts.supplierInvoicePayments = count;
       }
 
       // 7i. Retail Vertical (Product UOMs)

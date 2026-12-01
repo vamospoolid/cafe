@@ -4,6 +4,7 @@ import {
   Trash2, Sliders, Package, FilePlus, Check, X, Calendar, User, Building2, ChevronRight
 } from 'lucide-react';
 import { POSContext } from '../context/POSContext';
+import { useVertical } from '../context/VerticalContext';
 import { toast, confirmAlert } from '../utils/alert';
 
 interface POItem { 
@@ -44,9 +45,10 @@ const fmt = (n: number) => `Rp ${n.toLocaleString('id-ID')}`;
 
 const PurchaseOrderView: React.FC = () => {
   const posContext = useContext(POSContext);
+  const { isCafe, isBengkel } = useVertical();
   const token = posContext?.token;
   const settings = posContext?.settings;
-  const isAdvanced = (settings as any)?.ingredientTrackingEnabled ?? false;
+  const isAdvanced = isCafe && ((settings as any)?.ingredientTrackingEnabled ?? false);
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
 
   const [pos, setPos] = useState<PO[]>([]);
@@ -70,12 +72,12 @@ const PurchaseOrderView: React.FC = () => {
         fetch(`${API}/purchase-orders${params}`, { headers }),
         fetch(`${API}/suppliers`, { headers }),
         fetch(`${API}/products`, { headers }),
-        fetch(`${API}/ingredients`, { headers }),
+        isAdvanced ? fetch(`${API}/ingredients`, { headers }) : Promise.resolve(null),
       ]);
       if (rPos.ok) setPos(await rPos.json());
       if (rSup.ok) setSuppliers(await rSup.json());
       if (rProd.ok) setProducts(await rProd.json());
-      if (rIng.ok) setIngredients(await rIng.json());
+      if (rIng && rIng.ok) setIngredients(await rIng.json());
     } catch (e) { console.error(e); }
     finally { setLoading(false); }
   };
@@ -180,7 +182,7 @@ const PurchaseOrderView: React.FC = () => {
               isAdvanced ? 'bg-purple-100 text-purple-800' : 'bg-sky-100 text-sky-800'
             }`}>
               {isAdvanced ? <Sliders size={12} /> : <Package size={12} />}
-              <span>{isAdvanced ? 'Advanced (Bahan Baku)' : 'Simple (Produk Jadi)'}</span>
+              <span>{isAdvanced ? 'Advanced (Bahan Baku)' : isBengkel ? 'Stok Sparepart & Oli' : 'Simple (Produk Jadi)'}</span>
             </span>
           </div>
         </div>
@@ -190,7 +192,7 @@ const PurchaseOrderView: React.FC = () => {
             isAdvanced ? 'bg-purple-100 text-purple-800' : 'bg-sky-100 text-sky-800'
           }`}>
             {isAdvanced ? <Sliders size={12} /> : <Package size={12} />}
-            <span>{isAdvanced ? 'Bahan Baku' : 'Produk Jadi'}</span>
+            <span>{isAdvanced ? 'Bahan Baku' : isBengkel ? 'Sparepart' : 'Produk Jadi'}</span>
           </span>
 
           <button 
@@ -261,7 +263,13 @@ const PurchaseOrderView: React.FC = () => {
         <div className="bg-white rounded-2xl border border-gray-200 p-12 text-center text-gray-400">
           <ClipboardList size={48} className="mx-auto text-gray-300 mb-3" />
           <div className="font-bold text-gray-600 text-base">Belum Ada Purchase Order</div>
-          <p className="text-xs text-gray-400 mt-1">Buat PO baru untuk memesan bahan baku ke supplier</p>
+          <p className="text-xs text-gray-400 mt-1">
+            {isBengkel
+              ? 'Buat PO baru untuk memesan sparepart & pelumas ke distributor'
+              : isCafe
+                ? 'Buat PO baru untuk memesan bahan baku ke supplier'
+                : 'Buat PO baru untuk memesan stok barang ke supplier'}
+          </p>
         </div>
       ) : (
         <>
@@ -491,7 +499,7 @@ const PurchaseOrderView: React.FC = () => {
                                 onChange={e => updateItem(i, 'productId', e.target.value)} 
                                 className="w-full bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-gray-900 focus:outline-none"
                               >
-                                <option value="">— Pilih Produk Jadi —</option>
+                                <option value="">— Pilih {isBengkel ? 'Sparepart / Barang' : 'Produk Jadi'} —</option>
                                 {products.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
                               </select>
                             )}

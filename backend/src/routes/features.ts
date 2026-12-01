@@ -1,7 +1,9 @@
 import { Router, Request, Response } from 'express';
-import { authenticateToken, requireAdmin } from '../middlewares/authMiddleware';
+import prisma from '../db';
+import { authenticateToken, requirePlatformAdmin } from '../middlewares/authMiddleware';
 import { featureService } from '../services/FeatureService';
 import { TenantContext } from '../utils/tenantContext';
+import { invalidateTenantCache } from '../middlewares/tenantResolver';
 
 const router = Router();
 
@@ -74,9 +76,9 @@ router.get('/plans', async (req: Request, res: Response) => {
 
 /**
  * POST /api/features/override
- * Mengelola add-on override (Grant / Revoke) untuk tenant
+ * Mengelola add-on override (Grant / Revoke) untuk tenant — KHUSUS Platform SuperAdmin
  */
-router.post('/override', authenticateToken, requireAdmin, async (req: Request, res: Response) => {
+router.post('/override', authenticateToken, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
     const { targetTenantId, featureKey, isEnabled, expiresAt } = req.body;
     if (!targetTenantId || !featureKey) {
@@ -99,9 +101,9 @@ router.post('/override', authenticateToken, requireAdmin, async (req: Request, r
 
 /**
  * POST /api/features/change-plan
- * Mengubah paket SaaS langganan tenant
+ * Mengubah paket SaaS langganan tenant — KHUSUS Platform SuperAdmin
  */
-router.post('/change-plan', authenticateToken, requireAdmin, async (req: Request, res: Response) => {
+router.post('/change-plan', authenticateToken, requirePlatformAdmin, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     const { targetTenantId, planCode } = req.body;
@@ -111,20 +113,19 @@ router.post('/change-plan', authenticateToken, requireAdmin, async (req: Request
       return res.status(400).json({ error: 'tenantId dan planCode wajib diisi' });
     }
 
-    const plan = await (featureService as any)['prisma']?.plan?.findUnique({ where: { code: planCode } }) 
-      || await require('@prisma/client').PrismaClient ? new (require('@prisma/client').PrismaClient)().plan.findUnique({ where: { code: planCode } }) : null;
+    const plan = await prisma.plan.findUnique({ where: { code: String(planCode).toUpperCase() } });
 
     if (!plan) {
       return res.status(404).json({ error: `Paket '${planCode}' tidak ditemukan` });
     }
 
-    const prismaClient = new (require('@prisma/client').PrismaClient)();
-    await prismaClient.tenant.update({
+    await prisma.tenant.update({
       where: { id: tenantId },
       data: { planId: plan.id }
     });
 
     featureService.clearCache(tenantId);
+    await invalidateTenantCache(tenantId);
 
     return res.json({
       success: true,
@@ -139,12 +140,11 @@ router.post('/change-plan', authenticateToken, requireAdmin, async (req: Request
 
 /**
  * GET /api/features/tenants-overview
- * Mengambil ringkasan semua tenant beserta paket dan fiturnya (Platform Admin / Owner)
+ * Mengambil ringkasan semua tenant beserta paket dan fiturnya — KHUSUS Platform SuperAdmin
  */
-router.get('/tenants-overview', authenticateToken, requireAdmin, async (req: Request, res: Response) => {
+router.get('/tenants-overview', authenticateToken, requirePlatformAdmin, async (_req: Request, res: Response) => {
   try {
-    const prismaClient = new (require('@prisma/client').PrismaClient)();
-    const tenants = await prismaClient.tenant.findMany({
+    const tenants = await prisma.tenant.findMany({
       include: {
         plan: true,
         featureOverrides: {

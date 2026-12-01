@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  Car, Wrench, Package, Search, ShoppingCart, User, Plus, Minus, Trash2, 
+import {
+  Car, Wrench, Package, Search, ShoppingCart, User, Plus, Minus, Trash2,
   CreditCard, Check, AlertCircle, Printer, ArrowRight, Camera, X, RefreshCw,
   Phone, Tag, Sparkles, ShieldCheck, LayoutGrid, List, ChevronDown, ChevronUp, Edit3
 } from 'lucide-react';
@@ -30,6 +30,7 @@ interface CartItem {
   sellPriceMitra: number;
   sellPriceGrosir: number;
   minQtyGrosir?: number;
+  maxStock?: number;
   mechanicId?: number | null;
   mechanicName?: string;
 }
@@ -180,15 +181,29 @@ export const POSBengkel: React.FC = () => {
     return () => window.removeEventListener('keydown', handleGlobalShortcuts);
   }, []);
 
-  // Global Hardware Barcode Scanner Listener (Instant Auto-Add to Cart from any physical scanner)
+  // Global Hardware Barcode Scanner Listener (aktif hanya saat tidak ada modal terbuka & kursor tidak di input search)
   useEffect(() => {
+    const isAnyModalOpen =
+      isCheckoutModalOpen ||
+      isScannerOpen ||
+      isBarcodePrintOpen ||
+      showPartRequestModal ||
+      isOpenShiftOpen ||
+      isCloseShiftOpen ||
+      showReceipt;
+
+    if (isAnyModalOpen) return;
+
     const unbind = initHardwareBarcodeListener({
       onScan: (scannedCode) => {
+        // Jika kursor sudah fokus di scannerInputRef, biarkan Enter di input yang menangani (cegah double-add!)
+        if (document.activeElement === scannerInputRef.current) return;
+
         const clean = scannedCode.trim().toLowerCase();
+        if (!clean) return;
         const matched = products.find(
           p => (p.barcode && p.barcode.toLowerCase() === clean) ||
-               (p.sku && p.sku.toLowerCase() === clean) ||
-               String(p.id) === clean
+            (p.sku && p.sku.toLowerCase() === clean)
         );
 
         if (matched) {
@@ -196,8 +211,7 @@ export const POSBengkel: React.FC = () => {
           handleAddProduct(matched);
           setSearchQuery('');
           playScannerBeep(true);
-          toast(`⚡ [Barcode Scan] ${matched.name} langsung masuk keranjang!`, 'success');
-          // Keep input focused for consecutive scans
+          toast(`⚡ [Barcode Scan] ${matched.name} masuk keranjang!`, 'success');
           setTimeout(() => scannerInputRef.current?.focus(), 50);
         } else {
           playScannerBeep(false);
@@ -207,7 +221,18 @@ export const POSBengkel: React.FC = () => {
     });
 
     return () => unbind();
-  }, [products, priceTier]);
+  }, [
+    products,
+    priceTier,
+    cartItems,
+    isCheckoutModalOpen,
+    isScannerOpen,
+    isBarcodePrintOpen,
+    showPartRequestModal,
+    isOpenShiftOpen,
+    isCloseShiftOpen,
+    showReceipt
+  ]);
 
   // Lookup Vehicle by Plate
   const handlePlateBlur = async () => {
@@ -232,8 +257,12 @@ export const POSBengkel: React.FC = () => {
             if (cleanPhone) {
               setCustomerPhone(prev => prev || cleanPhone);
             }
-            if (data.vehicle.customer.priceTier) {
-              setPriceTier(prev => prev === 'UMUM' ? data.vehicle.customer.priceTier : prev);
+            if (
+              data.vehicle.customer.priceTier &&
+              priceTier === 'UMUM' &&
+              data.vehicle.customer.priceTier !== 'UMUM'
+            ) {
+              handleSwitchTier(data.vehicle.customer.priceTier);
             }
           }
           const infoText = data.vehicle.brand ? `${data.vehicle.brand} ${data.vehicle.model || ''}` : clean;
@@ -296,8 +325,20 @@ export const POSBengkel: React.FC = () => {
     toast(`Tier Harga beralih ke: ${nextTier}`, 'info');
   };
 
-  // Add Product (Sparepart) to Cart
+  // Add Product (Sparepart) to Cart dengan Stock Guard ketat
   const handleAddProduct = (p: any) => {
+    const availableStock = Number(p.stock ?? 0);
+    if (availableStock <= 0) {
+      toast(`Stok "${p.name}" sedang kosong (0). Catat di Defecta atau lakukan stok masuk terlebih dahulu.`, 'warning');
+      return;
+    }
+
+    const existingItem = cartItems.find(item => item.type === 'PART' && item.productId === p.id);
+    if (existingItem && existingItem.qty + 1 > availableStock) {
+      toast(`Stok "${p.name}" hanya tersisa ${availableStock} pcs.`, 'warning');
+      return;
+    }
+
     const retail = Number(p.sellPriceRetail ?? p.sellPrice ?? p.price ?? 0);
     const mitra = p.sellPriceMitra != null ? Number(p.sellPriceMitra) : retail;
     const grosir = p.sellPriceGrosir != null ? Number(p.sellPriceGrosir) : retail;
@@ -305,10 +346,11 @@ export const POSBengkel: React.FC = () => {
     setCartItems(prev => {
       const idx = prev.findIndex(item => item.type === 'PART' && item.productId === p.id);
       if (idx >= 0) {
+        if (prev[idx].qty + 1 > availableStock) return prev;
         const updated = [...prev];
         const newQty = updated[idx].qty + 1;
         const newPrice = resolveItemPrice(priceTier, retail, mitra, grosir, newQty, p.minQtyGrosir || 1);
-        updated[idx] = { ...updated[idx], qty: newQty, price: newPrice };
+        updated[idx] = { ...updated[idx], qty: newQty, price: newPrice, maxStock: availableStock };
         return updated;
       }
       const initialPrice = resolveItemPrice(priceTier, retail, mitra, grosir, 1, p.minQtyGrosir || 1);
@@ -319,6 +361,7 @@ export const POSBengkel: React.FC = () => {
         name: p.name,
         barcode: p.barcode,
         qty: 1,
+        maxStock: availableStock,
         price: initialPrice,
         sellPriceRetail: retail,
         sellPriceMitra: mitra,
@@ -327,7 +370,6 @@ export const POSBengkel: React.FC = () => {
       }];
     });
 
-    // Re-focus scanner input for rapid continuous scanning
     if (activeCatalogTab === 'PARTS') {
       setTimeout(() => scannerInputRef.current?.focus(), 50);
     }
@@ -364,20 +406,19 @@ export const POSBengkel: React.FC = () => {
     });
   };
 
-  // Barcode / Scanner Modal Match
+  // Barcode / Scanner Modal Match (hanya barcode/SKU, tanpa String(p.id) yang rawan salah klik)
   const handleBarcodeDetected = (code: string) => {
     const cleanCode = code.trim().toLowerCase();
     const matched = products.find(
       p => (p.barcode && p.barcode.toLowerCase() === cleanCode) ||
-           (p.sku && p.sku.toLowerCase() === cleanCode) ||
-           String(p.id).toLowerCase() === cleanCode
+        (p.sku && p.sku.toLowerCase() === cleanCode)
     );
     if (matched) {
       setActiveCatalogTab('PARTS');
       handleAddProduct(matched);
       setSearchQuery('');
       playScannerBeep(true);
-      toast(`⚡ [Kamera Scan] ${matched.name} langsung masuk keranjang!`, 'success');
+      toast(`⚡ [Kamera Scan] ${matched.name} masuk keranjang!`, 'success');
       setTimeout(() => scannerInputRef.current?.focus(), 50);
     } else {
       playScannerBeep(false);
@@ -386,62 +427,28 @@ export const POSBengkel: React.FC = () => {
     setIsScannerOpen(false);
   };
 
-  // Instant Check on Input Change (Auto-Add as soon as exact barcode/SKU/code is matched)
+  // Search Input Change: hanya memperbarui filter teks (cegah auto-add salah produk & double-add scanner!)
   const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
-    setSearchQuery(val);
-
-    const clean = val.trim().toLowerCase();
-    if (!clean || activeCatalogTab !== 'PARTS') return;
-
-    // 1. Instant match by exact Barcode, SKU, or numeric Product ID
-    const exactCodeMatch = products.find(
-      p => (p.barcode && p.barcode.toLowerCase() === clean) ||
-           (p.sku && p.sku.toLowerCase() === clean) ||
-           String(p.id).toLowerCase() === clean
-    );
-
-    if (exactCodeMatch) {
-      handleAddProduct(exactCodeMatch);
-      setSearchQuery('');
-      playScannerBeep(true);
-      toast(`⚡ [Scan Cepat] ${exactCodeMatch.name} langsung masuk keranjang!`, 'success');
-      setTimeout(() => scannerInputRef.current?.focus(), 50);
-      return;
-    }
-
-    // 2. If user typed or pasted exact product name (case-insensitive)
-    const exactNameMatch = products.find(
-      p => p.name.trim().toLowerCase() === clean
-    );
-    if (exactNameMatch) {
-      handleAddProduct(exactNameMatch);
-      setSearchQuery('');
-      playScannerBeep(true);
-      toast(`⚡ ${exactNameMatch.name} langsung masuk keranjang!`, 'success');
-      setTimeout(() => scannerInputRef.current?.focus(), 50);
-      return;
-    }
+    setSearchQuery(e.target.value);
   };
 
-  // Handle Search Input KeyDown (Enter to Fast-Add)
+  // Handle Search Input KeyDown (Enter untuk scanner HID atau pilih cepat item pertama)
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       const q = searchQuery.trim().toLowerCase();
       if (!q) return;
 
-      // 1. Exact Barcode, SKU, or ID Match
+      // 1. Exact Barcode atau SKU Match
       const matched = products.find(
         p => (p.barcode && p.barcode.toLowerCase() === q) ||
-             (p.sku && p.sku.toLowerCase() === q) ||
-             String(p.id).toLowerCase() === q
+          (p.sku && p.sku.toLowerCase() === q)
       );
       if (matched) {
         handleAddProduct(matched);
         setSearchQuery('');
         playScannerBeep(true);
-        toast(`⚡ [Barcode Scan] ${matched.name} langsung masuk keranjang!`, 'success');
+        toast(`⚡ [Barcode Scan] ${matched.name} masuk keranjang!`, 'success');
         setTimeout(() => scannerInputRef.current?.focus(), 50);
         return;
       }
@@ -452,7 +459,7 @@ export const POSBengkel: React.FC = () => {
         handleAddProduct(nameMatch);
         setSearchQuery('');
         playScannerBeep(true);
-        toast(`⚡ ${nameMatch.name} langsung masuk keranjang!`, 'success');
+        toast(`⚡ ${nameMatch.name} masuk keranjang!`, 'success');
         setTimeout(() => scannerInputRef.current?.focus(), 50);
         return;
       }
@@ -463,21 +470,32 @@ export const POSBengkel: React.FC = () => {
         handleAddProduct(topProduct);
         setSearchQuery('');
         playScannerBeep(true);
-        toast(`⚡ ${topProduct.name} langsung masuk keranjang!`, 'success');
+        toast(`⚡ ${topProduct.name} masuk keranjang!`, 'success');
         setTimeout(() => scannerInputRef.current?.focus(), 50);
         return;
       }
 
-      // 4. Not found
       playScannerBeep(false);
       toast(`❌ Produk '${searchQuery}' tidak ditemukan`, 'warning');
     }
   };
 
-  // Update Qty in Cart
+  // Update Qty in Cart (dengan stock guard untuk sparepart)
   const updateCartQty = (idx: number, delta: number) => {
+    const currentItem = cartItems[idx];
+    if (!currentItem) return;
+    if (currentItem.type === 'PART' && delta > 0) {
+      const prod = products.find(p => p.id === currentItem.productId);
+      const maxStock = prod ? Number(prod.stock ?? 0) : Number(currentItem.maxStock ?? Infinity);
+      if (currentItem.qty + delta > maxStock) {
+        toast(`Stok "${currentItem.name}" hanya tersisa ${maxStock} pcs.`, 'warning');
+        return;
+      }
+    }
+
     setCartItems(prev => {
       const item = prev[idx];
+      if (!item) return prev;
       const newQty = item.qty + delta;
       if (newQty <= 0) {
         return prev.filter((_, i) => i !== idx);
@@ -551,6 +569,7 @@ export const POSBengkel: React.FC = () => {
         setVehiclePlate('');
         setCustomerName('');
         setCustomerPhone('');
+        loadCatalogs();
         navigate('/bengkel/board');
       } else {
         const err = await res.json();
@@ -577,29 +596,37 @@ export const POSBengkel: React.FC = () => {
     });
   };
 
-  // Filter Catalog Items (Strictly Separated between Sparepart & Jasa)
+  // Filter Catalog Items (Perluas pencarian ke barcode, sku, brand, vehicleType, storageLocation, kategori)
   const filteredProducts = activeCatalogTab === 'PARTS'
     ? products.filter(p => {
-        if (selectedPartCategory !== 'ALL' && p.category?.name !== selectedPartCategory) return false;
-        if (!searchQuery) return true;
-        const q = searchQuery.toLowerCase();
-        return p.name.toLowerCase().includes(q) || (p.barcode && p.barcode.toLowerCase().includes(q));
-      })
+      if (selectedPartCategory !== 'ALL' && p.category?.name !== selectedPartCategory) return false;
+      if (!searchQuery) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+        (p.sku && p.sku.toLowerCase().includes(q)) ||
+        (p.brand && p.brand.toLowerCase().includes(q)) ||
+        (p.vehicleType && p.vehicleType.toLowerCase().includes(q)) ||
+        (p.storageLocation && p.storageLocation.toLowerCase().includes(q)) ||
+        (p.category?.name && p.category.name.toLowerCase().includes(q))
+      );
+    })
     : [];
 
   const filteredServices = activeCatalogTab === 'SERVICES'
     ? services.filter(s => {
-        if (selectedVehicleTypeFilter !== 'ALL' && s.vehicleType !== 'ALL' && s.vehicleType !== selectedVehicleTypeFilter) return false;
-        if (!searchQuery) return true;
-        return s.name.toLowerCase().includes(searchQuery.toLowerCase());
-      })
+      if (selectedVehicleTypeFilter !== 'ALL' && s.vehicleType !== 'ALL' && s.vehicleType !== selectedVehicleTypeFilter) return false;
+      if (!searchQuery) return true;
+      return s.name.toLowerCase().includes(searchQuery.toLowerCase());
+    })
     : [];
 
   return (
     <div className="pos-layout h-full w-full overflow-hidden" style={{ height: '100%' }}>
       {/* ─── KIRI: KATALOG SPAREPART & JASA SERVIS (FLEX-1) ─────────────────── */}
       <div className="pos-main flex-1 flex flex-col h-full overflow-hidden p-2 sm:p-4 gap-2 sm:gap-3 bg-slate-100">
-        
+
         {/* DESKTOP HEADER (LARGE SCREENS) */}
         <div className="hidden lg:flex bg-purple-950 text-white p-2.5 sm:p-3 rounded-2xl shadow-sm items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-1">
@@ -652,11 +679,10 @@ export const POSBengkel: React.FC = () => {
                 <button
                   key={tier}
                   onClick={() => handleSwitchTier(tier)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-black transition-all flex items-center gap-1 cursor-pointer ${
-                    isActive
-                      ? 'bg-amber-400 text-purple-950 shadow-md scale-105'
-                      : 'text-purple-200 hover:text-white hover:bg-white/10'
-                  }`}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-black transition-all flex items-center gap-1 cursor-pointer ${isActive
+                    ? 'bg-amber-400 text-purple-950 shadow-md scale-105'
+                    : 'text-purple-200 hover:text-white hover:bg-white/10'
+                    }`}
                 >
                   {tier === 'UMUM' && <Sparkles size={11} className="inline" />}
                   {tier}
@@ -776,11 +802,10 @@ export const POSBengkel: React.FC = () => {
                           key={tier}
                           type="button"
                           onClick={() => handleSwitchTier(tier)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                            isActive
-                              ? 'bg-amber-400 text-purple-950 shadow-sm font-black'
-                              : 'text-purple-200 hover:bg-white/10'
-                          }`}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-black transition-all cursor-pointer ${isActive
+                            ? 'bg-amber-400 text-purple-950 shadow-sm font-black'
+                            : 'text-purple-200 hover:bg-white/10'
+                            }`}
                         >
                           {tier}
                         </button>
@@ -801,18 +826,16 @@ export const POSBengkel: React.FC = () => {
               setActiveCatalogTab('PARTS');
               setSearchQuery('');
             }}
-            className={`flex-1 py-2 sm:py-2.5 px-2.5 sm:px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer ${
-              activeCatalogTab === 'PARTS'
-                ? 'bg-purple-900 text-white shadow-md scale-[1.01]'
-                : 'text-slate-600 hover:text-purple-950 hover:bg-white/60'
-            }`}
+            className={`flex-1 py-2 sm:py-2.5 px-2.5 sm:px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer ${activeCatalogTab === 'PARTS'
+              ? 'bg-purple-900 text-white shadow-md scale-[1.01]'
+              : 'text-slate-600 hover:text-purple-950 hover:bg-white/60'
+              }`}
           >
             <Package size={16} className={activeCatalogTab === 'PARTS' ? 'text-amber-400' : 'text-slate-500'} />
             <span className="hidden sm:inline">Data Barang &amp; Sparepart</span>
             <span className="sm:hidden">Sparepart</span>
-            <span className={`text-[10px] px-1.5 sm:px-2 py-0.5 rounded-full font-black ${
-              activeCatalogTab === 'PARTS' ? 'bg-amber-400 text-purple-950' : 'bg-slate-300 text-slate-700'
-            }`}>
+            <span className={`text-[10px] px-1.5 sm:px-2 py-0.5 rounded-full font-black ${activeCatalogTab === 'PARTS' ? 'bg-amber-400 text-purple-950' : 'bg-slate-300 text-slate-700'
+              }`}>
               {products.length}
             </span>
           </button>
@@ -823,18 +846,16 @@ export const POSBengkel: React.FC = () => {
               setActiveCatalogTab('SERVICES');
               setSearchQuery('');
             }}
-            className={`flex-1 py-2 sm:py-2.5 px-2.5 sm:px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer ${
-              activeCatalogTab === 'SERVICES'
-                ? 'bg-purple-900 text-white shadow-md scale-[1.01]'
-                : 'text-slate-600 hover:text-purple-950 hover:bg-white/60'
-            }`}
+            className={`flex-1 py-2 sm:py-2.5 px-2.5 sm:px-4 rounded-xl text-xs sm:text-sm font-black transition-all flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer ${activeCatalogTab === 'SERVICES'
+              ? 'bg-purple-900 text-white shadow-md scale-[1.01]'
+              : 'text-slate-600 hover:text-purple-950 hover:bg-white/60'
+              }`}
           >
             <Wrench size={16} className={activeCatalogTab === 'SERVICES' ? 'text-amber-400' : 'text-slate-500'} />
             <span className="hidden sm:inline">Jasa Servis Mekanik</span>
             <span className="sm:hidden">Jasa Servis</span>
-            <span className={`text-[10px] px-1.5 sm:px-2 py-0.5 rounded-full font-black ${
-              activeCatalogTab === 'SERVICES' ? 'bg-amber-400 text-purple-950' : 'bg-slate-300 text-slate-700'
-            }`}>
+            <span className={`text-[10px] px-1.5 sm:px-2 py-0.5 rounded-full font-black ${activeCatalogTab === 'SERVICES' ? 'bg-amber-400 text-purple-950' : 'bg-slate-300 text-slate-700'
+              }`}>
               {services.length}
             </span>
           </button>
@@ -845,7 +866,7 @@ export const POSBengkel: React.FC = () => {
           <div className="space-y-2">
             {/* Toolbar: Scanner & Search Input + Camera Button */}
             <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-sm flex items-center gap-2">
-              <div 
+              <div
                 onClick={() => scannerInputRef.current?.focus()}
                 className="flex-1 flex items-center gap-2 bg-purple-50/40 border-2 border-purple-300 rounded-xl px-3 py-2 focus-within:border-purple-600 focus-within:ring-4 focus-within:ring-purple-100 focus-within:bg-white transition shadow-inner cursor-text"
               >
@@ -868,13 +889,13 @@ export const POSBengkel: React.FC = () => {
                   F2
                 </span>
                 {searchQuery && (
-                  <button 
+                  <button
                     type="button"
-                    onClick={(e) => { 
-                      e.stopPropagation(); 
-                      setSearchQuery(''); 
-                      scannerInputRef.current?.focus(); 
-                    }} 
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSearchQuery('');
+                      scannerInputRef.current?.focus();
+                    }}
                     className="text-slate-400 hover:text-slate-600 shrink-0"
                   >
                     <X size={16} />
@@ -906,16 +927,45 @@ export const POSBengkel: React.FC = () => {
               <button
                 type="button"
                 onClick={handleToggleViewMode}
-                className={`p-2 sm:px-2.5 sm:py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer shrink-0 ${
-                  viewMode === 'LIST'
-                    ? 'bg-purple-100 text-purple-900 border-purple-300 hover:bg-purple-200'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                }`}
+                className={`p-2 sm:px-2.5 sm:py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer shrink-0 ${viewMode === 'LIST'
+                  ? 'bg-purple-100 text-purple-900 border-purple-300 hover:bg-purple-200'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
                 title={`Mode Tampilan: ${viewMode === 'LIST' ? 'Daftar Ramping (List)' : 'Kartu Grid'}. Ketuk untuk beralih.`}
               >
                 {viewMode === 'LIST' ? <List size={16} className="text-purple-700" /> : <LayoutGrid size={16} className="text-slate-700" />}
                 <span className="hidden md:inline font-black">{viewMode === 'LIST' ? 'List' : 'Grid'}</span>
               </button>
+
+              {/* Status & Kontrol Shift Kasir Bengkel (tersedia langsung di tab Sparepart) */}
+              <div className="flex items-center shrink-0">
+                {activeShift ? (
+                  <button
+                    type="button"
+                    onClick={() => setIsCloseShiftOpen(true)}
+                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/90 rounded-xl transition-all cursor-pointer shadow-2xs"
+                    title="Shift Kasir Aktif - Klik untuk Tutup Shift & Rekonsiliasi Z-Report"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <span className="hidden lg:inline max-w-[90px] truncate font-extrabold text-emerald-950">
+                      {activeShift.user?.name || activeShift.user?.username || 'Aktif'}
+                    </span>
+                    <span className="text-[10px] bg-emerald-200 text-emerald-900 px-1.5 py-0.5 rounded font-black">
+                      Tutup Shift
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsOpenShiftOpen(true)}
+                    className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-xl transition-all cursor-pointer shadow-2xs"
+                    title="Kasir Belum Buka - Klik untuk Buka Shift (Input Modal Awal)"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-amber-500" />
+                    <span className="whitespace-nowrap">+ Buka Shift</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Category Chips Filter (Khusus Sparepart) */}
@@ -923,11 +973,10 @@ export const POSBengkel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSelectedPartCategory('ALL')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition flex items-center gap-1.5 cursor-pointer ${
-                  selectedPartCategory === 'ALL'
-                    ? 'bg-purple-700 text-white shadow-sm'
-                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-                }`}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition flex items-center gap-1.5 cursor-pointer ${selectedPartCategory === 'ALL'
+                  ? 'bg-purple-700 text-white shadow-sm'
+                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                  }`}
               >
                 <span>Semua Sparepart</span>
                 <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded-full">
@@ -942,11 +991,10 @@ export const POSBengkel: React.FC = () => {
                     key={cat.id}
                     type="button"
                     onClick={() => setSelectedPartCategory(cat.name)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition flex items-center gap-1.5 cursor-pointer ${
-                      selectedPartCategory === cat.name
-                        ? 'bg-purple-700 text-white shadow-sm'
-                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-                    }`}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition flex items-center gap-1.5 cursor-pointer ${selectedPartCategory === cat.name
+                      ? 'bg-purple-700 text-white shadow-sm'
+                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                      }`}
                   >
                     <Package size={14} className="text-purple-600" />
                     <span>{cat.name}</span>
@@ -998,11 +1046,10 @@ export const POSBengkel: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleToggleViewMode}
-                  className={`p-2 sm:px-2.5 sm:py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer shrink-0 ${
-                    viewMode === 'LIST'
-                      ? 'bg-purple-100 text-purple-900 border-purple-300 hover:bg-purple-200'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
+                  className={`p-2 sm:px-2.5 sm:py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 shadow-xs transition active:scale-95 cursor-pointer shrink-0 ${viewMode === 'LIST'
+                    ? 'bg-purple-100 text-purple-900 border-purple-300 hover:bg-purple-200'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
                   title={`Mode Tampilan: ${viewMode === 'LIST' ? 'Daftar Ramping (List)' : 'Kartu Grid'}. Ketuk untuk beralih.`}
                 >
                   {viewMode === 'LIST' ? <List size={16} className="text-purple-700" /> : <LayoutGrid size={16} className="text-slate-700" />}
@@ -1066,8 +1113,8 @@ export const POSBengkel: React.FC = () => {
               {(['ALL', 'MOTOR', 'MOBIL'] as const).map(vt => {
                 const isActive = selectedVehicleTypeFilter === vt;
                 const label = vt === 'ALL' ? 'Semua Jasa Servis' : vt === 'MOTOR' ? '🛵 Khusus Motor' : '🚗 Khusus Mobil';
-                const count = vt === 'ALL' 
-                  ? services.length 
+                const count = vt === 'ALL'
+                  ? services.length
                   : services.filter(s => s.vehicleType === vt || s.vehicleType === 'ALL').length;
 
                 return (
@@ -1075,11 +1122,10 @@ export const POSBengkel: React.FC = () => {
                     key={vt}
                     type="button"
                     onClick={() => setSelectedVehicleTypeFilter(vt)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition flex items-center gap-1.5 cursor-pointer ${
-                      isActive
-                        ? 'bg-purple-700 text-white shadow-sm'
-                        : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-                    }`}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 transition flex items-center gap-1.5 cursor-pointer ${isActive
+                      ? 'bg-purple-700 text-white shadow-sm'
+                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                      }`}
                   >
                     <span>{label}</span>
                     <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded-full font-bold">{count}</span>
@@ -1172,13 +1218,12 @@ export const POSBengkel: React.FC = () => {
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider shrink-0 ${
-                            p.stock === 0
-                              ? 'bg-rose-100 text-rose-800'
-                              : isLowStock
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider shrink-0 ${p.stock === 0
+                            ? 'bg-rose-100 text-rose-800'
+                            : isLowStock
                               ? 'bg-amber-100 text-amber-800'
                               : 'bg-emerald-100 text-emerald-800'
-                          }`}>
+                            }`}>
                             Stok {p.stock}
                           </span>
                           <span className="font-extrabold text-slate-800 text-xs sm:text-sm truncate group-hover:text-amber-800 transition">
@@ -1240,7 +1285,7 @@ export const POSBengkel: React.FC = () => {
           ) : (
             /* ─── MODE 2: GRID CARDS (CLASSIC CARD LAYOUT) ─── */
             <div className={`grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3 ${cartItems.length > 0 ? 'pb-24' : 'pb-3'}`}>
-              
+
               {/* Services Cards */}
               {filteredServices.map(s => {
                 const currentPrice = resolveItemPrice(
@@ -1309,13 +1354,12 @@ export const POSBengkel: React.FC = () => {
                   >
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${
-                          p.stock === 0
-                            ? 'bg-rose-100 text-rose-800'
-                            : isLowStock
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${p.stock === 0
+                          ? 'bg-rose-100 text-rose-800'
+                          : isLowStock
                             ? 'bg-amber-100 text-amber-800'
                             : 'bg-emerald-100 text-emerald-800'
-                        }`}>
+                          }`}>
                           Stok: {p.stock}
                         </span>
                         {p.barcode && (
@@ -1386,7 +1430,7 @@ export const POSBengkel: React.FC = () => {
 
       {/* ─── KANAN: SIDEBAR KERANJANG KASIR BENGKEL (DESKTOP ONLY: 380PX) ───── */}
       <div className="pos-sidebar hidden lg:flex w-80 xl:w-96 flex-shrink-0 flex-col h-full bg-white border-l border-slate-200 shadow-sm">
-        
+
         {/* Header Keranjang */}
         <div className="p-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
           <div className="flex items-center gap-2">
@@ -1427,9 +1471,8 @@ export const POSBengkel: React.FC = () => {
                   <div className="flex-1">
                     <div className="font-bold text-slate-800">{item.name}</div>
                     <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-0.5">
-                      <span className={`px-1.5 py-0.2 rounded font-black ${
-                        item.type === 'SERVICE' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-800'
-                      }`}>
+                      <span className={`px-1.5 py-0.2 rounded font-black ${item.type === 'SERVICE' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-800'
+                        }`}>
                         {item.type === 'SERVICE' ? 'Jasa' : 'Part'}
                       </span>
                       <span>@ Rp {item.price.toLocaleString('id-ID')}</span>
@@ -1535,7 +1578,7 @@ export const POSBengkel: React.FC = () => {
       {/* ─── FLOATING BOTTOM SPK BAR (MOBILE ONLY) ───────────────────────────── */}
       {cartItems.length > 0 && (
         <div className="lg:hidden fixed bottom-16 left-0 right-0 p-3 z-30 pointer-events-none animate-in fade-in slide-in-from-bottom duration-200">
-          <button 
+          <button
             type="button"
             onClick={() => setIsMobileCartOpen(true)}
             className="w-full bg-gradient-to-r from-purple-800 via-indigo-900 to-slate-900 text-white p-3.5 rounded-2xl shadow-xl flex items-center justify-between pointer-events-auto active:scale-[0.98] transition-all cursor-pointer border border-purple-500/30"
@@ -1561,11 +1604,11 @@ export const POSBengkel: React.FC = () => {
 
       {/* ─── MOBILE SPK DRAWER (BOTTOM SHEET) ───────────────────────────────── */}
       {isMobileCartOpen && (
-        <div 
+        <div
           className="lg:hidden fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-end justify-center animate-fade-in"
           onClick={() => setIsMobileCartOpen(false)}
         >
-          <div 
+          <div
             className="bg-white w-full rounded-t-3xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl animate-in slide-in-from-bottom duration-200"
             onClick={e => e.stopPropagation()}
           >
@@ -1645,9 +1688,8 @@ export const POSBengkel: React.FC = () => {
                     <div className="flex-1">
                       <div className="font-bold text-slate-800">{item.name}</div>
                       <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-0.5">
-                        <span className={`px-1.5 py-0.2 rounded font-black ${
-                          item.type === 'SERVICE' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-800'
-                        }`}>
+                        <span className={`px-1.5 py-0.2 rounded font-black ${item.type === 'SERVICE' ? 'bg-purple-100 text-purple-700' : 'bg-amber-100 text-amber-800'
+                          }`}>
                           {item.type === 'SERVICE' ? 'Jasa' : 'Part'}
                         </span>
                         <span>@ Rp {item.price.toLocaleString('id-ID')}</span>
@@ -1776,6 +1818,7 @@ export const POSBengkel: React.FC = () => {
           setVehiclePlate('');
           setCustomerName('');
           setCustomerPhone('');
+          loadCatalogs();
         }}
         subtotal={grossTotal}
         cartItems={cartItems}

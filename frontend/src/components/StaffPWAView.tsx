@@ -14,6 +14,7 @@ import {
 import { toast, confirmAlert } from '../utils/alert';
 import { offlineDb } from '../db/offlineDb';
 import { compressImage } from '../utils/imageCompressor';
+import { io } from 'socket.io-client';
 
 interface WorkShift {
   id: string;
@@ -235,6 +236,8 @@ export const StaffPWAView: React.FC = () => {
   const isLaundry = businessType === 'LAUNDRY';
   const isRental = businessType === 'RENTAL';
   const isOwnerOrAdmin = ['owner', 'admin', 'manager', 'supervisor', 'superadmin'].includes(user?.role?.toLowerCase() || '');
+  const fallbackStoreName = isBengkel ? 'BENGKEL POS' : isRetail ? 'TOKO POS' : isLaundry ? 'LAUNDRY POS' : isRental ? 'RENTAL POS' : 'CODEPOS';
+  const defaultLossReason = isCafe ? 'Busuk / Basi' : isBengkel ? 'Part Cacat / Rusak Pabrik' : 'Barang Rusak / Pecah';
 
   // GPS State
   const [gpsLocation, setGpsLocation] = useState<{ lat: number; lng: number } | null>(null);
@@ -300,10 +303,18 @@ export const StaffPWAView: React.FC = () => {
   const [lossForm, setLossForm] = useState({
     ingredientId: '',
     qtyLoss: '',
-    reason: 'Busuk / Basi',
+    reason: defaultLossReason,
     notes: ''
   });
   const [submittingLoss, setSubmittingLoss] = useState(false);
+
+  // Sync default loss reason whenever businessType resolves
+  useEffect(() => {
+    setLossForm(prev => ({
+      ...prev,
+      reason: defaultLossReason
+    }));
+  }, [defaultLossReason]);
 
   const [adjustModal, setAdjustModal] = useState<{ open: boolean; ingredient: UnifiedStockItem | null }>({
     open: false,
@@ -356,11 +367,12 @@ export const StaffPWAView: React.FC = () => {
   const [approvalsLoading, setApprovalsLoading] = useState(false);
   const [approvingId, setApprovingId] = useState<number | null>(null);
 
-  // Bengkel Work Orders State (Mechanic Pit Board)
+  // Bengkel Work Orders State (Mechanic Pit Board & Live Commission)
   const [bengkelWorkOrders, setBengkelWorkOrders] = useState<any[]>([]);
   const [bengkelLoading, setBengkelLoading] = useState(false);
   const [updatingSpkId, setUpdatingSpkId] = useState<string | null>(null);
-  const [spkFilter, setSpkFilter] = useState<'ALL' | 'IN_PROGRESS' | 'WAITING_PARTS' | 'DONE'>('ALL');
+  const [spkFilter, setSpkFilter] = useState<'ALL' | 'PENDING' | 'IN_PROGRESS' | 'WAITING_PARTS' | 'DONE'>('ALL');
+  const [myMechanicProfile, setMyMechanicProfile] = useState<any | null>(null);
 
   // Helper styling persona per Vertikal
   const getAvatarGradient = (role: string = '') => {
@@ -497,7 +509,7 @@ export const StaffPWAView: React.FC = () => {
           ...(prev || {}),
           sopChecklistConfig: JSON.stringify(data.templates)
         }));
-        toast('Preset Checklist SOP berhasil dimuat ke pengaturan kafe!', 'success');
+        toast('Preset Checklist SOP berhasil dimuat ke pengaturan bisnis!', 'success');
       } else {
         toast('Gagal memuat preset SOP', 'error');
       }
@@ -681,7 +693,7 @@ export const StaffPWAView: React.FC = () => {
             minStock: p.minStock ?? 5,
             buyPrice: p.buyPrice || p.price || 0,
             price: p.price || 0,
-            itemLocation: p.itemLocation || '',
+            itemLocation: p.storageLocation || p.itemLocation || '',
             barcode: p.barcode || '',
             priceTiers: p.priceTiers || [],
             productUoms: p.productUoms || []
@@ -886,7 +898,25 @@ export const StaffPWAView: React.FC = () => {
     }
   };
 
-  // ─── Bengkel Work Orders Functions (Mechanic Pit Board) ──────────
+  // ─── Bengkel Work Orders Functions (Mechanic Pit Board & Live Commission) ──────────
+  const fetchMyMechanicProfile = async () => {
+    if (!token || !isBengkel || !user?.id) return;
+    try {
+      const res = await fetch('/api/bengkel/mechanics', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const list = await res.json();
+        if (Array.isArray(list)) {
+          const mine = list.find((m: any) => Number(m.id) === Number(user.id)) || null;
+          setMyMechanicProfile(mine);
+        }
+      }
+    } catch {
+      // Ignore if non-mechanic user does not have mechanic profile
+    }
+  };
+
   const fetchBengkelWorkOrders = async () => {
     if (!token || !isBengkel) return;
     setBengkelLoading(true);
@@ -919,6 +949,7 @@ export const StaffPWAView: React.FC = () => {
       if (res.ok) {
         toast(`Status SPK berhasil diperbarui ke ${nextStatus}!`, 'success');
         fetchBengkelWorkOrders();
+        fetchMyMechanicProfile();
       } else {
         const d = await res.json();
         toast(d.error || 'Gagal memperbarui status SPK', 'error');
@@ -945,6 +976,7 @@ export const StaffPWAView: React.FC = () => {
       fetchPendingApprovals();
     } else if (activeTab === 'bengkel_spk') {
       fetchBengkelWorkOrders();
+      fetchMyMechanicProfile();
     }
   }, [token, activeTab, settings?.businessType]);
 
@@ -955,8 +987,36 @@ export const StaffPWAView: React.FC = () => {
     }
     if (token && isBengkel) {
       fetchBengkelWorkOrders();
+      fetchMyMechanicProfile();
     }
   }, [token, isOwnerOrAdmin, isBengkel]);
+
+  // Real-time Socket.IO subscription for Mechanic Pit Board (authenticated strictly with staff token)
+  useEffect(() => {
+    if (!token || !isBengkel) return;
+    const isNativeShell = window.location.origin.startsWith('file:') || window.location.origin.startsWith('capacitor:');
+    const baseUrl = localStorage.getItem('pos_backend_url') || (isNativeShell ? 'http://localhost:5000' : window.location.origin);
+    const staffSocket = io(baseUrl, {
+      reconnectionAttempts: 5,
+      reconnectionDelay: 2500,
+      transports: ['websocket', 'polling'],
+      auth: { token }
+    });
+
+    const handleRealtimeSpk = () => {
+      fetchBengkelWorkOrders();
+      fetchMyMechanicProfile();
+    };
+
+    staffSocket.on('spk:created', handleRealtimeSpk);
+    staffSocket.on('spk:status_updated', handleRealtimeSpk);
+
+    return () => {
+      staffSocket.off('spk:created', handleRealtimeSpk);
+      staffSocket.off('spk:status_updated', handleRealtimeSpk);
+      staffSocket.disconnect();
+    };
+  }, [token, isBengkel]);
 
   // Handle Login
   const handleIndividualLogin = async (e: React.FormEvent) => {
@@ -1257,7 +1317,7 @@ export const StaffPWAView: React.FC = () => {
       const payload: any = {
         type: isCafe ? wasteType : 'PRODUCT',
         qty,
-        reason: lossForm.reason || 'Busuk / Basi',
+        reason: lossForm.reason || defaultLossReason,
         notes: `${lossForm.notes ? lossForm.notes + ' - ' : ''}[Staf: ${user?.name}]`,
         photoUrl: wastePhoto || null
       };
@@ -1280,9 +1340,9 @@ export const StaffPWAView: React.FC = () => {
       const data = await res.json();
       if (res.ok) {
         const costStr = data.totalCost ? ` (Kerugian HPP: Rp ${Number(data.totalCost).toLocaleString('id-ID')})` : '';
-        toast(`Pencatatan waste berhasil disimpan!${costStr}`, 'success');
+        toast(`Pencatatan kerugian stok berhasil disimpan!${costStr}`, 'success');
         setShowLossModal(false);
-        setLossForm({ ingredientId: '', qtyLoss: '', reason: 'Busuk / Basi', notes: '' });
+        setLossForm({ ingredientId: '', qtyLoss: '', reason: defaultLossReason, notes: '' });
         setWastePhoto(null);
         fetchInventoryStock();
       } else {
@@ -1509,7 +1569,7 @@ export const StaffPWAView: React.FC = () => {
                     setLoginUsername(e.target.value);
                     setLoginError('');
                   }}
-                  placeholder="Contoh: rian, barista1, atau chef"
+                  placeholder={isBengkel ? 'Contoh: budi_mekanik, kasir1' : isRetail ? 'Contoh: kasir1, gudang1' : 'Contoh: nama_staf atau kasir1'}
                   className="w-full pl-10 pr-3.5 py-3 bg-white border border-slate-200 rounded-2xl text-xs font-semibold text-slate-900 placeholder-slate-400 focus:outline-none focus:border-[#7C3AED] focus:ring-2 focus:ring-[#7C3AED]/20 transition-all shadow-sm"
                 />
               </div>
@@ -1607,7 +1667,7 @@ export const StaffPWAView: React.FC = () => {
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-[#FFD600] animate-pulse" />
               <span className="font-bold text-white uppercase tracking-wider text-[11px]">
-                {settings?.storeName || 'DEMO CAFE'}
+                {settings?.storeName || fallbackStoreName}
               </span>
             </div>
 
@@ -2086,7 +2146,7 @@ export const StaffPWAView: React.FC = () => {
                       </div>
                       <div className="min-w-0">
                         <div className="font-bold text-[#1A1033] text-[11px] truncate">
-                          {settings?.storeName || 'DEMO CAFE'}
+                          {settings?.storeName || fallbackStoreName}
                         </div>
                         <div className="text-[10px]">
                           {gpsLoading ? (
@@ -2810,7 +2870,7 @@ export const StaffPWAView: React.FC = () => {
                     <div className="p-2.5 rounded-2xl bg-white/10 backdrop-blur-sm border border-white/10">
                       <span className="text-[10px] text-amber-200 block">SPK Aktif di Pit:</span>
                       <span className="text-base font-extrabold text-white">
-                        {bengkelWorkOrders.filter(w => ['ASSIGNED', 'IN_PROGRESS', 'WAITING_PARTS'].includes(w.status)).length} Unit
+                        {bengkelWorkOrders.filter(w => ['PENDING', 'ASSIGNED', 'IN_PROGRESS', 'WAITING_PARTS'].includes(w.status)).length} Unit
                       </span>
                     </div>
                     <div className="p-2.5 rounded-2xl bg-white/10 backdrop-blur-sm border border-white/10">
@@ -2820,11 +2880,35 @@ export const StaffPWAView: React.FC = () => {
                       </span>
                     </div>
                   </div>
+
+                  {/* Live Mechanic Commission Tracker */}
+                  {myMechanicProfile && (
+                    <div className="pt-2 mt-1 border-t border-white/10 flex items-center justify-between gap-2 text-[11px]">
+                      <div>
+                        <span className="text-amber-200/80 block text-[10px]">Komisi Belum Cair</span>
+                        <span className="font-black text-emerald-300 font-mono text-sm">
+                          Rp {Math.round(Number(myMechanicProfile.pendingCommission) || 0).toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-purple-200/80 block text-[10px]">
+                          {myMechanicProfile.commissionType === 'NONE'
+                            ? 'Skema: Gaji Tetap'
+                            : myMechanicProfile.commissionType === 'FLAT'
+                              ? `Flat Rp ${Math.round(Number(myMechanicProfile.commissionRate ?? 0)).toLocaleString('id-ID')}`
+                              : `Rate: ${Math.round(Number(myMechanicProfile.commissionRate ?? 0.20) * 100)}% Jasa`}
+                        </span>
+                        <span className="text-[10px] text-white/80 font-mono">
+                          Total Cair: Rp {Math.round(Number(myMechanicProfile.paidCommission) || 0).toLocaleString('id-ID')}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Filter Status Chips */}
                 <div className="flex gap-1.5 overflow-x-auto pb-1 text-[10px]">
-                  {(['ALL', 'IN_PROGRESS', 'WAITING_PARTS', 'DONE'] as const).map(f => (
+                  {(['ALL', 'PENDING', 'IN_PROGRESS', 'WAITING_PARTS', 'DONE'] as const).map(f => (
                     <button
                       key={f}
                       type="button"
@@ -2835,7 +2919,15 @@ export const StaffPWAView: React.FC = () => {
                           : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
                       }`}
                     >
-                      {f === 'ALL' ? 'Semua Status' : f === 'IN_PROGRESS' ? 'Sedang Dikerjakan' : f === 'WAITING_PARTS' ? 'Menunggu Part' : 'Selesai'}
+                      {f === 'ALL'
+                        ? 'Semua Status'
+                        : f === 'PENDING'
+                          ? 'Antrean'
+                          : f === 'IN_PROGRESS'
+                            ? 'Sedang Dikerjakan'
+                            : f === 'WAITING_PARTS'
+                              ? 'Menunggu Part'
+                              : 'Selesai'}
                     </button>
                   ))}
                 </div>
@@ -2853,24 +2945,32 @@ export const StaffPWAView: React.FC = () => {
                       .filter(wo => {
                         if (spkFilter === 'ALL') return true;
                         if (spkFilter === 'DONE') return ['DONE', 'PAID', 'DELIVERED'].includes(wo.status);
+                        if (spkFilter === 'IN_PROGRESS') return wo.status === 'IN_PROGRESS' || wo.status === 'ASSIGNED';
                         return wo.status === spkFilter;
                       })
                       .map(wo => {
                         const isDone = ['DONE', 'PAID', 'DELIVERED'].includes(wo.status);
+                        const isPending = wo.status === 'PENDING';
+                        const isAssigned = wo.status === 'ASSIGNED';
                         const isProgress = wo.status === 'IN_PROGRESS';
                         const isWaiting = wo.status === 'WAITING_PARTS';
+                        const vehicleDesc = [wo.vehicleBrand || wo.vehicle?.brand, wo.vehicleModel || wo.vehicle?.model].filter(Boolean).join(' ');
+                        const complaintText = wo.complaint || wo.complaints || '';
                         return (
                           <div key={wo.id} className="bg-white p-4 rounded-3xl border border-slate-100 shadow-sm space-y-2.5">
                             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                               <div>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className="text-xs font-black text-[#1A1033] font-mono">{wo.vehiclePlate}</span>
-                                  <span className="text-[10px] text-slate-400">({wo.vehicleModel || 'Kendaraan'})</span>
+                                  <span className="text-[10px] text-slate-500">({vehicleDesc || 'Kendaraan'})</span>
                                 </div>
-                                <span className="text-[10px] text-slate-400 font-mono">{wo.spkNumber}</span>
+                                <div className="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+                                  <span>{wo.spkNumber}</span>
+                                  {wo.odometer ? <span>• {Number(wo.odometer).toLocaleString('id-ID')} KM</span> : null}
+                                </div>
                               </div>
 
-                              <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-bold ${
+                              <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-bold shrink-0 ${
                                 isDone 
                                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' 
                                   : isProgress 
@@ -2883,19 +2983,51 @@ export const StaffPWAView: React.FC = () => {
                               </span>
                             </div>
 
-                            {wo.complaints && (
-                              <div className="text-[11px] text-slate-600 bg-slate-50 p-2 rounded-xl">
-                                <strong>Keluhan:</strong> {wo.complaints}
+                            {complaintText && (
+                              <div className="text-[11px] text-slate-600 bg-slate-50 p-2 rounded-xl border border-slate-100">
+                                <strong>Keluhan:</strong> {complaintText}
                               </div>
                             )}
 
-                            {/* Action Buttons for Mechanic */}
-                            <div className="flex items-center justify-between pt-1">
-                              <span className="text-[10px] text-slate-400">
-                                Pelanggan: {wo.customer?.name || wo.customerName || '-'}
+                            {/* Services & Parts Breakdown for Mechanic */}
+                            {((wo.services && wo.services.length > 0) || (wo.parts && wo.parts.length > 0)) && (
+                              <div className="space-y-1.5 text-[11px]">
+                                {wo.services?.length > 0 && (
+                                  <div className="bg-purple-50/60 border border-purple-100 rounded-xl p-2 space-y-1">
+                                    <div className="text-[9px] font-bold uppercase tracking-wider text-purple-700">Jasa Servis:</div>
+                                    {wo.services.map((s: any) => (
+                                      <div key={s.id} className="flex items-center justify-between gap-2 text-slate-700">
+                                        <span className="font-semibold truncate">• {s.serviceName}</span>
+                                        {(s.mechanicName || s.mechanic?.name) && (
+                                          <span className="text-[9px] font-bold text-indigo-700 bg-white px-1.5 py-0.5 rounded border border-indigo-100 shrink-0">
+                                            {s.mechanicName || s.mechanic?.name}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                {wo.parts?.length > 0 && (
+                                  <div className="bg-amber-50/60 border border-amber-100 rounded-xl p-2 space-y-1">
+                                    <div className="text-[9px] font-bold uppercase tracking-wider text-amber-800">Sparepart Dipasang:</div>
+                                    {wo.parts.map((p: any) => (
+                                      <div key={p.id} className="flex items-center justify-between gap-2 text-slate-700">
+                                        <span className="truncate">• {p.partName}</span>
+                                        <span className="text-[10px] font-bold text-amber-900 shrink-0">{p.qty}x</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Action Buttons for Mechanic (Aligned with Backend State Machine) */}
+                            <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+                              <span className="text-[10px] text-slate-400 truncate">
+                                Pelanggan: <strong className="text-slate-600">{wo.customer?.name || wo.customerName || '-'}</strong>
                               </span>
 
-                              <div className="flex gap-1.5">
+                              <div className="flex gap-1.5 flex-wrap">
                                 {!isDone && (
                                   <>
                                     {isProgress && (
@@ -2918,7 +3050,7 @@ export const StaffPWAView: React.FC = () => {
                                         <Play size={11} /> Lanjut Servis
                                       </button>
                                     )}
-                                    {(wo.status === 'PENDING' || wo.status === 'ASSIGNED') && (
+                                    {(isPending || isAssigned) && (
                                       <button
                                         type="button"
                                         disabled={updatingSpkId === wo.id}
@@ -2928,14 +3060,17 @@ export const StaffPWAView: React.FC = () => {
                                         <Play size={11} /> Mulai Servis
                                       </button>
                                     )}
-                                    <button
-                                      type="button"
-                                      disabled={updatingSpkId === wo.id}
-                                      onClick={() => handleUpdateSpkStatus(wo.id, 'DONE')}
-                                      className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 shadow-sm"
-                                    >
-                                      <CheckCircle size={11} /> Selesai
-                                    </button>
+                                    {/* Hanya izinkan transisi DONE dari ASSIGNED / IN_PROGRESS / WAITING_PARTS (bukan langsung dari PENDING!) */}
+                                    {!isPending && (
+                                      <button
+                                        type="button"
+                                        disabled={updatingSpkId === wo.id}
+                                        onClick={() => handleUpdateSpkStatus(wo.id, 'DONE')}
+                                        className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 shadow-sm"
+                                      >
+                                        <CheckCircle size={11} /> Selesai
+                                      </button>
+                                    )}
                                   </>
                                 )}
                                 {isDone && (
@@ -2969,7 +3104,7 @@ export const StaffPWAView: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <div className="w-2.5 h-2.5 rounded-full bg-[#FFD600] animate-pulse" />
                       <span className="text-[11px] font-bold tracking-wider uppercase text-purple-200">
-                        {settings?.storeName || 'DEMO CAFE'}
+                        {settings?.storeName || fallbackStoreName}
                       </span>
                     </div>
                     <span className="text-[10px] font-mono text-[#FFD600] bg-white/10 px-2.5 py-0.5 rounded-full font-semibold">
@@ -3387,7 +3522,7 @@ export const StaffPWAView: React.FC = () => {
               <div className="bg-gradient-to-b from-[#1A1033] to-[#2E1A47] text-white p-6 rounded-3xl shadow-xl space-y-4 border-2 border-[#FFD600]/80">
                 <div className="flex items-center justify-between border-b border-white/10 pb-2">
                   <span className="text-xs font-bold text-[#FFD600] uppercase tracking-wider">
-                    {settings?.storeName || 'DEMO CAFE'}
+                    {settings?.storeName || fallbackStoreName}
                   </span>
                   <span className="text-[10px] font-mono text-purple-200">
                     ID #{user.id}
@@ -3976,15 +4111,34 @@ export const StaffPWAView: React.FC = () => {
                       onChange={e => setLossForm({ ...lossForm, reason: e.target.value })}
                       className="w-full px-3 py-2 bg-[#F4F6F9] border border-slate-200 rounded-xl text-xs font-semibold text-slate-800"
                     >
-                      <option value="Busuk / Basi">Busuk / Basi</option>
-                      <option value="Kadaluarsa (Expired)">Kadaluarsa (Expired)</option>
-                      <option value="Gosong / Overcooked">Gosong / Overcooked</option>
-                      <option value="Salah Buat Dapur">Salah Buat / Reject Order</option>
-                      <option value="Tumpah / Pecah">Tumpah / Pecah</option>
-                      <option value="Trimming Kulit/Lemak">Trimming Kulit / Lemak</option>
-                      <option value="Part Cacat / Rusak Pabrik">Part Cacat / Rusak Pabrik</option>
-                      <option value="Sisa Tutup Toko">Sisa Tutup Toko</option>
-                      <option value="Lainnya">Lainnya</option>
+                      {isCafe ? (
+                        <>
+                          <option value="Busuk / Basi">Busuk / Basi</option>
+                          <option value="Kadaluarsa (Expired)">Kadaluarsa (Expired)</option>
+                          <option value="Gosong / Overcooked">Gosong / Overcooked</option>
+                          <option value="Salah Buat Dapur">Salah Buat / Reject Order</option>
+                          <option value="Tumpah / Pecah">Tumpah / Pecah</option>
+                          <option value="Trimming Kulit/Lemak">Trimming Kulit / Lemak</option>
+                          <option value="Sisa Tutup Toko">Sisa Tutup Toko</option>
+                          <option value="Lainnya">Lainnya</option>
+                        </>
+                      ) : isBengkel ? (
+                        <>
+                          <option value="Part Cacat / Rusak Pabrik">Part Cacat / Rusak Pabrik</option>
+                          <option value="Rusak Saat Pemasangan">Rusak Saat Pemasangan</option>
+                          <option value="Tumpah / Bocor (Oli/Cairan)">Tumpah / Bocor (Oli / Cairan)</option>
+                          <option value="Hilang / Selisih Opname">Hilang / Selisih Opname</option>
+                          <option value="Lainnya">Lainnya</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="Barang Rusak / Pecah">Barang Rusak / Pecah</option>
+                          <option value="Kadaluarsa (Expired)">Kadaluarsa (Expired)</option>
+                          <option value="Cacat Pabrik / Kemasan Sobek">Cacat Pabrik / Kemasan Sobek</option>
+                          <option value="Hilang / Selisih Opname">Hilang / Selisih Opname</option>
+                          <option value="Lainnya">Lainnya</option>
+                        </>
+                      )}
                     </select>
                   </div>
 
@@ -3994,7 +4148,13 @@ export const StaffPWAView: React.FC = () => {
                       type="text"
                       value={lossForm.notes}
                       onChange={e => setLossForm({ ...lossForm, notes: e.target.value })}
-                      placeholder="Contoh: Susu basi chiller mati / sparepart patah saat unboxing"
+                      placeholder={
+                        isBengkel
+                          ? 'Contoh: Sparepart patah saat pemasangan / kemasan oli bocor'
+                          : isCafe
+                            ? 'Contoh: Susu basi chiller mati / gelas pecah di bar'
+                            : 'Contoh: Kemasan robek saat bongkar muat / selisih stok'
+                      }
                       className="w-full px-3 py-2 bg-[#F4F6F9] border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400"
                     />
                   </div>

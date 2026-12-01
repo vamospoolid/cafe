@@ -53,7 +53,7 @@ const CashFlowView = () => {
   const [refreshing, setRefreshing] = useState(false);
 
   // Filters
-  const [pocketFilter, setPocketFilter] = useState<'ALL' | 'OPERATIONAL' | 'DRAWER'>('ALL');
+  const [pocketFilter, setPocketFilter] = useState<'ALL' | 'OPERATIONAL' | 'DRAWER' | 'BANK_ACCOUNT'>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'APPROVED' | 'PENDING' | 'REJECTED'>('ALL');
   const [datePreset, setDatePreset] = useState<'all' | 'today' | 'yesterday' | 'this_week' | 'this_month'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -67,8 +67,9 @@ const CashFlowView = () => {
 
   const posContext = useContext(POSContext);
   const user = posContext?.user;
-  const isOwnerOrAdmin = user?.role === 'Admin' || user?.role === 'Owner' || (user as any)?.isPlatformAdmin;
-  const storeName = posContext?.settings?.storeName || 'VAMOS POOL & CAFE';
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const isOwnerOrAdmin = ['OWNER', 'ADMIN', 'MANAGER', 'MANAJER', 'SUPERADMIN'].includes(roleUpper) || Boolean((user as any)?.isPlatformAdmin);
+  const storeName = posContext?.settings?.storeName || 'CODEPOS';
   const socket = useSocket();
 
   const formatCurrency = (val: any) => {
@@ -127,8 +128,9 @@ const CashFlowView = () => {
       }
 
       if (s && e) {
-        url.searchParams.set('startDate', s.toISOString().split('T')[0]);
-        url.searchParams.set('endDate', e.toISOString().split('T')[0]);
+        const fmtLocal = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        url.searchParams.set('startDate', fmtLocal(s));
+        url.searchParams.set('endDate', fmtLocal(e));
         url.searchParams.set('tzOffset', (new Date().getTimezoneOffset()).toString());
       }
 
@@ -510,7 +512,7 @@ const CashFlowView = () => {
         {/* Left: Kantong & Status Filters */}
         <div className="flex items-center gap-2 flex-wrap">
           {/* Kantong Tabs */}
-          <div className="w-full sm:w-auto grid grid-cols-3 sm:flex items-center bg-slate-100 p-1 rounded-xl gap-0.5">
+          <div className="w-full sm:w-auto grid grid-cols-2 sm:flex items-center bg-slate-100 p-1 rounded-xl gap-0.5">
             <button
               onClick={() => setPocketFilter('ALL')}
               className={`py-1.5 px-2.5 sm:px-3 rounded-lg text-xs font-black transition-all text-center ${
@@ -542,6 +544,17 @@ const CashFlowView = () => {
             >
               <DollarSign size={12} />
               <span>Laci Kasir</span>
+            </button>
+            <button
+              onClick={() => setPocketFilter('BANK_ACCOUNT')}
+              className={`py-1.5 px-2 sm:px-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-1 ${
+                pocketFilter === 'BANK_ACCOUNT'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Building2 size={12} />
+              <span>Bank / QRIS</span>
             </button>
           </div>
 

@@ -1134,12 +1134,20 @@ export const printBluetoothBengkelWorkOrder = async (
     if (workOrder.odometer) {
       encoded = encoded.line(`Kilometer : ${workOrder.odometer.toLocaleString('id-ID')} km`);
     }
-    if (workOrder.customerName) {
-      encoded = encoded.line(`Konsumen  : ${workOrder.customerName}`);
+    if (workOrder.customerName || workOrder.customer?.name) {
+      encoded = encoded.line(`Konsumen  : ${workOrder.customerName || workOrder.customer?.name}`);
     }
-    if (workOrder.mechanicName) {
-      encoded = encoded.line(`Mekanik   : ${workOrder.mechanicName}`);
+    const resolvedMechanic =
+      workOrder.mechanicName ||
+      Array.from(new Set((workOrder.services || []).map((s: any) => s.mechanicName).filter(Boolean))).join(', ');
+    if (resolvedMechanic) {
+      encoded = encoded.line(`Mekanik   : ${resolvedMechanic}`);
     }
+
+    // Lebar kolom presisi: 58mm = 12 + 1 + 9 + 1 + 9 = 32 char; 80mm = 24 + 1 + 11 + 1 + 11 = 48 char
+    const maxNameLen = is80mm ? 24 : 12;
+    const qtyColLen = is80mm ? 11 : 9;
+    const totalColLen = is80mm ? 11 : 9;
 
     // Jasa Servis
     if (workOrder.services && workOrder.services.length > 0) {
@@ -1148,14 +1156,13 @@ export const printBluetoothBengkelWorkOrder = async (
         const name = s.serviceName || s.name || 'Jasa';
         const qty = s.qty || 1;
         const price = s.price || 0;
-        const subtotal = s.subtotal || (qty * price);
+        const subtotal = s.subtotal ?? (qty * price);
         const qtyStr = `${qty}x${Math.round(price).toLocaleString('id-ID')}`;
         const totalStr = Math.round(subtotal).toLocaleString('id-ID');
 
-        const maxNameLen = is80mm ? 24 : 14;
         const shortName = name.length > maxNameLen ? name.substring(0, maxNameLen) : name.padEnd(maxNameLen, ' ');
-        const paddedQty = qtyStr.padStart(is80mm ? 12 : 9, ' ');
-        const paddedTotal = totalStr.padStart(is80mm ? 12 : 9, ' ');
+        const paddedQty = qtyStr.length > qtyColLen ? qtyStr.substring(0, qtyColLen) : qtyStr.padStart(qtyColLen, ' ');
+        const paddedTotal = totalStr.padStart(totalColLen, ' ');
 
         encoded = encoded.line(`${shortName} ${paddedQty} ${paddedTotal}`);
       });
@@ -1168,27 +1175,36 @@ export const printBluetoothBengkelWorkOrder = async (
         const name = p.partName || p.productName || p.name || 'Part';
         const qty = p.qty || 1;
         const price = p.price || 0;
-        const subtotal = p.subtotal || (qty * price);
+        const subtotal = p.subtotal ?? (qty * price);
         const qtyStr = `${qty}x${Math.round(price).toLocaleString('id-ID')}`;
         const totalStr = Math.round(subtotal).toLocaleString('id-ID');
 
-        const maxNameLen = is80mm ? 24 : 14;
         const shortName = name.length > maxNameLen ? name.substring(0, maxNameLen) : name.padEnd(maxNameLen, ' ');
-        const paddedQty = qtyStr.padStart(is80mm ? 12 : 9, ' ');
-        const paddedTotal = totalStr.padStart(is80mm ? 12 : 9, ' ');
+        const paddedQty = qtyStr.length > qtyColLen ? qtyStr.substring(0, qtyColLen) : qtyStr.padStart(qtyColLen, ' ');
+        const paddedTotal = totalStr.padStart(totalColLen, ' ');
 
         encoded = encoded.line(`${shortName} ${paddedQty} ${paddedTotal}`);
       });
     }
 
-    // Totals
+    // Totals (Anti falsy-0 bug untuk PIUTANG & tampilkan kembalian aktual untuk TUNAI)
     const subtotal = (workOrder.totalServices || 0) + (workOrder.totalParts || 0);
     const discount = workOrder.discount || 0;
     const tax = workOrder.taxAmount || 0;
-    const grandTotal = workOrder.totalAmount || (subtotal - discount + tax);
-    const paidAmount = workOrder.paidAmount || grandTotal;
-    const changeAmount = Math.max(0, paidAmount - grandTotal);
+    const grandTotal = workOrder.totalAmount ?? Math.max(0, subtotal - discount + tax);
     const paymentMethod = (workOrder.paymentMethod || 'TUNAI').toUpperCase();
+    const isCash = paymentMethod === 'TUNAI' || paymentMethod === 'CASH';
+    const isPiutang = paymentMethod === 'PIUTANG' || Boolean(workOrder.isPiutang);
+    const paidAmount = workOrder.paidAmount !== undefined && workOrder.paidAmount !== null
+      ? Number(workOrder.paidAmount)
+      : (isPiutang ? 0 : grandTotal);
+    const cashGiven = workOrder.cashGiven !== undefined && workOrder.cashGiven !== null && isCash
+      ? Number(workOrder.cashGiven)
+      : paidAmount;
+    const changeAmount = workOrder.changeAmount !== undefined && workOrder.changeAmount !== null
+      ? Number(workOrder.changeAmount)
+      : (isCash && !isPiutang ? Math.max(0, cashGiven - grandTotal) : 0);
+    const remainingDebt = Math.max(0, grandTotal - paidAmount);
 
     encoded = encoded
       .line(subDivider)
@@ -1202,30 +1218,31 @@ export const printBluetoothBengkelWorkOrder = async (
       .bold(true)
       .line(`TOTAL: ${fmt(grandTotal)}`)
       .bold(false)
-      .line(`Bayar (${paymentMethod}): ${fmt(paidAmount)}`);
+      .line(`${isPiutang ? 'DP / Bayar' : `Bayar (${paymentMethod})`}: ${fmt(isCash && !isPiutang ? cashGiven : paidAmount)}`);
 
     if (changeAmount > 0) {
       encoded = encoded.line(`Kembali: ${fmt(changeAmount)}`);
     }
-    if (paidAmount < grandTotal) {
-      encoded = encoded.bold(true).line(`Sisa Piutang: ${fmt(grandTotal - paidAmount)}`).bold(false);
+    if (remainingDebt > 0) {
+      encoded = encoded
+        .bold(true)
+        .line('STATUS: BELUM LUNAS / PIUTANG')
+        .line(`Sisa Piutang: ${fmt(remainingDebt)}`)
+        .bold(false);
     }
 
     encoded = encoded
       .line(divider)
       .align('center')
-      .bold(true)
-      .line('GARANSI SERVIS 7 HARI KERJA')
-      .bold(false)
-      .line('Simpan struk ini sebagai bukti garansi.')
-      .line(settings.footer || 'Terima Kasih Atas Kepercayaan Anda!')
+      .line(settings.footer || 'Garansi servis 7 hari kerja. Simpan struk sebagai bukti resmi.')
       .line('\n\n\n')
       .cut();
 
     const bytes = encoded.encode();
     await printRawBytes(bytes, 'cashier');
 
-    const shouldKick = options?.autoKickDrawer ?? (paymentMethod === 'TUNAI' || paymentMethod === 'CASH');
+    // Jangan pernah buka laci otomatis untuk non-tunai atau piutang tanpa bayar
+    const shouldKick = options?.autoKickDrawer ?? (isCash && !isPiutang && paidAmount > 0);
     if (shouldKick) {
       await kickCashDrawer();
     }

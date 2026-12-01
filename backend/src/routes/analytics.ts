@@ -42,9 +42,9 @@ router.use(authenticateToken);
 router.use((req: Request, res: Response, next) => {
   const tenantId = getTenantId(req);
   if (!tenantId) {
-    return res.status(400).json({ 
-      error: 'Tenant context tidak tersedia. Silakan login ulang.', 
-      code: 'MISSING_TENANT_CONTEXT' 
+    return res.status(400).json({
+      error: 'Tenant context tidak tersedia. Silakan login ulang.',
+      code: 'MISSING_TENANT_CONTEXT'
     });
   }
   next();
@@ -60,7 +60,7 @@ function getPastDays(days: number, tzOffsetMinutes: number | string = -420) {
   const result = [];
   const now = new Date();
   const localNow = new Date(now.getTime() - (offset * 60 * 1000));
-  
+
   for (let i = days - 1; i >= 0; i--) {
     const d = new Date(localNow.getTime() - (i * 24 * 60 * 60 * 1000));
     const year = d.getUTCFullYear();
@@ -91,7 +91,7 @@ export function getCategoryGroup(prod: any, businessType: string = 'CAFE'): 'mak
   if (businessType === 'BENGKEL') {
     // Divisi 1: Jasa Servis & Mekanik
     if (
-      cat.includes('jasa') || cat.includes('servis') || cat.includes('service') || 
+      cat.includes('jasa') || cat.includes('servis') || cat.includes('service') ||
       cat.includes('ongkos') || cat.includes('tune') || cat.includes('montir') ||
       name.includes('jasa') || name.includes('servis') || name.includes('ongkos') ||
       name.includes('tune up') || name.includes('ganti oli') || name.includes('stel')
@@ -101,10 +101,10 @@ export function getCategoryGroup(prod: any, businessType: string = 'CAFE'): 'mak
 
     // Divisi 2: Suku Cadang & Pelumas
     if (
-      cat.includes('part') || cat.includes('sparepart') || cat.includes('oli') || 
+      cat.includes('part') || cat.includes('sparepart') || cat.includes('oli') ||
       cat.includes('pelumas') || cat.includes('ban') || cat.includes('busi') ||
       cat.includes('kampas') || cat.includes('aki') || cat.includes('rantai') ||
-      name.includes('oli') || name.includes('filter') || name.includes('busi') || 
+      name.includes('oli') || name.includes('filter') || name.includes('busi') ||
       name.includes('kampas') || name.includes('ban') || name.includes('bearing') ||
       name.includes('roller') || name.includes('v-belt') || name.includes('aki')
     ) {
@@ -118,7 +118,7 @@ export function getCategoryGroup(prod: any, businessType: string = 'CAFE'): 'mak
     // Divisi 2: Grosir & Partai (Berdasarkan pack, dus, sak, karton)
     if (
       cat.includes('grosir') || cat.includes('partai') || cat.includes('dus') ||
-      name.includes('dus') || name.includes('karton') || name.includes('sak') || 
+      name.includes('dus') || name.includes('karton') || name.includes('sak') ||
       name.includes('ball') || name.includes('slop') || name.includes('karung')
     ) {
       return 'minuman'; // Memetakan ke Divisi 2 (Grosir)
@@ -288,12 +288,12 @@ router.get('/sales-chart', authenticateToken, async (req: Request, res: Response
     });
 
     const chartData = pastDays.map(item => {
-      const dailyOrders = orders.filter(o => 
+      const dailyOrders = orders.filter(o =>
         o.createdAt >= item.startUtc && o.createdAt <= item.endUtc
       );
-      
+
       const totalSales = dailyOrders.reduce((sum, o) => sum + o.total, 0);
-      
+
       return {
         name: item.name,
         date: item.dateStr,
@@ -327,7 +327,7 @@ router.get('/best-sellers', authenticateToken, async (req: Request, res: Respons
 
     const productIds = orderItems.map(item => item.productId);
     const products = await prisma.product.findMany({
-      where: { 
+      where: {
         id: { in: productIds },
         ...tenantWhere(tenantId)
       }
@@ -428,7 +428,7 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
           totalDeliveryFeeInternal += fee;
         }
       }
-      
+
       // Calculate HPP
       order.items.forEach(item => {
         totalHpp += (item.buyPrice || 0) * item.qty;
@@ -486,7 +486,7 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
         tableId: true
       }
     });
-    
+
     // Get unique table IDs that have pending orders
     const occupiedTableIds = new Set(activeUnpaidOrders.map(o => o.tableId));
     const occupiedTablesCount = occupiedTableIds.size;
@@ -543,7 +543,7 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
 
     // 6. Fetch Active Cashier Shift
     const activeShift = await prisma.shift.findFirst({
-      where: { 
+      where: {
         status: { in: ['Open', 'OPEN'] },
         ...tenantWhere(tenantId)
       },
@@ -554,7 +554,7 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
 
     // 7. Fetch Today's Crew on Duty (Live Attendances)
     const todayAttendances = await prisma.attendance.findMany({
-      where: { 
+      where: {
         date: todayStr,
         ...tenantWhere(tenantId)
       },
@@ -590,7 +590,7 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
           });
           activeTiers = sorted;
         }
-      } catch (e) {}
+      } catch (e) { }
     }
 
     const isTargetConfigured = Boolean(settings?.enableDailyOmzetBonus) && activeTiers.length > 0;
@@ -611,7 +611,7 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
       ? Number(currentTier.min ?? currentTier.minOmzet ?? 0)
       : 0;
     const remainingToNext = nextGoalAmount ? Math.max(0, nextGoalAmount - totalRevenue) : 0;
-    
+
     let progressPercent = isTargetConfigured ? 100 : 0;
     if (isTargetConfigured && nextGoalAmount && nextGoalAmount > currentTierMin) {
       const range = nextGoalAmount - currentTierMin;
@@ -665,7 +665,7 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
         })
       ]);
       deliveryOrdersSummary = { pending: pendingDO, inTransit: inTransitDO, delivered: deliveredDO };
-    } catch (_) {}
+    } catch (_) { }
 
     // 12. AR (Bon Tempo / Piutang Pelanggan) Summary
     let arSummary = { totalActive: 0, totalOverdue: 0, overdueCount: 0, activeCount: 0 };
@@ -691,7 +691,7 @@ router.get('/summary', authenticateToken, async (req: Request, res: Response) =>
           arSummary.overdueCount += 1;
         }
       });
-    } catch (_) {}
+    } catch (_) { }
 
     res.json({
       revenue: totalRevenue,
@@ -738,7 +738,7 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
   try {
     const tenantId = getTenantId(req);
     const { startDate, endDate, tzOffset } = req.query;
-    
+
     const todayStr = getTodayDateStr(tzOffset as string || -420);
     const sStr = (startDate as string) || todayStr;
     const eStr = (endDate as string) || sStr;
@@ -973,7 +973,7 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
       const sEnd = s.waktuTutup || new Date();
       const inShift = (d: Date | null) => d != null && d >= sStart && d <= sEnd;
       const sOrders = orders.filter(o => inShift(o.paidAt ?? o.createdAt));
-      
+
       let cash = 0;
       let nonCash = 0;
       sOrders.forEach(o => {
@@ -1037,7 +1037,7 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
 
     // Pending unpaid orders
     const pendingOrders = await prisma.order.findMany({
-      where: { 
+      where: {
         status: 'Pending',
         ...tenantWhere(tenantId)
       }
@@ -1047,7 +1047,7 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
 
     // Today's Petty cash
     const todayCashflows = await prisma.cashFlow.findMany({
-      where: { 
+      where: {
         date: { gte: todayStart, lte: todayEnd },
         ...tenantWhere(tenantId)
       }
@@ -1057,7 +1057,7 @@ router.get('/reports', authenticateToken, async (req: Request, res: Response) =>
 
     // Opening Cash of active shift
     const activeShift = await prisma.shift.findFirst({
-      where: { 
+      where: {
         status: 'Open',
         ...tenantWhere(tenantId)
       }
@@ -1450,12 +1450,12 @@ router.get('/accounting', authenticateToken, async (req: Request, res: Response)
           ...(o.serviceCharge > 0 ? [{ account: '4-2000 - Pendapatan Service Charge', debit: 0, credit: o.serviceCharge }] : []),
           ...(fee > 0
             ? [{
-                account: isExternalCourier
-                  ? '2-2000 - Titipan Ongkir Kurir Eksternal'
-                  : '4-3000 - Pendapatan Ongkir (Kurir Internal)',
-                debit: 0,
-                credit: fee
-              }]
+              account: isExternalCourier
+                ? '2-2000 - Titipan Ongkir Kurir Eksternal'
+                : '4-3000 - Pendapatan Ongkir (Kurir Internal)',
+              debit: 0,
+              credit: fee
+            }]
             : [])
         ]
       });
@@ -2016,11 +2016,11 @@ router.get('/profit-sharing', authenticateToken, async (req: Request, res: Respo
       div3Title = 'Denda & Deposit';
     }
 
-    const defaultStoreLabel = 
+    const defaultStoreLabel =
       bType === 'BENGKEL' ? 'Bengkel' :
-      bType === 'RETAIL' ? 'Toko' :
-      bType === 'LAUNDRY' ? 'Laundry' :
-      bType === 'RENTAL' ? 'Sanggar' : 'Resto';
+        bType === 'RETAIL' ? 'Toko' :
+          bType === 'LAUNDRY' ? 'Laundry' :
+            bType === 'RENTAL' ? 'Sanggar' : 'Resto';
     const storeLabel = settings?.storeName || tenant?.name || defaultStoreLabel;
 
     res.json({
@@ -2185,7 +2185,7 @@ router.get('/daily-omzet-bonus', authenticateToken, async (req: Request, res: Re
       where: tenantWhere(tenantId)
     });
     const enableDailyOmzetBonus = settings?.enableDailyOmzetBonus ?? true;
-    
+
     let tiers: Array<{ minOmzet: number; bonus: number; label?: string }> = [];
 
     if (settings?.dailyOmzetTiers) {

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { X, Shield, Key, UserCheck, ShieldAlert, FileText, ShoppingCart, Utensils, Warehouse, Users, Settings } from 'lucide-react';
 import { POSContext } from '../context/POSContext';
+import { useVertical } from '../context/VerticalContext';
 import { toast } from '../utils/alert';
 
 interface UserModalProps {
@@ -12,9 +13,10 @@ interface UserModalProps {
 
 const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onSave }) => {
   const posContext = useContext(POSContext);
+  const { isBengkel, isCafe } = useVertical();
   const [loading, setLoading] = useState(false);
   const [availableRoles, setAvailableRoles] = useState<any[]>([]);
-  
+
   const [formData, setFormData] = useState({
     name: '',
     username: '',
@@ -59,8 +61,8 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
       setFormData({
         name: initialData.name || '',
         username: initialData.username || '',
-        password: '', 
-        pin: initialData.pin || '', 
+        password: '',
+        pin: initialData.pin || '',
         role: initialData.role || 'CASHIER',
         roleId: initialData.roleId || '',
         employmentType: initialData.employmentType || 'FULL_TIME',
@@ -96,11 +98,11 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    
+
     if (name === 'role') {
       const selectedRoleObj = availableRoles.find(r => r.name === value || r.id === value);
       const permKeys = selectedRoleObj?.permissions || [];
-      
+
       const isOwnerOrAdmin = value === 'OWNER' || value === 'ADMIN' || value === 'Admin';
       setFormData(prev => ({
         ...prev,
@@ -134,7 +136,7 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
     try {
       const isEdit = !!initialData;
       const url = isEdit ? `/api/users/${initialData.id}` : '/api/users';
-      
+
       const payload: any = { ...formData };
       if (isEdit) {
         if (!payload.password) delete payload.password;
@@ -172,7 +174,7 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-0 md:p-4 bg-slate-950/70 backdrop-blur-sm overflow-y-auto animate-fade-in">
-      <div 
+      <div
         className="bg-white w-full h-full md:h-auto md:max-w-xl md:rounded-3xl shadow-2xl flex flex-col justify-between overflow-hidden animate-in fade-in zoom-in-95 duration-200 border-0 md:border border-slate-100"
         onClick={e => e.stopPropagation()}
       >
@@ -191,19 +193,19 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
               </p>
             </div>
           </div>
-          <button 
+          <button
             type="button"
-            className="w-8 h-8 rounded-full bg-white hover:bg-slate-100 text-slate-400 hover:text-slate-600 flex items-center justify-center transition-colors shadow-sm" 
-            onClick={onClose} 
+            className="w-8 h-8 rounded-full bg-white hover:bg-slate-100 text-slate-400 hover:text-slate-600 flex items-center justify-center transition-colors shadow-sm"
+            onClick={onClose}
             disabled={loading}
           >
             <X size={18} />
           </button>
         </div>
-        
+
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col overflow-hidden min-h-0">
           <div className="p-4 sm:p-6 space-y-4 flex-1 overflow-y-auto max-h-[calc(100vh-140px)] md:max-h-[72vh] pb-24 md:pb-6">
-            
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-1.5">Nama Lengkap *</label>
@@ -239,20 +241,37 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
                 <select name="role" className="form-control font-semibold" value={formData.role} onChange={handleChange}>
                   {availableRoles.length > 0 ? (
                     <>
-                      {availableRoles.map(r => (
-                        <option key={r.id} value={r.name}>{r.name} — {r.description}</option>
-                      ))}
-                      {!availableRoles.some(r => r.name.toUpperCase() === 'MEKANIK') && (
+                      {availableRoles
+                        .filter(r => {
+                          if (!isBengkel) return true;
+                          const upper = String(r.name || '').toUpperCase();
+                          return !['KITCHEN', 'DAPUR', 'BARISTA', 'WAITER'].includes(upper);
+                        })
+                        .map(r => (
+                          <option key={r.id} value={r.name}>{r.name} — {r.description}</option>
+                        ))}
+                      {isBengkel && !availableRoles.some(r => String(r.name || '').toUpperCase() === 'MEKANIK') && (
                         <option value="MEKANIK">MEKANIK — Mekanik / Teknisi Servis</option>
+                      )}
+                      {isBengkel && !availableRoles.some(r => String(r.name || '').toUpperCase() === 'SERVICE_ADVISOR') && (
+                        <option value="SERVICE_ADVISOR">SERVICE_ADVISOR — Penerima SPK &amp; Estimasi</option>
+                      )}
+                      {isBengkel && !availableRoles.some(r => ['WAREHOUSE', 'GUDANG'].includes(String(r.name || '').toUpperCase())) && (
+                        <option value="WAREHOUSE">WAREHOUSE — Gudang Sparepart</option>
                       )}
                     </>
                   ) : (
                     <>
                       <option value="CASHIER">CASHIER (Kasir)</option>
-                      <option value="MEKANIK">MEKANIK (Mekanik / Teknisi Bengkel)</option>
-                      <option value="KITCHEN">KITCHEN (Dapur)</option>
+                      {isBengkel && (
+                        <>
+                          <option value="MEKANIK">MEKANIK (Mekanik / Teknisi Bengkel)</option>
+                          <option value="SERVICE_ADVISOR">SERVICE_ADVISOR (Service Advisor)</option>
+                        </>
+                      )}
+                      {isCafe && <option value="KITCHEN">KITCHEN (Dapur)</option>}
                       <option value="MANAGER">MANAGER (Manager Outlet)</option>
-                      <option value="WAREHOUSE">WAREHOUSE (Gudang)</option>
+                      <option value="WAREHOUSE">WAREHOUSE ({isBengkel ? 'Gudang Sparepart' : 'Gudang'})</option>
                       <option value="HR">HR (Personalia)</option>
                       <option value="ADMIN">ADMIN (Administrator)</option>
                       <option value="OWNER">OWNER (Pemilik Usaha)</option>
@@ -282,7 +301,7 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
                 <h4 className="font-bold text-xs text-slate-500 uppercase tracking-wider flex items-center gap-2 mb-4">
                   <Shield size={14} className="text-indigo-600" /> Kustomisasi Izin Khusus Staf Ini
                 </h4>
-                
+
                 <div className="space-y-2.5">
                   {/* Permission 1: Void */}
                   <label className="flex items-center justify-between p-2.5 bg-white border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-50 transition-all select-none">
@@ -295,12 +314,12 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
                         <div className="text-[10px] text-slate-400">Otorisasi membatalkan bill lunas &amp; kembalikan stok</div>
                       </div>
                     </div>
-                    <input 
-                      type="checkbox" 
-                      name="canVoid" 
-                      className="w-5 h-5 rounded-lg border-slate-300 text-indigo-600 focus:ring-indigo-500/20" 
-                      checked={formData.permissions.canVoid} 
-                      onChange={handlePermissionChange} 
+                    <input
+                      type="checkbox"
+                      name="canVoid"
+                      className="w-5 h-5 rounded-lg border-slate-300 text-indigo-600 focus:ring-indigo-500/20"
+                      checked={formData.permissions.canVoid}
+                      onChange={handlePermissionChange}
                     />
                   </label>
 
@@ -315,12 +334,12 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
                         <div className="text-[10px] text-slate-400">Otorisasi diskon manual / diskon pembayaran</div>
                       </div>
                     </div>
-                    <input 
-                      type="checkbox" 
-                      name="canDiscount" 
-                      className="w-5 h-5 rounded-lg border-slate-300 text-indigo-600 focus:ring-indigo-500/20" 
-                      checked={formData.permissions.canDiscount} 
-                      onChange={handlePermissionChange} 
+                    <input
+                      type="checkbox"
+                      name="canDiscount"
+                      className="w-5 h-5 rounded-lg border-slate-300 text-indigo-600 focus:ring-indigo-500/20"
+                      checked={formData.permissions.canDiscount}
+                      onChange={handlePermissionChange}
                     />
                   </label>
 
@@ -331,16 +350,20 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
                         <Key size={14} />
                       </div>
                       <div>
-                        <div className="text-xs font-bold text-slate-800">Ubah Data Menu &amp; Harga</div>
-                        <div className="text-[10px] text-slate-400">Otorisasi kelola stok, harga produk, &amp; edit item</div>
+                        <div className="text-xs font-bold text-slate-800">
+                          {isBengkel ? 'Ubah Data Sparepart, Jasa & Harga' : 'Ubah Data Menu & Harga'}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {isBengkel ? 'Otorisasi kelola stok sparepart, tarif jasa, & edit item' : 'Otorisasi kelola stok, harga produk, & edit item'}
+                        </div>
                       </div>
                     </div>
-                    <input 
-                      type="checkbox" 
-                      name="canEditMenu" 
-                      className="w-5 h-5 rounded-lg border-slate-300 text-indigo-600 focus:ring-indigo-500/20" 
-                      checked={formData.permissions.canEditMenu} 
-                      onChange={handlePermissionChange} 
+                    <input
+                      type="checkbox"
+                      name="canEditMenu"
+                      className="w-5 h-5 rounded-lg border-slate-300 text-indigo-600 focus:ring-indigo-500/20"
+                      checked={formData.permissions.canEditMenu}
+                      onChange={handlePermissionChange}
                     />
                   </label>
 
@@ -355,12 +378,12 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
                         <div className="text-[10px] text-slate-400">Akses melihat tab laporan omzet &amp; keuangan</div>
                       </div>
                     </div>
-                    <input 
-                      type="checkbox" 
-                      name="canViewReports" 
-                      className="w-5 h-5 rounded-lg border-slate-300 text-indigo-600 focus:ring-indigo-500/20" 
-                      checked={formData.permissions.canViewReports} 
-                      onChange={handlePermissionChange} 
+                    <input
+                      type="checkbox"
+                      name="canViewReports"
+                      className="w-5 h-5 rounded-lg border-slate-300 text-indigo-600 focus:ring-indigo-500/20"
+                      checked={formData.permissions.canViewReports}
+                      onChange={handlePermissionChange}
                     />
                   </label>
                 </div>
@@ -378,17 +401,17 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
 
           {/* Footer actions */}
           <div className="p-4 sm:p-5 bg-slate-50 border-t border-slate-100 flex items-center gap-3 shrink-0">
-            <button 
-              type="button" 
-              className="flex-1 py-3 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 font-bold text-xs transition-all active:scale-95" 
-              onClick={onClose} 
+            <button
+              type="button"
+              className="flex-1 py-3 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 font-bold text-xs transition-all active:scale-95"
+              onClick={onClose}
               disabled={loading}
             >
               Batal
             </button>
-            <button 
-              type="submit" 
-              className="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition-all shadow-md shadow-indigo-600/20 active:scale-95 flex items-center justify-center gap-2" 
+            <button
+              type="submit"
+              className="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition-all shadow-md shadow-indigo-600/20 active:scale-95 flex items-center justify-center gap-2"
               disabled={loading}
             >
               <UserCheck size={16} />

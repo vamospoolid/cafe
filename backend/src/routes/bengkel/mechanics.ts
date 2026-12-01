@@ -1,8 +1,17 @@
 import { Router, Response } from 'express';
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 import prisma from '../../db';
-import { AuthRequest } from '../../middlewares/authMiddleware';
+import { AuthRequest, requirePermission } from '../../middlewares/authMiddleware';
+import { requireQuota } from '../../middlewares/quotaMiddleware';
+import { AuditLogger } from '../../services/AuditLogger';
+import { isBengkelSupervisor } from '../../utils/bengkelPricing';
 
 const router = Router();
+
+const RESERVED_USERNAMES = new Set(['admin', 'ahmad', 'superadmin', 'developer', 'root', 'system']);
+const VALID_COMMISSION_TYPES = new Set(['PERCENT', 'FLAT', 'NONE']);
+const VALID_CASH_POCKETS = new Set(['LACI_KASIR', 'BANK_ACCOUNT', 'KAS_OPERASIONAL']);
 
 export interface BengkelConfig {
   enableCommission: boolean;
@@ -28,16 +37,24 @@ export async function getBengkelConfig(tenantId: string): Promise<BengkelConfig>
 
   try {
     const parsed = JSON.parse(tenant.notes);
-    if (parsed && typeof parsed.bengkel === 'object') {
-      return { ...defaults, ...parsed.bengkel };
+    const bc = parsed && typeof parsed === 'object' ? (parsed.bengkel || parsed.bengkelConfig) : null;
+    if (bc && typeof bc === 'object') {
+      return {
+        enableCommission: bc.enableCommission !== undefined ? Boolean(bc.enableCommission) : defaults.enableCommission,
+        defaultCommissionRate: typeof bc.defaultCommissionRate === 'number' && bc.defaultCommissionRate >= 0 && bc.defaultCommissionRate <= 1
+          ? bc.defaultCommissionRate
+          : defaults.defaultCommissionRate,
+        requireMechanicOnService: Boolean(bc.requireMechanicOnService),
+        commissionBase: bc.commissionBase === 'SERVICE_AND_PARTS' ? 'SERVICE_AND_PARTS' : 'SERVICE_ONLY'
+      };
     }
   } catch {
-    // If notes is plain text, keep defaults
+    // Plain text notes — keep defaults
   }
   return defaults;
 }
 
-export async function saveBengkelConfig(tenantId: string, config: Partial<BengkelConfig>): Promise<BengkelConfig> {
+export async function saveBengkelConfig(tenantId: string, rawConfig: any): Promise<BengkelConfig> {
   const tenant = await prisma.tenant.findUnique({
     where: { id: tenantId },
     select: { notes: true }
@@ -46,16 +63,26 @@ export async function saveBengkelConfig(tenantId: string, config: Partial<Bengke
   let existingJson: any = {};
   if (tenant?.notes) {
     try {
-      existingJson = JSON.parse(tenant.notes);
+      const parsed = JSON.parse(tenant.notes);
+      existingJson = parsed && typeof parsed === 'object' ? parsed : { rawNotes: tenant.notes };
     } catch {
       existingJson = { rawNotes: tenant.notes };
     }
   }
 
   const currentConfig = await getBengkelConfig(tenantId);
+  // Strict field allowlist — prevent arbitrary JSON pollution in tenant.notes
   const updatedConfig: BengkelConfig = {
-    ...currentConfig,
-    ...config
+    enableCommission: rawConfig?.enableCommission !== undefined ? Boolean(rawConfig.enableCommission) : currentConfig.enableCommission,
+    defaultCommissionRate: rawConfig?.defaultCommissionRate !== undefined
+      ? Math.max(0, Math.min(1, Number(rawConfig.defaultCommissionRate) || 0))
+      : currentConfig.defaultCommissionRate,
+    requireMechanicOnService: rawConfig?.requireMechanicOnService !== undefined
+      ? Boolean(rawConfig.requireMechanicOnService)
+      : currentConfig.requireMechanicOnService,
+    commissionBase: rawConfig?.commissionBase === 'SERVICE_AND_PARTS'
+      ? 'SERVICE_AND_PARTS'
+      : (rawConfig?.commissionBase === 'SERVICE_ONLY' ? 'SERVICE_ONLY' : currentConfig.commissionBase)
   };
 
   existingJson.bengkel = updatedConfig;
@@ -68,12 +95,30 @@ export async function saveBengkelConfig(tenantId: string, config: Partial<Bengke
   return updatedConfig;
 }
 
+function validateCommissionInput(rawType: any, rawRate: any): { commissionType: string; commissionRate: number; error?: string } {
+  const commissionType = String(rawType || 'PERCENT').trim().toUpperCase();
+  if (!VALID_COMMISSION_TYPES.has(commissionType)) {
+    return { commissionType: 'PERCENT', commissionRate: 0, error: 'Tipe komisi tidak valid (gunakan PERCENT, FLAT, atau NONE).' };
+  }
+  if (commissionType === 'NONE') {
+    return { commissionType: 'NONE', commissionRate: 0 };
+  }
+  const rateNum = Number(rawRate);
+  if (!Number.isFinite(rateNum) || rateNum < 0) {
+    return { commissionType, commissionRate: 0, error: 'Nilai komisi tidak valid (tidak boleh negatif).' };
+  }
+  if (commissionType === 'PERCENT' && rateNum > 1) {
+    return { commissionType, commissionRate: 0, error: 'Persentase komisi harus berada pada rentang 0 sampai 1 (contoh: 0.20 untuk 20%).' };
+  }
+  return { commissionType, commissionRate: rateNum };
+}
+
 // GET /api/bengkel/mechanics (List semua mekanik di tenant + status kehadiran hari ini)
-router.get('/', async (req: AuthRequest, res: Response) => {
+router.get('/', requirePermission(['pos.view', 'employees.view', 'bengkel.spk.work']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
 
-    // 1. Ambil log absensi aktif hari ini (Clock In tanpa Clock Out)
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
 
@@ -90,7 +135,6 @@ router.get('/', async (req: AuthRequest, res: Response) => {
       presentUserMap.set(a.userId, a.clockIn);
     }
 
-    // 2. Ambil user via memberships
     const memberships = await prisma.tenantMembership.findMany({
       where: {
         tenantId,
@@ -98,31 +142,43 @@ router.get('/', async (req: AuthRequest, res: Response) => {
       },
       include: {
         user: {
-          include: {
-            mechanicProfile: true
+          select: {
+            id: true,
+            name: true,
+            username: true,
+            role: true,
+            status: true,
+            mechanicProfiles: {
+              where: { tenantId }
+            }
           }
         },
         role: true
       }
     });
 
-    // 3. Ambil direct users (khususnya untuk mode standalone / direct tenant)
     const directUsers = await prisma.user.findMany({
       where: {
         tenantId,
         status: 'Aktif'
       },
-      include: {
-        mechanicProfile: true
+      select: {
+        id: true,
+        name: true,
+        username: true,
+        role: true,
+        mechanicProfiles: {
+          where: { tenantId }
+        }
       }
     });
 
     const mechanicMap = new Map<number, any>();
 
-    // Masukkan dari memberships
     for (const m of memberships) {
       const u = m.user;
-      const profile = u.mechanicProfile && u.mechanicProfile.tenantId === tenantId ? u.mechanicProfile : null;
+      if (!u || u.status !== 'Aktif') continue;
+      const profile = u.mechanicProfiles?.[0] || null;
       const roleName = m.role?.name || u.role;
       const isMechanic = profile !== null || roleName?.toLowerCase().includes('mekanik') || roleName?.toLowerCase().includes('mechanic');
 
@@ -133,7 +189,7 @@ router.get('/', async (req: AuthRequest, res: Response) => {
           username: u.username,
           role: roleName,
           commissionType: profile?.commissionType || 'PERCENT',
-          commissionRate: profile?.commissionRate ?? 0.20,
+          commissionRate: profile ? Number(profile.commissionRate) : 0.20,
           pendingCommission: profile?.pendingCommission || 0,
           paidCommission: profile?.paidCommission || 0,
           profileId: profile?.id || null,
@@ -143,10 +199,9 @@ router.get('/', async (req: AuthRequest, res: Response) => {
       }
     }
 
-    // Masukkan dari direct users jika belum ada
     for (const u of directUsers) {
       if (!mechanicMap.has(u.id)) {
-        const profile = u.mechanicProfile && u.mechanicProfile.tenantId === tenantId ? u.mechanicProfile : null;
+        const profile = u.mechanicProfiles?.[0] || null;
         const roleName = u.role;
         const isMechanic = profile !== null || roleName?.toLowerCase().includes('mekanik') || roleName?.toLowerCase().includes('mechanic');
 
@@ -157,7 +212,7 @@ router.get('/', async (req: AuthRequest, res: Response) => {
             username: u.username,
             role: roleName,
             commissionType: profile?.commissionType || 'PERCENT',
-            commissionRate: profile?.commissionRate ?? 0.20,
+            commissionRate: profile ? Number(profile.commissionRate) : 0.20,
             pendingCommission: profile?.pendingCommission || 0,
             paidCommission: profile?.paidCommission || 0,
             profileId: profile?.id || null,
@@ -170,9 +225,8 @@ router.get('/', async (req: AuthRequest, res: Response) => {
 
     let mechanics = Array.from(mechanicMap.values());
 
-    // Filter opsional jika klien hanya meminta mekanik yang hadir hari ini
     if (req.query.presentOnly === 'true') {
-      const presentOnly = mechanics.filter(m => m.isPresentToday);
+      const presentOnly = mechanics.filter((m) => m.isPresentToday);
       if (presentOnly.length > 0) {
         mechanics = presentOnly;
       }
@@ -185,38 +239,49 @@ router.get('/', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// POST /api/bengkel/mechanics/profile (Setup atau perbarui rate komisi mekanik)
-router.post('/profile', async (req: AuthRequest, res: Response) => {
+// POST /api/bengkel/mechanics/profile (Setup atau perbarui rate komisi mekanik — Owner/Manager only)
+router.post('/profile', requirePermission('employees.manage'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const { userId, commissionType, commissionRate } = req.body;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    if (!isBengkelSupervisor(req.user)) {
+      return res.status(403).json({ error: 'Hanya Owner/Manager yang dapat mengubah tarif komisi mekanik.', code: 'FORBIDDEN_SUPERVISOR_ONLY' });
+    }
 
+    const { userId, commissionType, commissionRate } = req.body;
     if (!userId) {
       return res.status(400).json({ error: 'User ID wajib diisi' });
     }
 
     const userIdNum = parseInt(String(userId), 10);
+    if (isNaN(userIdNum)) {
+      return res.status(400).json({ error: 'User ID tidak valid' });
+    }
 
-    // Verify user belongs to tenant
+    const validated = validateCommissionInput(commissionType, commissionRate ?? 0.20);
+    if (validated.error) {
+      return res.status(400).json({ error: validated.error, code: 'INVALID_COMMISSION_RATE' });
+    }
+
+    // Verify user has ACTIVE membership in this tenant (prevents cross-tenant profile overwrite!)
     const membership = await prisma.tenantMembership.findFirst({
-      where: { tenantId, userId: userIdNum }
+      where: { tenantId, userId: userIdNum, status: 'ACTIVE' }
     });
-
     if (!membership) {
-      return res.status(404).json({ error: 'Pengguna tidak terdaftar di tenant ini' });
+      return res.status(404).json({ error: 'Pengguna tidak terdaftar aktif di bengkel ini', code: 'FOREIGN_MECHANIC_REJECTED' });
     }
 
     const profile = await prisma.mechanicProfile.upsert({
-      where: { userId: userIdNum },
+      where: { tenantId_userId: { tenantId, userId: userIdNum } },
       update: {
-        commissionType: commissionType || 'PERCENT',
-        commissionRate: commissionRate != null ? parseFloat(commissionRate) : 0.20
+        commissionType: validated.commissionType,
+        commissionRate: validated.commissionRate
       },
       create: {
         tenantId,
         userId: userIdNum,
-        commissionType: commissionType || 'PERCENT',
-        commissionRate: commissionRate != null ? parseFloat(commissionRate) : 0.20,
+        commissionType: validated.commissionType,
+        commissionRate: validated.commissionRate,
         pendingCommission: 0,
         paidCommission: 0
       },
@@ -224,6 +289,15 @@ router.post('/profile', async (req: AuthRequest, res: Response) => {
         user: { select: { id: true, name: true, username: true } }
       }
     });
+
+    AuditLogger.log({
+      tenantId,
+      action: 'MECHANIC_COMMISSION_UPDATED',
+      resource: 'MECHANIC',
+      resourceId: String(userIdNum),
+      description: `Tarif komisi mekanik ${profile.user?.name || userIdNum} diubah menjadi ${validated.commissionType} (${validated.commissionRate})`,
+      severity: 'INFO'
+    }, req).catch(() => {});
 
     res.json(profile);
   } catch (error) {
@@ -233,10 +307,12 @@ router.post('/profile', async (req: AuthRequest, res: Response) => {
 });
 
 // GET /api/bengkel/mechanics/payouts (Riwayat pembayaran komisi)
-router.get('/payouts', async (req: AuthRequest, res: Response) => {
+router.get('/payouts', requirePermission(['employees.view', 'reports.view', 'cashflow.view']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const { mechanicId, period } = req.query;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    const { mechanicId, period, limit } = req.query;
+    const takeLimit = Math.min(200, Math.max(1, parseInt(String(limit || '100'), 10) || 100));
 
     const where: any = { tenantId };
     if (mechanicId) where.mechanicId = String(mechanicId);
@@ -251,7 +327,8 @@ router.get('/payouts', async (req: AuthRequest, res: Response) => {
           }
         }
       },
-      orderBy: { createdAt: 'desc' }
+      orderBy: { createdAt: 'desc' },
+      take: takeLimit
     });
 
     res.json(payouts);
@@ -261,38 +338,64 @@ router.get('/payouts', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// POST /api/bengkel/mechanics/payout (Bayar komisi mekanik)
-router.post('/payout', async (req: AuthRequest, res: Response) => {
+// POST /api/bengkel/mechanics/payout (Bayar komisi mekanik — Atomic anti-TOCTOU & anti-overpay)
+router.post('/payout', requirePermission('cashflow.manage'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const currentUserId = req.user?.id || 1;
-    const { mechanicProfileId, amount, period, notes } = req.body;
+    if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+    if (!isBengkelSupervisor(req.user)) {
+      return res.status(403).json({ error: 'Hanya Owner/Manager yang dapat mencairkan komisi mekanik.', code: 'FORBIDDEN_SUPERVISOR_ONLY' });
+    }
+    const currentUserId = Number(req.user?.id);
+    if (!currentUserId) return res.status(401).json({ error: 'Sesi pengguna tidak valid' });
 
+    const { mechanicProfileId, amount, period, notes, cashPocket } = req.body;
     if (!mechanicProfileId || amount == null) {
       return res.status(400).json({ error: 'Mechanic Profile ID dan jumlah bayar wajib diisi' });
     }
 
-    const payAmount = parseFloat(amount);
-    if (payAmount <= 0) {
-      return res.status(400).json({ error: 'Nominal pembayaran komisi harus lebih besar dari 0' });
+    const payAmount = Math.round(Number(amount));
+    if (!Number.isFinite(payAmount) || payAmount <= 0) {
+      return res.status(400).json({ error: 'Nominal pembayaran komisi harus lebih besar dari 0', code: 'INVALID_AMOUNT' });
     }
 
-    // Double validate mechanic profile ownership
-    const profile = await prisma.mechanicProfile.findFirst({
-      where: { id: String(mechanicProfileId), tenantId },
-      include: {
-        user: { select: { id: true, name: true } }
-      }
-    });
-
-    if (!profile) {
-      return res.status(404).json({ error: 'Profil mekanik tidak ditemukan' });
-    }
-
+    const resolvedPocket = cashPocket && VALID_CASH_POCKETS.has(String(cashPocket).toUpperCase())
+      ? String(cashPocket).toUpperCase()
+      : 'LACI_KASIR';
     const currentPeriod = period ? String(period) : new Date().toISOString().slice(0, 7);
 
-    // Transaction: Record payout, update profile pending/paid, and record cash expense
     const result = await prisma.$transaction(async (tx) => {
+      const profile = await tx.mechanicProfile.findFirst({
+        where: { id: String(mechanicProfileId), tenantId },
+        include: {
+          user: { select: { id: true, name: true } }
+        }
+      });
+
+      if (!profile) {
+        throw Object.assign(new Error('Profil mekanik tidak ditemukan'), { statusCode: 404 });
+      }
+
+      // Atomic balance guard: prevents overpayment AND concurrent double-payout!
+      const deducted = await tx.mechanicProfile.updateMany({
+        where: {
+          id: profile.id,
+          tenantId,
+          pendingCommission: { gte: payAmount }
+        },
+        data: {
+          pendingCommission: { decrement: payAmount },
+          paidCommission: { increment: payAmount }
+        }
+      });
+
+      if (deducted.count === 0) {
+        throw Object.assign(
+          new Error(`Nominal pencairan (Rp ${payAmount.toLocaleString('id-ID')}) melebihi saldo komisi pending (Rp ${Math.round(profile.pendingCommission).toLocaleString('id-ID')})`),
+          { statusCode: 400, code: 'INSUFFICIENT_PENDING_COMMISSION' }
+        );
+      }
+
       const payout = await tx.commissionPayout.create({
         data: {
           tenantId,
@@ -304,21 +407,14 @@ router.post('/payout', async (req: AuthRequest, res: Response) => {
         }
       });
 
-      const updatedProfile = await tx.mechanicProfile.update({
-        where: { id: profile.id },
-        data: {
-          pendingCommission: { decrement: payAmount },
-          paidCommission: { increment: payAmount }
-        }
-      });
-
-      // Catat mutasi kas keluar operasional komisi mekanik
       await tx.cashFlow.create({
         data: {
           tenantId,
+          outletId: (req as any).outletId || null,
           type: 'Pengeluaran',
           category: 'KOMISI_MEKANIK',
-          cashPocket: 'LACI_KASIR',
+          cashPocket: resolvedPocket,
+          status: 'APPROVED',
           amount: payAmount,
           description: `Pembayaran komisi mekanik (${profile.user?.name || 'Mekanik'}) - Periode ${currentPeriod}${notes ? ` (${notes})` : ''}`,
           userId: currentUserId,
@@ -326,8 +422,18 @@ router.post('/payout', async (req: AuthRequest, res: Response) => {
         }
       });
 
-      return { payout, updatedProfile };
+      const updatedProfile = await tx.mechanicProfile.findUnique({ where: { id: profile.id } });
+      return { payout, updatedProfile: updatedProfile!, mechanicName: profile.user?.name || 'Mekanik' };
     });
+
+    AuditLogger.log({
+      tenantId,
+      action: 'MECHANIC_COMMISSION_PAYOUT',
+      resource: 'MECHANIC',
+      resourceId: String(mechanicProfileId),
+      description: `Pencairan komisi Rp ${payAmount} untuk ${result.mechanicName} (${resolvedPocket})`,
+      severity: 'INFO'
+    }, req).catch(() => {});
 
     res.json({
       success: true,
@@ -335,14 +441,14 @@ router.post('/payout', async (req: AuthRequest, res: Response) => {
       payout: result.payout,
       remainingPendingCommission: result.updatedProfile.pendingCommission
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error processing commission payout:', error);
-    res.status(500).json({ error: 'Gagal memproses pembayaran komisi' });
+    res.status(error.statusCode || 500).json({ error: error.message || 'Gagal memproses pembayaran komisi', code: error.code });
   }
 });
 
-// GET /api/bengkel/mechanics/settings (Ambil opsi konfigurasi bengkel)
-router.get('/settings', async (req: AuthRequest, res: Response) => {
+// GET /api/bengkel/mechanics/settings
+router.get('/settings', requirePermission(['pos.view', 'settings.view', 'employees.view']), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia' });
@@ -354,34 +460,46 @@ router.get('/settings', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// POST /api/bengkel/mechanics/settings (Simpan opsi konfigurasi bengkel)
-router.post('/settings', async (req: AuthRequest, res: Response) => {
+// POST & PUT /api/bengkel/mechanics/settings (Owner/Manager only)
+const handleSaveSettings = async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia' });
+    if (!isBengkelSupervisor(req.user)) {
+      return res.status(403).json({ error: 'Hanya Owner/Manager yang dapat mengubah pengaturan komisi bengkel.' });
+    }
     const updated = await saveBengkelConfig(tenantId, req.body);
     res.json({ success: true, message: 'Pengaturan bengkel berhasil disimpan', config: updated });
   } catch (error) {
     console.error('Error updating bengkel settings:', error);
     res.status(500).json({ error: 'Gagal menyimpan pengaturan bengkel' });
   }
-});
+};
+router.post('/settings', requirePermission('settings.manage'), handleSaveSettings);
+router.put('/settings', requirePermission('settings.manage'), handleSaveSettings);
 
-// POST /api/bengkel/mechanics/register (Tambah staf mekanik baru langsung secara atomik)
-router.post('/register', async (req: AuthRequest, res: Response) => {
+// POST /api/bengkel/mechanics/register (Tambah staf mekanik baru — RBAC + User Quota)
+router.post('/register', requirePermission('employees.manage'), requireQuota('user'), async (req: AuthRequest, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: 'Tenant context tidak tersedia' });
+    if (!isBengkelSupervisor(req.user)) {
+      return res.status(403).json({ error: 'Hanya Owner/Manager yang dapat mendaftarkan staf mekanik.' });
+    }
 
     const { name, username, password, pin, commissionRate, commissionType } = req.body;
-
     if (!name || !username) {
       return res.status(400).json({ error: 'Nama dan username mekanik wajib diisi' });
     }
 
     const cleanUsername = String(username).trim().toLowerCase();
+    if (RESERVED_USERNAMES.has(cleanUsername)) {
+      return res.status(400).json({ error: `Username "${cleanUsername}" tidak diizinkan (reserved).`, code: 'RESERVED_USERNAME' });
+    }
+    if (password && String(password).length < 6) {
+      return res.status(400).json({ error: 'Password minimal 6 karakter.' });
+    }
 
-    // Cek username sudah ada di tenant
     const existing = await prisma.user.findFirst({
       where: {
         username: cleanUsername,
@@ -391,46 +509,50 @@ router.post('/register', async (req: AuthRequest, res: Response) => {
         ]
       }
     });
-
     if (existing) {
       return res.status(400).json({ error: `Username "${cleanUsername}" sudah digunakan oleh staf lain.` });
     }
 
-    // Pastikan role MEKANIK ada di database
+    // Cari role MEKANIK (system atau milik tenant; jika belum ada buat sebagai custom role milik tenant — bukan isSystem global!)
     let mekanikRole = await prisma.role.findFirst({
       where: {
         OR: [
-          { name: 'MEKANIK' },
-          { id: 'role-system-mekanik' }
-        ],
-        AND: [
-          { OR: [{ isSystem: true }, { tenantId }] }
+          { name: 'MEKANIK', tenantId },
+          { name: 'MEKANIK', isSystem: true, tenantId: null },
+          { id: 'role-system-mekanik', isSystem: true }
         ]
       }
     });
-
     if (!mekanikRole) {
-      mekanikRole = await prisma.role.upsert({
-        where: { id: 'role-system-mekanik' },
-        update: { name: 'MEKANIK', description: 'Mekanik / Teknisi Servis', isSystem: true },
-        create: {
-          id: 'role-system-mekanik',
+      mekanikRole = await prisma.role.create({
+        data: {
+          tenantId,
           name: 'MEKANIK',
           description: 'Mekanik / Teknisi Servis',
-          isSystem: true
+          isSystem: false
         }
       });
     }
 
-    const bcrypt = require('bcryptjs');
-    const passwordHash = await bcrypt.hash(password || '123456', 10);
-    const staffPin = pin || '123456';
+    const generatedPassword = password ? String(password) : crypto.randomBytes(8).toString('hex');
+    const passwordHash = await bcrypt.hash(generatedPassword, 10);
+    const staffPin = pin && /^\d{4,6}$/.test(String(pin))
+      ? String(pin)
+      : String(crypto.randomInt(100000, 1000000));
 
     const bConfig = await getBengkelConfig(tenantId);
-    const resolvedRate = commissionRate != null ? parseFloat(commissionRate) / (parseFloat(commissionRate) > 1 ? 100 : 1) : bConfig.defaultCommissionRate;
-    const resolvedType = commissionType || (bConfig.enableCommission ? 'PERCENT' : 'NONE');
+    const resolvedType = commissionType
+      ? String(commissionType).trim().toUpperCase()
+      : (bConfig.enableCommission ? 'PERCENT' : 'NONE');
+    let rawRate = commissionRate != null ? Number(commissionRate) : bConfig.defaultCommissionRate;
+    if (resolvedType === 'PERCENT' && rawRate > 1 && rawRate <= 100) {
+      rawRate = rawRate / 100;
+    }
+    const validated = validateCommissionInput(resolvedType, rawRate);
+    if (validated.error) {
+      return res.status(400).json({ error: validated.error, code: 'INVALID_COMMISSION_RATE' });
+    }
 
-    // Buat User, Membership, dan MechanicProfile dalam 1 transaksi
     const result = await prisma.$transaction(async (tx) => {
       const newUser = await tx.user.create({
         data: {
@@ -441,7 +563,7 @@ router.post('/register', async (req: AuthRequest, res: Response) => {
           role: 'MEKANIK',
           tenantId,
           employmentType: 'FULL_TIME',
-          permissions: JSON.stringify({}),
+          permissions: JSON.stringify(['pos.view', 'products.view', 'bengkel.spk.work', 'attendance.clock']),
           status: 'Aktif'
         }
       });
@@ -450,7 +572,7 @@ router.post('/register', async (req: AuthRequest, res: Response) => {
         data: {
           userId: newUser.id,
           tenantId,
-          roleId: mekanikRole.id,
+          roleId: mekanikRole!.id,
           pin: staffPin,
           employmentType: 'FULL_TIME',
           status: 'ACTIVE'
@@ -461,8 +583,8 @@ router.post('/register', async (req: AuthRequest, res: Response) => {
         data: {
           tenantId,
           userId: newUser.id,
-          commissionType: resolvedType,
-          commissionRate: resolvedRate,
+          commissionType: validated.commissionType,
+          commissionRate: validated.commissionRate,
           pendingCommission: 0,
           paidCommission: 0
         }
@@ -471,14 +593,28 @@ router.post('/register', async (req: AuthRequest, res: Response) => {
       return { user: newUser, profile };
     });
 
+    AuditLogger.log({
+      tenantId,
+      action: 'MECHANIC_REGISTERED',
+      resource: 'USER',
+      resourceId: String(result.user.id),
+      description: `Mekanik baru terdaftar: ${result.user.name} (${result.user.username})`,
+      severity: 'INFO'
+    }, req).catch(() => {});
+
     res.status(201).json({
       success: true,
       message: `Mekanik ${result.user.name} berhasil didaftarkan`,
+      generatedCredentials: {
+        ...(!password ? { password: generatedPassword } : {}),
+        ...(!(pin && /^\d{4,6}$/.test(String(pin))) ? { pin: staffPin } : {})
+      },
       mechanic: {
         id: result.user.id,
         name: result.user.name,
         username: result.user.username,
         role: 'MEKANIK',
+        hasPin: true,
         commissionType: result.profile.commissionType,
         commissionRate: result.profile.commissionRate,
         pendingCommission: 0,

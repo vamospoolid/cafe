@@ -37,7 +37,7 @@ import {
 } from '../../utils/pdfGenerator';
 
 type QuickFilter = 'today' | 'week' | 'month' | 'last_month' | 'custom';
-type ActiveTab   = 'overview' | 'custody' | 'unpaid' | 'overdue' | 'busana' | 'customers';
+type ActiveTab = 'overview' | 'custody' | 'unpaid' | 'overdue' | 'busana' | 'customers';
 
 interface AnalyticsData {
   period: { type: string; startDate: string; endDate: string };
@@ -118,53 +118,53 @@ interface AnalyticsData {
 }
 
 const STATUS_LABEL: Record<string, string> = {
-  BOOKED   : 'Terjadwal',
-  FITTING  : 'Fitting & Permak',
+  BOOKED: 'Terjadwal',
+  FITTING: 'Fitting & Permak',
   PICKED_UP: 'Dibawa Klien',
-  RETURNED : 'Menunggu QC',
-  QC_CHECK : 'QC Check',
-  LAUNDRY  : 'Cuci & Uap',
+  RETURNED: 'Menunggu QC',
+  QC_CHECK: 'QC Check',
+  LAUNDRY: 'Cuci & Uap',
   COMPLETED: 'Selesai',
   CANCELLED: 'Batal',
 };
 
 const STATUS_COLOR: Record<string, string> = {
-  BOOKED   : 'bg-blue-100 text-blue-800',
-  FITTING  : 'bg-purple-100 text-purple-800',
+  BOOKED: 'bg-blue-100 text-blue-800',
+  FITTING: 'bg-purple-100 text-purple-800',
   PICKED_UP: 'bg-indigo-100 text-indigo-800',
-  RETURNED : 'bg-violet-100 text-violet-800',
-  QC_CHECK : 'bg-yellow-100 text-yellow-700',
-  LAUNDRY  : 'bg-cyan-100 text-cyan-800',
+  RETURNED: 'bg-violet-100 text-violet-800',
+  QC_CHECK: 'bg-yellow-100 text-yellow-700',
+  LAUNDRY: 'bg-cyan-100 text-cyan-800',
   COMPLETED: 'bg-emerald-100 text-emerald-800',
   CANCELLED: 'bg-rose-100 text-rose-800',
 };
 
 const STATUS_BAR: Record<string, string> = {
-  BOOKED   : 'bg-blue-500',
-  FITTING  : 'bg-purple-500',
+  BOOKED: 'bg-blue-500',
+  FITTING: 'bg-purple-500',
   PICKED_UP: 'bg-indigo-500',
-  RETURNED : 'bg-violet-500',
-  QC_CHECK : 'bg-yellow-400',
-  LAUNDRY  : 'bg-cyan-500',
+  RETURNED: 'bg-violet-500',
+  QC_CHECK: 'bg-yellow-400',
+  LAUNDRY: 'bg-cyan-500',
   COMPLETED: 'bg-emerald-500',
   CANCELLED: 'bg-rose-400',
 };
 
-const PIPELINE_ORDER = ['BOOKED','FITTING','PICKED_UP','RETURNED','QC_CHECK','LAUNDRY','COMPLETED','CANCELLED'];
+const PIPELINE_ORDER = ['BOOKED', 'FITTING', 'PICKED_UP', 'RETURNED', 'QC_CHECK', 'LAUNDRY', 'COMPLETED', 'CANCELLED'];
 
 export const RentalReports: React.FC = () => {
   const { token, settings, user } = usePOS();
 
-  const [loading, setLoading]         = useState(true);
+  const [loading, setLoading] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
-  const [data, setData]               = useState<AnalyticsData | null>(null);
+  const [data, setData] = useState<AnalyticsData | null>(null);
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('month');
-  const [startDate, setStartDate]     = useState('');
-  const [endDate, setEndDate]         = useState('');
-  const [activeTab, setActiveTab]     = useState<ActiveTab>('overview');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [searchOverdue, setSearchOverdue] = useState('');
   const [searchCustody, setSearchCustody] = useState('');
-  const [searchUnpaid, setSearchUnpaid]   = useState('');
+  const [searchUnpaid, setSearchUnpaid] = useState('');
   const [cronModalOpen, setCronModalOpen] = useState(false);
   const [selectedReminderOrder, setSelectedReminderOrder] = useState<RentalOrderReminderTarget | null>(null);
 
@@ -271,20 +271,20 @@ export const RentalReports: React.FC = () => {
   });
 
   const QUICK_FILTERS: { key: QuickFilter; label: string }[] = [
-    { key: 'today',      label: 'Hari Ini' },
-    { key: 'week',       label: 'Minggu Ini' },
-    { key: 'month',      label: 'Bulan Ini' },
+    { key: 'today', label: 'Hari Ini' },
+    { key: 'week', label: 'Minggu Ini' },
+    { key: 'month', label: 'Bulan Ini' },
     { key: 'last_month', label: 'Bulan Lalu' },
-    { key: 'custom',     label: 'Custom' },
+    { key: 'custom', label: 'Custom' },
   ];
 
   const TABS: { key: ActiveTab; label: string; mobileLabel: string; icon: React.ReactNode; count?: number }[] = [
-    { key: 'overview',  label: 'Ringkasan Keuangan',    mobileLabel: 'Ringkasan',        icon: <BarChart3 size={14} /> },
-    { key: 'custody',   label: 'Lembar Audit & Jaminan', mobileLabel: 'Audit & Jaminan',  icon: <ShieldCheck size={14} />, count: data?.activeCustodyOrders?.length },
-    { key: 'unpaid',    label: 'Buku Piutang Sewa',     mobileLabel: 'Piutang Sewa',     icon: <CreditCard size={14} />, count: data?.unpaidOrders?.length },
-    { key: 'overdue',   label: 'Terlambat Kembali',      mobileLabel: 'Terlambat',        icon: <AlertTriangle size={14} />, count: data?.overdueReturns?.length },
-    { key: 'busana',    label: 'Top Busana',            mobileLabel: 'Top Busana',       icon: <Shirt size={14} /> },
-    { key: 'customers', label: 'Pelanggan & MUA',        mobileLabel: 'Pelanggan',        icon: <Users size={14} /> },
+    { key: 'overview', label: 'Ringkasan Keuangan', mobileLabel: 'Ringkasan', icon: <BarChart3 size={14} /> },
+    { key: 'custody', label: 'Lembar Audit & Jaminan', mobileLabel: 'Audit & Jaminan', icon: <ShieldCheck size={14} />, count: data?.activeCustodyOrders?.length },
+    { key: 'unpaid', label: 'Buku Piutang Sewa', mobileLabel: 'Piutang Sewa', icon: <CreditCard size={14} />, count: data?.unpaidOrders?.length },
+    { key: 'overdue', label: 'Terlambat Kembali', mobileLabel: 'Terlambat', icon: <AlertTriangle size={14} />, count: data?.overdueReturns?.length },
+    { key: 'busana', label: 'Top Busana', mobileLabel: 'Top Busana', icon: <Shirt size={14} /> },
+    { key: 'customers', label: 'Pelanggan & MUA', mobileLabel: 'Pelanggan', icon: <Users size={14} /> },
   ];
 
   const s = data?.summary;
@@ -297,7 +297,7 @@ export const RentalReports: React.FC = () => {
       <div className="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-2xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5">
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-            
+
             {/* Title & Store Info */}
             <div className="flex items-center gap-2.5">
               <span className="p-2.5 rounded-2xl bg-indigo-50 text-indigo-700 border border-indigo-200/80 shadow-2xs">
@@ -318,7 +318,7 @@ export const RentalReports: React.FC = () => {
 
             {/* Quick Actions & Date Filters */}
             <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full lg:w-auto">
-              
+
               {/* PDF EXPORT BUTTONS (Cetak Rekap & Lembar Audit) */}
               <div className="flex items-center gap-2 w-full sm:w-auto">
                 <button
@@ -349,7 +349,7 @@ export const RentalReports: React.FC = () => {
               {/* Controls: Date Presets, Reminder Modal, Refresh */}
               <div className="flex items-center gap-1.5 w-full sm:w-auto justify-between sm:justify-start">
                 {/* Period Presets */}
-                <div 
+                <div
                   className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-xl border border-slate-200 overflow-x-auto no-scrollbar scrollbar-none max-w-full"
                   style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
                 >
@@ -357,11 +357,10 @@ export const RentalReports: React.FC = () => {
                     <button
                       key={f.key}
                       onClick={() => setQuickFilter(f.key)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                        quickFilter === f.key
-                          ? 'bg-indigo-700 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${quickFilter === f.key
+                        ? 'bg-indigo-700 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                        }`}
                     >
                       {f.label}
                     </button>
@@ -396,20 +395,20 @@ export const RentalReports: React.FC = () => {
           {quickFilter === 'custom' && (
             <div className="flex items-center gap-2 mt-3 pt-3 border-t border-slate-100 flex-wrap">
               <span className="text-xs font-bold text-slate-600">Rentang Tanggal:</span>
-              <input 
-                type="date" 
-                value={startDate} 
+              <input
+                type="date"
+                value={startDate}
                 onChange={e => setStartDate(e.target.value)}
-                className="border border-slate-200 rounded-xl px-3 py-1 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium" 
+                className="border border-slate-200 rounded-xl px-3 py-1 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
               />
               <span className="text-xs text-slate-400 font-bold">s/d</span>
-              <input 
-                type="date" 
-                value={endDate} 
+              <input
+                type="date"
+                value={endDate}
                 onChange={e => setEndDate(e.target.value)}
-                className="border border-slate-200 rounded-xl px-3 py-1 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium" 
+                className="border border-slate-200 rounded-xl px-3 py-1 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
               />
-              <button 
+              <button
                 onClick={fetchAnalytics}
                 className="px-3.5 py-1 bg-indigo-700 text-white rounded-xl text-xs font-bold hover:bg-indigo-800 transition-all cursor-pointer"
               >
@@ -419,7 +418,7 @@ export const RentalReports: React.FC = () => {
           )}
 
           {/* ─── TABS NAVIGATION ───────────────────────────────────────────── */}
-          <div 
+          <div
             className="flex items-center gap-1.5 mt-3 overflow-x-auto no-scrollbar scrollbar-none pt-1"
             style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
           >
@@ -429,19 +428,17 @@ export const RentalReports: React.FC = () => {
                 <button
                   key={t.key}
                   onClick={() => setActiveTab(t.key)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer border shrink-0 ${
-                    isSelected
-                      ? 'bg-indigo-700 text-white border-indigo-700 shadow-2xs'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer border shrink-0 ${isSelected
+                    ? 'bg-indigo-700 text-white border-indigo-700 shadow-2xs'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
                 >
                   {t.icon}
                   <span className="hidden sm:inline">{t.label}</span>
                   <span className="sm:hidden">{t.mobileLabel}</span>
                   {typeof t.count === 'number' && t.count > 0 && (
-                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                      isSelected ? 'bg-white/20 text-white font-black' : 'bg-slate-100 text-slate-700 font-bold'
-                    }`}>
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${isSelected ? 'bg-white/20 text-white font-black' : 'bg-slate-100 text-slate-700 font-bold'
+                      }`}>
                       {t.count}
                     </span>
                   )}
@@ -685,9 +682,9 @@ export const RentalReports: React.FC = () => {
                           <div key={d.date} className="flex items-center gap-2 text-xs">
                             <span className="text-slate-500 font-medium w-24 shrink-0">{fmtDate(d.date)}</span>
                             <div className="flex-1 bg-slate-100 rounded-full h-2 overflow-hidden">
-                              <div 
+                              <div
                                 className="h-2 rounded-full bg-emerald-500 transition-all duration-300"
-                                style={{ width: `${Math.round((d.revenue / maxRev) * 100)}%` }} 
+                                style={{ width: `${Math.round((d.revenue / maxRev) * 100)}%` }}
                               />
                             </div>
                             <span className="text-slate-700 font-bold w-24 text-right">{fmt(d.revenue)}</span>
@@ -711,7 +708,7 @@ export const RentalReports: React.FC = () => {
                       {data.paymentMethods.map((pm, i) => {
                         const totalPm = data.paymentMethods.reduce((acc, x) => acc + x.amount, 0);
                         const pct = totalPm > 0 ? Math.round((pm.amount / totalPm) * 100) : 0;
-                        const colors = ['bg-indigo-600','bg-amber-500','bg-emerald-500','bg-cyan-500','bg-rose-500'];
+                        const colors = ['bg-indigo-600', 'bg-amber-500', 'bg-emerald-500', 'bg-cyan-500', 'bg-rose-500'];
                         return (
                           <div key={pm.method}>
                             <div className="flex justify-between text-xs mb-1">
@@ -776,12 +773,12 @@ export const RentalReports: React.FC = () => {
                   </button>
                   <div className="relative">
                     <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input 
-                      type="text" 
-                      placeholder="Cari nota, klien, baju, hanger..." 
+                    <input
+                      type="text"
+                      placeholder="Cari nota, klien, baju, hanger..."
                       value={searchCustody}
                       onChange={e => setSearchCustody(e.target.value)}
-                      className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white font-medium" 
+                      className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white font-medium"
                     />
                   </div>
                 </div>
@@ -810,7 +807,7 @@ export const RentalReports: React.FC = () => {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {filteredCustody.map(o => {
-                          const returnDateStr = o.returnDeadline 
+                          const returnDateStr = o.returnDeadline
                             ? new Date(o.returnDeadline).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) + ' ' + new Date(o.returnDeadline).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
                             : '-';
 
@@ -902,17 +899,16 @@ export const RentalReports: React.FC = () => {
                   {/* ── MOBILE VIEW: ANDROID NATIVE CARD LIST (md:hidden) ── */}
                   <div className="md:hidden p-3 space-y-3">
                     {filteredCustody.map(o => {
-                      const returnDateStr = o.returnDeadline 
+                      const returnDateStr = o.returnDeadline
                         ? new Date(o.returnDeadline).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) + ' ' + new Date(o.returnDeadline).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
                         : '-';
                       const isOverdue = o.daysOverdue > 0;
 
                       return (
-                        <div 
-                          key={o.id} 
-                          className={`bg-white rounded-2xl border p-3.5 shadow-2xs space-y-2.5 transition-all ${
-                            isOverdue ? 'border-rose-200/90 bg-rose-50/20' : 'border-slate-200/90'
-                          }`}
+                        <div
+                          key={o.id}
+                          className={`bg-white rounded-2xl border p-3.5 shadow-2xs space-y-2.5 transition-all ${isOverdue ? 'border-rose-200/90 bg-rose-50/20' : 'border-slate-200/90'
+                            }`}
                         >
                           {/* Header: Nota & Status */}
                           <div className="flex items-center justify-between gap-2">
@@ -1012,12 +1008,12 @@ export const RentalReports: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <div className="relative">
                     <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input 
-                      type="text" 
-                      placeholder="Cari nota, klien..." 
+                    <input
+                      type="text"
+                      placeholder="Cari nota, klien..."
                       value={searchUnpaid}
                       onChange={e => setSearchUnpaid(e.target.value)}
-                      className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500 bg-white font-medium" 
+                      className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500 bg-white font-medium"
                     />
                   </div>
                 </div>
@@ -1202,12 +1198,12 @@ export const RentalReports: React.FC = () => {
                   </button>
                   <div className="relative">
                     <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input 
-                      type="text" 
-                      placeholder="Cari no. booking / nama..." 
+                    <input
+                      type="text"
+                      placeholder="Cari no. booking / nama..."
                       value={searchOverdue}
                       onChange={e => setSearchOverdue(e.target.value)}
-                      className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500 bg-white font-medium" 
+                      className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500 bg-white font-medium"
                     />
                   </div>
                 </div>
@@ -1246,8 +1242,8 @@ export const RentalReports: React.FC = () => {
                             <p className="text-[10px] text-amber-800 font-bold">Deposit: {fmt(o.depositAmount)}</p>
                           </div>
                           {o.customerPhone && (
-                            <button 
-                              onClick={() => handleOpenReminder(o)} 
+                            <button
+                              onClick={() => handleOpenReminder(o)}
                               title="Kirim pengingat WhatsApp"
                               className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-2xs transition-all cursor-pointer inline-flex items-center gap-1"
                             >
@@ -1303,9 +1299,9 @@ export const RentalReports: React.FC = () => {
                               </div>
                             </div>
                             <div className="bg-slate-100 rounded-full h-2 overflow-hidden mt-1">
-                              <div 
-                                className="h-2 rounded-full bg-indigo-600 transition-all duration-500" 
-                                style={{ width: `${Math.round((b.revenue / maxRev) * 100)}%` }} 
+                              <div
+                                className="h-2 rounded-full bg-indigo-600 transition-all duration-500"
+                                style={{ width: `${Math.round((b.revenue / maxRev) * 100)}%` }}
                               />
                             </div>
                           </div>
