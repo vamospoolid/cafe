@@ -24,6 +24,7 @@ const { withTenantRLS } = require('../src/utils/prismaTenant');
 const { getJwtSecret } = require('../src/utils/jwtSecret');
 const { quotaService } = require('../src/services/QuotaService');
 const { featureService } = require('../src/services/FeatureService');
+const { whatsAppTriggerService } = require('../src/services/WhatsAppTriggerService');
 
 // Load index first to initialize Socket.IO / helpers cleanly
 require('../src/index');
@@ -43,6 +44,7 @@ const tenantResetRouter = require('../src/routes/tenantReset').default;
 const publicInvoiceRouter = require('../src/routes/publicInvoice').default;
 const platformAdminRouter = require('../src/routes/platformAdmin').default;
 const featuresRouter = require('../src/routes/features').default;
+const whatsappRouter = require('../src/routes/whatsapp').default;
 
 function createTestServer() {
   const app = express();
@@ -62,6 +64,7 @@ function createTestServer() {
   app.use('/api/public/invoice', publicInvoiceRouter);
   app.use('/api/platform-admin', platformAdminRouter);
   app.use('/api/features', featuresRouter);
+  app.use('/api/whatsapp', whatsappRouter);
   return http.createServer(app);
 }
 
@@ -1119,6 +1122,118 @@ async function runTests() {
       Number(starterPlanRes.data?.limits?.maxProducts) === 500,
       'Paket STARTER ACTIVE Bengkel membuka CRM (/customers 200, /vouchers 200) & /features/tenant-plan mengembalikan maxProducts=500',
       `cust=${starterCustRes.status}, voucher=${starterVoucherRes.status}, tenantPlanMax=${starterPlanRes.data?.limits?.maxProducts}`
+    );
+
+    // ─── 10. WHATSAPP GATEWAY BENGKEL: RBAC, QUOTA RESET, 5 TEMPLATE, SIGNED LINK, B2B WA ───
+    console.log('\n📌 [10/10] Menguji WhatsApp Gateway Bengkel (RBAC, Auto-Reset Kuota, 5 Template, Signed URL & B2B Invoice WA)...');
+
+    // 10a. Paket STARTER ditolak 403 di /api/whatsapp/status; setelah upgrade GROWTH, MEKANIK tetap ditolak 403 di mutasi WA
+    const waStarterDeny = await apiRequest(baseUrl, 'GET', '/api/whatsapp/status', regToken);
+    await prisma.tenant.update({ where: { id: regTenantId }, data: { planId: planGrowth.id, status: 'ACTIVE' } });
+    featureService.clearCache(regTenantId);
+
+    const regMek = await createStaffWithToken(regTenantId, 'MEKANIK', `mek_wa_${suffix}`, 'Mekanik WA Test');
+    const [mekWaDisc, mekWaSet, mekWaTpl, mekWaTest] = await Promise.all([
+      apiRequest(baseUrl, 'POST', '/api/whatsapp/disconnect', regMek.token),
+      apiRequest(baseUrl, 'PUT', '/api/whatsapp/settings', regMek.token, { autoSendReminder: false }),
+      apiRequest(baseUrl, 'PUT', '/api/whatsapp/templates/SPK_DONE', regMek.token, { templateBody: 'Hacked' }),
+      apiRequest(baseUrl, 'POST', '/api/whatsapp/test-send', regMek.token, { recipientPhone: '081234567890', message: 'Spam' })
+    ]);
+    const ownerWaTpls = await apiRequest(baseUrl, 'GET', '/api/whatsapp/templates', regToken);
+    const tplKeys = (ownerWaTpls.data?.data || []).map(t => t.triggerKey);
+    const hasAll5BengkelTpls = ['SPK_CREATED', 'SPK_DONE', 'SPK_PAID', 'OIL_REMINDER', 'B2B_INVOICE'].every(k => tplKeys.includes(k));
+    assert(
+      waStarterDeny.status === 403 &&
+      mekWaDisc.status === 403 &&
+      mekWaSet.status === 403 &&
+      mekWaTpl.status === 403 &&
+      mekWaTest.status === 403 &&
+      ownerWaTpls.status === 200 &&
+      hasAll5BengkelTpls,
+      'WA Gateway RBAC & Gating ketat: STARTER ditolak 403, MEKANIK ditolak 403 di mutasi WA, OWNER GROWTH otomatis mendapat 5 template Bengkel',
+      `starter=${waStarterDeny.status}, mek=${mekWaDisc.status}/${mekWaSet.status}/${mekWaTpl.status}/${mekWaTest.status}, keys=${tplKeys.join(',')}`
+    );
+
+    // 10b. Auto-reset kuota bulanan (usedThisMonth=1000 pada bulan lalu otomatis reset ke 0 saat getTenantStatus)
+    const pastMonthDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    await prisma.tenantWhatsAppConfig.upsert({
+      where: { tenantId: regTenantId },
+      update: { usedThisMonth: 1000, monthlyQuota: 1000, lastResetQuotaAt: pastMonthDate },
+      create: { tenantId: regTenantId, usedThisMonth: 1000, monthlyQuota: 1000, lastResetQuotaAt: pastMonthDate, isAddonActive: true }
+    });
+    const waStatusReset = await apiRequest(baseUrl, 'GET', '/api/whatsapp/status', regToken);
+    assert(
+      waStatusReset.status === 200 && Number(waStatusReset.data?.data?.usedThisMonth) === 0,
+      'Kuota bulanan WA otomatis reset (1000 -> 0) saat pergantian bulan WIB',
+      `status=${waStatusReset.status}, used=${waStatusReset.data?.data?.usedThisMonth}`
+    );
+
+    // 10c. Custom template OIL_REMINDER dipakai oleh /send-oil-reminder (tanpa fallback Fonnte global) + signed public SPK URL ?t=
+    const customOilUpdate = await apiRequest(baseUrl, 'PUT', '/api/whatsapp/templates/OIL_REMINDER', regToken, {
+      templateBody: 'PROMO_OLI_BENGKEL_TEST: Halo {customerName}, unit {vehiclePlate} ({vehicleModel}) waktunya ganti oli di {storeName}!'
+    });
+    const regCust = await prisma.customer.create({
+      data: { tenantId: regTenantId, name: 'Pak Ridwan WA', phone: '081277778888', priceTier: 'UMUM' }
+    });
+    const regVeh = await prisma.vehicle.create({
+      data: { tenantId: regTenantId, customerId: regCust.id, plateNumber: 'DD 9999 WA', brand: 'Yamaha', model: 'NMAX 155', vehicleType: 'MOTOR' }
+    });
+    const regWoRes = await apiRequest(baseUrl, 'POST', '/api/bengkel/work-orders', regToken, {
+      customerId: regCust.id,
+      vehicleId: regVeh.id,
+      vehiclePlate: 'DD 9999 WA',
+      services: [{ serviceTypeId: regServices[0].id, qty: 1 }]
+    });
+    const oilSendRes = await apiRequest(baseUrl, 'POST', '/api/bengkel/vehicles/send-oil-reminder', regToken, {
+      vehiclePlate: 'DD 9999 WA',
+      intervalMonths: 2
+    });
+    const signedUrl = whatsAppTriggerService.buildSignedInvoiceUrl(
+      { id: regTenantId, slug: regSlug },
+      'spk',
+      regWoRes.data.spkNumber
+    );
+    const tokenParam = new URL(signedUrl).searchParams.get('t');
+    const pubSignedSpk = await apiRequest(
+      baseUrl,
+      'GET',
+      `/api/public/invoice/spk/${regWoRes.data.spkNumber}?t=${encodeURIComponent(tokenParam)}`,
+      null
+    );
+    assert(
+      customOilUpdate.status === 200 &&
+      oilSendRes.status === 200 &&
+      oilSendRes.data?.gatewaySent === false &&
+      String(oilSendRes.data?.message || '').includes('PROMO_OLI_BENGKEL_TEST') &&
+      pubSignedSpk.status === 200 &&
+      pubSignedSpk.data?.data?.customerPhone === '081277778888',
+      'OIL_REMINDER memakai template kustom tenant (0 fallback Fonnte) & signed {invoiceUrl}?t= valid membuka nota SPK penuh',
+      `tpl=${customOilUpdate.status}, oil=${oilSendRes.status}, gw=${oilSendRes.data?.gatewaySent}, pub=${pubSignedSpk.status}, phone=${pubSignedSpk.data?.data?.customerPhone}`
+    );
+
+    // 10d. POST /api/bengkel/invoices/:id/send-wa (B2B Invoice WA + IDOR 404 + auto DRAFT->SENT + VOID ditolak 400)
+    await apiRequest(baseUrl, 'PATCH', `/api/bengkel/work-orders/${regWoRes.data.id}/status`, regToken, { status: 'DONE' });
+    const regInvRes = await apiRequest(baseUrl, 'POST', '/api/bengkel/invoices', regToken, {
+      customerId: regCust.id,
+      billingName: 'PT Armada WA Sejahtera',
+      workOrderIds: [regWoRes.data.id]
+    });
+    const regInvId = regInvRes.data?.id;
+    const idorInvWa = await apiRequest(baseUrl, 'POST', `/api/bengkel/invoices/${regInvId}/send-wa`, tenantB.token, { phone: '081200001111' });
+    const okInvWa = await apiRequest(baseUrl, 'POST', `/api/bengkel/invoices/${regInvId}/send-wa`, regToken, {});
+    const invAfterWa = await prisma.workOrderInvoice.findUnique({ where: { id: regInvId } });
+    await apiRequest(baseUrl, 'PATCH', `/api/bengkel/invoices/${regInvId}/status`, regToken, { status: 'VOID' });
+    const voidInvWa = await apiRequest(baseUrl, 'POST', `/api/bengkel/invoices/${regInvId}/send-wa`, regToken, {});
+    assert(
+      regInvRes.status === 201 &&
+      idorInvWa.status === 404 &&
+      okInvWa.status === 200 &&
+      String(okInvWa.data?.waLink || '').startsWith('https://wa.me/6281277778888?text=') &&
+      String(okInvWa.data?.message || '').includes(regInvRes.data?.invoiceNumber) &&
+      invAfterWa?.status === 'SENT' &&
+      voidInvWa.status === 400,
+      'POST /invoices/:id/send-wa memblokir IDOR (404) & VOID (400), merender template B2B_INVOICE + waLink, & menaikkan DRAFT -> SENT',
+      `inv=${regInvRes.status}, idor=${idorInvWa.status}, ok=${okInvWa.status}, nextStatus=${invAfterWa?.status}, void=${voidInvWa.status}`
     );
   } catch (err) {
     failed++;

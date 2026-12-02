@@ -1,10 +1,11 @@
 import { Router, Request, Response } from 'express';
 import prisma from '../db';
-import { authenticateToken } from '../middlewares/authMiddleware';
+import { authenticateToken, requirePermission, AuthRequest } from '../middlewares/authMiddleware';
 import { requireFeature } from '../middlewares/featureMiddleware';
 import { TenantContext } from '../utils/tenantContext';
 import { whatsAppManager } from '../services/WhatsAppManager';
 import { whatsAppTemplateService } from '../services/WhatsAppTemplateService';
+import { AuditLogger } from '../services/AuditLogger';
 
 const router = Router();
 
@@ -12,13 +13,16 @@ const router = Router();
 router.use(authenticateToken);
 router.use(requireFeature('crm.whatsapp'));
 
+const resolveWaTenantId = (req: AuthRequest): string | null =>
+  TenantContext.getTenantId() || (req as any).tenantId || req.user?.tenantId || null;
+
 /**
  * GET /api/whatsapp/status
  * Ambil status koneksi, kuota, dan preferensi switch
  */
-router.get('/status', async (req: Request, res: Response) => {
+router.get('/status', requirePermission(['settings.view', 'settings.manage', 'crm.view', 'crm.manage']), async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = TenantContext.getTenantId();
+    const tenantId = resolveWaTenantId(req);
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context is missing' });
     }
@@ -33,16 +37,24 @@ router.get('/status', async (req: Request, res: Response) => {
 
 /**
  * POST /api/whatsapp/connect
- * Mulai proses koneksi dan hasilkan QR Code
+ * Mulai proses koneksi dan hasilkan QR Code (Hanya Owner / Admin / Manager berizin)
  */
-router.post('/connect', async (req: Request, res: Response) => {
+router.post('/connect', requirePermission(['settings.manage', 'crm.manage']), async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = TenantContext.getTenantId();
+    const tenantId = resolveWaTenantId(req);
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context is missing' });
     }
 
     const qrDataUrl = await whatsAppManager.initSession(tenantId, true);
+
+    AuditLogger.log({
+      tenantId,
+      action: 'WA_CONNECT_INITIATED',
+      resource: 'WHATSAPP',
+      description: 'Memulai pairing QR WhatsApp Gateway tenant',
+      severity: 'INFO'
+    }, req).catch(() => {});
 
     return res.json({
       success: true,
@@ -57,16 +69,25 @@ router.post('/connect', async (req: Request, res: Response) => {
 
 /**
  * POST /api/whatsapp/disconnect
- * Logout dan putus sesi WhatsApp tenant
+ * Logout dan putus sesi WhatsApp tenant (Hanya Owner / Admin / Manager berizin)
  */
-router.post('/disconnect', async (req: Request, res: Response) => {
+router.post('/disconnect', requirePermission(['settings.manage', 'crm.manage']), async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = TenantContext.getTenantId();
+    const tenantId = resolveWaTenantId(req);
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context is missing' });
     }
 
     await whatsAppManager.disconnectSession(tenantId);
+
+    AuditLogger.log({
+      tenantId,
+      action: 'WA_DISCONNECTED',
+      resource: 'WHATSAPP',
+      description: 'Memutus koneksi sesi WhatsApp Gateway tenant',
+      severity: 'WARNING'
+    }, req).catch(() => {});
+
     return res.json({ success: true, message: 'WhatsApp berhasil diputus' });
   } catch (error: any) {
     console.error('[WhatsApp Route] Error disconnecting session:', error);
@@ -78,9 +99,9 @@ router.post('/disconnect', async (req: Request, res: Response) => {
  * PUT /api/whatsapp/settings
  * Update trigger switches (autoSendReceipt, autoSendReminder)
  */
-router.put('/settings', async (req: Request, res: Response) => {
+router.put('/settings', requirePermission(['settings.manage', 'crm.manage']), async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = TenantContext.getTenantId();
+    const tenantId = resolveWaTenantId(req);
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context is missing' });
     }
@@ -112,9 +133,9 @@ router.put('/settings', async (req: Request, res: Response) => {
  * GET /api/whatsapp/templates
  * Ambil semua template pesan tenant
  */
-router.get('/templates', async (req: Request, res: Response) => {
+router.get('/templates', requirePermission(['settings.view', 'settings.manage', 'crm.view', 'crm.manage']), async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = TenantContext.getTenantId();
+    const tenantId = resolveWaTenantId(req);
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context is missing' });
     }
@@ -138,9 +159,9 @@ router.get('/templates', async (req: Request, res: Response) => {
  * PUT /api/whatsapp/templates/:triggerKey
  * Simpan perubahan redaksi template pesan
  */
-router.put('/templates/:triggerKey', async (req: Request, res: Response) => {
+router.put('/templates/:triggerKey', requirePermission(['settings.manage', 'crm.manage']), async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = TenantContext.getTenantId();
+    const tenantId = resolveWaTenantId(req);
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context is missing' });
     }
@@ -169,9 +190,9 @@ router.put('/templates/:triggerKey', async (req: Request, res: Response) => {
         }
       },
       data: {
-        ...(templateBody !== undefined ? { templateBody } : {}),
+        ...(templateBody !== undefined ? { templateBody: String(templateBody).slice(0, 3000) } : {}),
         ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
-        ...(title !== undefined ? { title } : {})
+        ...(title !== undefined ? { title: String(title).slice(0, 160) } : {})
       }
     });
 
@@ -186,9 +207,9 @@ router.put('/templates/:triggerKey', async (req: Request, res: Response) => {
  * POST /api/whatsapp/templates/reset
  * Reset semua template kembali ke standar bawaan vertikal
  */
-router.post('/templates/reset', async (req: Request, res: Response) => {
+router.post('/templates/reset', requirePermission(['settings.manage', 'crm.manage']), async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = TenantContext.getTenantId();
+    const tenantId = resolveWaTenantId(req);
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context is missing' });
     }
@@ -215,27 +236,36 @@ router.post('/templates/reset', async (req: Request, res: Response) => {
 
 /**
  * POST /api/whatsapp/test-send
- * Uji kirim pesan ke nomor tertentu
+ * Uji kirim pesan ke nomor tertentu (Hanya Owner / Admin / Manager berizin)
  */
-router.post('/test-send', async (req: Request, res: Response) => {
+router.post('/test-send', requirePermission(['settings.manage', 'crm.manage']), async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = TenantContext.getTenantId();
+    const tenantId = resolveWaTenantId(req);
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context is missing' });
     }
 
     const { recipientPhone, message } = req.body;
-    if (!recipientPhone || !message) {
+    if (!recipientPhone || !message || !String(message).trim()) {
       return res.status(400).json({ error: 'Nomor penerima dan pesan wajib diisi' });
     }
 
-    const result = await whatsAppManager.sendMessage(tenantId, recipientPhone, message, {
+    const cleanMessage = String(message).trim().slice(0, 2000);
+    const result = await whatsAppManager.sendMessage(tenantId, String(recipientPhone), cleanMessage, {
       triggerKey: 'TEST_MESSAGE'
     });
 
     if (!result.success) {
       return res.status(400).json({ error: result.error || 'Gagal mengirim pesan uji coba' });
     }
+
+    AuditLogger.log({
+      tenantId,
+      action: 'WA_TEST_MESSAGE_SENT',
+      resource: 'WHATSAPP',
+      description: `Uji kirim WA ke ${String(recipientPhone).slice(0, 6)}***`,
+      severity: 'INFO'
+    }, req).catch(() => {});
 
     return res.json({
       success: true,
@@ -252,9 +282,9 @@ router.post('/test-send', async (req: Request, res: Response) => {
  * GET /api/whatsapp/logs
  * Ambil log riwayat pengiriman pesan tenant
  */
-router.get('/logs', async (req: Request, res: Response) => {
+router.get('/logs', requirePermission(['settings.view', 'settings.manage', 'crm.view', 'crm.manage']), async (req: AuthRequest, res: Response) => {
   try {
-    const tenantId = TenantContext.getTenantId();
+    const tenantId = resolveWaTenantId(req);
     if (!tenantId) {
       return res.status(403).json({ error: 'Tenant context is missing' });
     }

@@ -17,11 +17,14 @@ import {
   ChevronRight,
   ShieldAlert,
   Car,
-  Ban
+  Ban,
+  MessageCircle
 } from 'lucide-react';
+import Swal from 'sweetalert2';
 import { usePOS } from '../../context/POSContext';
 import { toast, confirmAlert } from '../../utils/alert';
 import { generateWorkOrderInvoicePDF } from '../../utils/pdfGenerator';
+import { safeOpenExternalUrl } from '../../utils/htmlSanitizer';
 
 export const InvoiceManager: React.FC = () => {
   const { token, settings } = usePOS();
@@ -30,6 +33,7 @@ export const InvoiceManager: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'UNPAID' | 'PAID' | 'VOID'>('ALL');
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [sendingWaId, setSendingWaId] = useState<string | null>(null);
   const [creatingInvoice, setCreatingInvoice] = useState<boolean>(false);
 
   // Detail Modal / Printable View
@@ -208,6 +212,55 @@ export const InvoiceManager: React.FC = () => {
       toast('Terjadi kesalahan koneksi', 'error');
     } finally {
       setUpdatingStatusId(null);
+    }
+  };
+
+  // Kirim tagihan Invoice B2B / Fleet ke WhatsApp PIC (Gateway otomatis atau fallback wa.me)
+  const handleSendInvoiceWa = async (inv: any) => {
+    let targetPhone = String(inv.customer?.phone || '').trim();
+    if (targetPhone.startsWith('WALKIN-')) targetPhone = '';
+
+    if (!targetPhone) {
+      const promptRes = await Swal.fire({
+        title: `Kirim Invoice ${inv.invoiceNumber} via WA`,
+        text: `Masukkan nomor WhatsApp PIC untuk ${inv.billingName || inv.billedToName}:`,
+        input: 'tel',
+        inputPlaceholder: 'Contoh: 0812xxxxxxxx',
+        showCancelButton: true,
+        confirmButtonText: 'Kirim Tagihan WA',
+        cancelButtonText: 'Batal',
+        confirmButtonColor: '#059669'
+      });
+      if (!promptRes.isConfirmed || !promptRes.value) return;
+      targetPhone = String(promptRes.value).trim();
+    }
+
+    setSendingWaId(inv.id);
+    try {
+      const res = await fetch(`/api/bengkel/invoices/${inv.id}/send-wa`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ phone: targetPhone })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast(data.error || 'Gagal mengirim tagihan invoice via WhatsApp', 'error');
+        return;
+      }
+      if (data.gatewaySent) {
+        toast(`✅ Tagihan ${inv.invoiceNumber} berhasil dikirim via WhatsApp Gateway!`, 'success');
+      } else if (data.waLink) {
+        toast('Gateway WA belum terhubung — membuka WhatsApp Web langsung...', 'info');
+        safeOpenExternalUrl(data.waLink);
+      }
+      fetchInvoices();
+    } catch {
+      toast('Gagal menghubungi server', 'error');
+    } finally {
+      setSendingWaId(null);
     }
   };
 
@@ -477,6 +530,17 @@ export const InvoiceManager: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {!isVoid && (
+                        <button
+                          onClick={() => handleSendInvoiceWa(inv)}
+                          disabled={sendingWaId === inv.id}
+                          className="px-2.5 py-1.5 bg-green-50 hover:bg-green-100 text-green-700 font-bold text-xs rounded-lg border border-green-200 transition inline-flex items-center gap-1"
+                          title="Kirim Tagihan Invoice ke WhatsApp PIC"
+                        >
+                          <MessageCircle size={13} />
+                          {sendingWaId === inv.id ? '...' : 'WA'}
+                        </button>
+                      )}
                       {!isPaid && !isVoid && (
                         <>
                           <button
@@ -574,6 +638,17 @@ export const InvoiceManager: React.FC = () => {
                         </td>
                         <td className="p-4 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-2">
+                            {!isVoid && (
+                              <button
+                                onClick={() => handleSendInvoiceWa(inv)}
+                                disabled={sendingWaId === inv.id}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-green-50 hover:bg-green-100 text-green-700 font-bold text-xs rounded-lg border border-green-200 transition"
+                                title="Kirim Tagihan Invoice ke WhatsApp PIC"
+                              >
+                                <MessageCircle size={13} />
+                                {sendingWaId === inv.id ? 'Mengirim...' : 'Kirim WA'}
+                              </button>
+                            )}
                             {!isPaid && !isVoid && (
                               <>
                                 <button

@@ -18,6 +18,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { POSContext } from '../../context/POSContext';
+import { useVertical } from '../../context/VerticalContext';
 import { toast, confirmAlert } from '../../utils/alert';
 
 interface WhatsAppStatus {
@@ -53,6 +54,7 @@ interface WhatsAppLog {
 
 export const SettingsWhatsAppGateway: React.FC = () => {
   const posContext = useContext(POSContext);
+  const { isBengkel, isLaundry, isRental, isRetail } = useVertical();
   const token = posContext?.token;
 
   const [loading, setLoading] = useState(false);
@@ -361,24 +363,37 @@ export const SettingsWhatsAppGateway: React.FC = () => {
 
   const activeTemplateObj = templates.find(t => t.triggerKey === selectedTemplateKey);
 
-  // Live WhatsApp preview parser
+  // Live WhatsApp preview parser (Sadar-Vertikal)
   const renderPreviewText = (text: string) => {
-    let sample = text
-      .split('{storeName}').join(posContext?.settings?.storeName || 'Kedai Kami')
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://codenusa.id';
+    const defaultStore = isBengkel ? 'Bengkel Motor Anda' : isLaundry ? 'Outlet Laundry Anda' : isRental ? 'Sanggar Busana Anda' : 'Outlet Anda';
+    const sample = text
+      .split('{storeName}').join(posContext?.settings?.storeName || defaultStore)
       .split('{customerName}').join('Budi Santoso')
-      .split('{orderNumber}').join('ORD-2026-0042')
-      .split('{totalAmount}').join('Rp 68.000')
-      .split('{paymentMethod}').join('QRIS Mandiri')
-      .split('{invoiceUrl}').join(`${typeof window !== 'undefined' ? window.location.origin : 'https://codenusa.id'}/invoice/order/ORD-2026-0042`)
-      .split('{orderItems}').join('• Ramen Spesial x2 = Rp 50.000\n• Ocha Dingin x2 = Rp 18.000')
+      .split('{orderNumber}').join(isBengkel ? 'SPK-2026-0012' : 'ORD-2026-0042')
+      .split('{totalAmount}').join(isBengkel ? 'Rp 185.000' : 'Rp 68.000')
+      .split('{paymentMethod}').join('QRIS')
+      .split('{invoiceUrl}').join(isBengkel ? `${origin}/invoice/spk/SPK-2026-0012?t=demo` : `${origin}/invoice/order/ORD-2026-0042?t=demo`)
+      .split('{orderItems}').join(
+        isBengkel
+          ? '• [Jasa] Servis CVT & Tune Up x1 = Rp 65.000\n• [Part] Oli MPX2 0.8L x1 = Rp 55.000\n• [Part] Kampas Rem Depan x1 = Rp 65.000'
+          : '• Ramen Spesial x2 = Rp 50.000\n• Ocha Dingin x2 = Rp 18.000'
+      )
       .split('{tableName}').join('Meja 04')
       .split('{reservationDate}').join('30/09/2026')
       .split('{reservationTime}').join('19:30')
       .split('{pax}').join('4')
       .split('{vehiclePlate}').join('B 1234 XYZ')
       .split('{vehicleModel}').join('Honda Vario 160')
-      .split('{workOrderNumber}').join('SPK-202609-0012')
+      .split('{workOrderNumber}').join('SPK-2026-0012')
       .split('{mechanicName}').join('Mas Agus')
+      .split('{complaint}').join('Tarikan brebet & ganti oli rutin')
+      .split('{warrantyNote}').join(posContext?.settings?.receiptFooter || 'Garansi servis berlaku 7 hari kerja dengan membawa nota ini.')
+      .split('{lastServiceDate}').join('15 Oktober 2026')
+      .split('{intervalMonths}').join('2')
+      .split('{invoiceNumber}').join('INV-2026-0008')
+      .split('{dueDate}').join('15 Desember 2026')
+      .split('{spkList}').join('• SPK-2026-0010 (B 9120 KJA) — Rp 245.000\n• SPK-2026-0012 (B 1234 XYZ) — Rp 185.000')
       .split('{rackNumber}').join('A-02')
       .split('{weightKg}').join('4.5 Kg')
       .split('{perfume}').join('Lavender Premium')
@@ -392,25 +407,73 @@ export const SettingsWhatsAppGateway: React.FC = () => {
     return sample;
   };
 
-  const availableVariables = [
-    { tag: '{storeName}', label: 'Nama Toko' },
-    { tag: '{customerName}', label: 'Nama Pelanggan' },
-    { tag: '{orderNumber}', label: 'No. Nota / SPK' },
-    { tag: '{totalAmount}', label: 'Total Bayar' },
-    { tag: '{paymentMethod}', label: 'Metode Bayar' },
-    { tag: '{orderItems}', label: 'Daftar Menu' },
-    { tag: '{invoiceUrl}', label: 'Link Struk Online' },
-    { tag: '{tableName}', label: 'Nomor Meja' },
-    { tag: '{vehiclePlate}', label: 'Plat Nomor' },
-    { tag: '{vehicleModel}', label: 'Model Motor/Mobil' },
-    { tag: '{rackNumber}', label: 'Rak Cucian' },
-    { tag: '{attireSummary}', label: 'Koleksi Busana Adat' },
-    { tag: '{pickupDate}', label: 'Jadwal Ambil/Fitting' },
-    { tag: '{returnDeadline}', label: 'Batas Pengembalian' },
-    { tag: '{depositAmount}', label: 'Uang Jaminan/Deposit' },
-    { tag: '{daysLate}', label: 'Hari Terlambat' },
-    { tag: '{estimatedLateFee}', label: 'Estimasi Denda' }
-  ];
+  const availableVariables = isBengkel
+    ? [
+        { tag: '{storeName}', label: 'Nama Bengkel' },
+        { tag: '{customerName}', label: 'Nama Pelanggan' },
+        { tag: '{workOrderNumber}', label: 'No. SPK' },
+        { tag: '{vehiclePlate}', label: 'Plat Nomor' },
+        { tag: '{vehicleModel}', label: 'Merek / Model Unit' },
+        { tag: '{mechanicName}', label: 'Nama Mekanik' },
+        { tag: '{complaint}', label: 'Keluhan Servis' },
+        { tag: '{orderItems}', label: 'Rincian Jasa & Part' },
+        { tag: '{totalAmount}', label: 'Total Biaya' },
+        { tag: '{paymentMethod}', label: 'Metode Bayar' },
+        { tag: '{warrantyNote}', label: 'Klausul Garansi' },
+        { tag: '{invoiceUrl}', label: 'Link Nota SPK Digital' },
+        { tag: '{lastServiceDate}', label: 'Tgl Servis Terakhir' },
+        { tag: '{intervalMonths}', label: 'Siklus Oli (Bulan)' },
+        { tag: '{invoiceNumber}', label: 'No. Invoice B2B' },
+        { tag: '{dueDate}', label: 'Jatuh Tempo B2B' },
+        { tag: '{spkList}', label: 'Daftar SPK B2B' }
+      ]
+    : isLaundry
+    ? [
+        { tag: '{storeName}', label: 'Nama Laundry' },
+        { tag: '{customerName}', label: 'Nama Pelanggan' },
+        { tag: '{orderNumber}', label: 'No. Nota' },
+        { tag: '{weightKg}', label: 'Berat / Jumlah' },
+        { tag: '{perfume}', label: 'Parfum' },
+        { tag: '{rackNumber}', label: 'Rak Cucian' },
+        { tag: '{totalAmount}', label: 'Total Bayar' },
+        { tag: '{invoiceUrl}', label: 'Link Nota Digital' }
+      ]
+    : isRental
+    ? [
+        { tag: '{storeName}', label: 'Nama Sanggar' },
+        { tag: '{customerName}', label: 'Nama Penyewa' },
+        { tag: '{orderNumber}', label: 'No. Kontrak' },
+        { tag: '{attireSummary}', label: 'Koleksi Busana' },
+        { tag: '{pickupDate}', label: 'Jadwal Ambil/Fitting' },
+        { tag: '{returnDeadline}', label: 'Batas Kembali' },
+        { tag: '{depositAmount}', label: 'Uang Jaminan' },
+        { tag: '{daysLate}', label: 'Hari Terlambat' },
+        { tag: '{estimatedLateFee}', label: 'Estimasi Denda' },
+        { tag: '{invoiceUrl}', label: 'Link Nota Digital' }
+      ]
+    : isRetail
+    ? [
+        { tag: '{storeName}', label: 'Nama Toko' },
+        { tag: '{customerName}', label: 'Nama Pelanggan' },
+        { tag: '{orderNumber}', label: 'No. Transaksi' },
+        { tag: '{orderItems}', label: 'Daftar Barang' },
+        { tag: '{totalAmount}', label: 'Total Bayar' },
+        { tag: '{paymentMethod}', label: 'Metode Bayar' },
+        { tag: '{invoiceUrl}', label: 'Link Nota Digital' }
+      ]
+    : [
+        { tag: '{storeName}', label: 'Nama Kafe' },
+        { tag: '{customerName}', label: 'Nama Pelanggan' },
+        { tag: '{orderNumber}', label: 'No. Nota' },
+        { tag: '{totalAmount}', label: 'Total Bayar' },
+        { tag: '{paymentMethod}', label: 'Metode Bayar' },
+        { tag: '{orderItems}', label: 'Daftar Menu' },
+        { tag: '{invoiceUrl}', label: 'Link Struk Online' },
+        { tag: '{tableName}', label: 'Nomor Meja' },
+        { tag: '{reservationDate}', label: 'Tanggal Reservasi' },
+        { tag: '{reservationTime}', label: 'Jam Reservasi' },
+        { tag: '{pax}', label: 'Jumlah Tamu' }
+      ];
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -609,9 +672,13 @@ export const SettingsWhatsAppGateway: React.FC = () => {
                 
                 <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50/70 border border-slate-200/70">
                   <div className="space-y-0.5 pr-4">
-                    <div className="text-xs font-bold text-slate-800">Kirim e-Receipt Nota Otomatis</div>
+                    <div className="text-xs font-bold text-slate-800">
+                      {isBengkel ? 'Kirim e-Receipt & Garansi Servis Otomatis (SPK Lunas)' : 'Kirim e-Receipt Nota Otomatis'}
+                    </div>
                     <div className="text-[11px] text-slate-500">
-                      Otomatis kirim struk digital sesaat setelah kasir menyelesaikan transaksi jika nomor HP pembeli terisi.
+                      {isBengkel
+                        ? 'Otomatis kirim struk digital, rincian jasa/sparepart, klausul garansi, & link nota SPK sesaat setelah pembayaran selesai.'
+                        : 'Otomatis kirim struk digital sesaat setelah kasir menyelesaikan transaksi jika nomor HP pembeli terisi.'}
                     </div>
                   </div>
                   <input
@@ -624,9 +691,15 @@ export const SettingsWhatsAppGateway: React.FC = () => {
 
                 <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50/70 border border-slate-200/70">
                   <div className="space-y-0.5 pr-4">
-                    <div className="text-xs font-bold text-slate-800">Kirim Notifikasi SPK / Reservasi / Cucian Selesai</div>
+                    <div className="text-xs font-bold text-slate-800">
+                      {isBengkel
+                        ? 'Kirim Notifikasi SPK Masuk, Unit Selesai & Pengingat Ganti Oli Otomatis'
+                        : 'Kirim Notifikasi SPK / Reservasi / Cucian Selesai'}
+                    </div>
                     <div className="text-[11px] text-slate-500">
-                      Kirim pesan pengingat booking meja, estimasi SPK bengkel, atau pakaian laundry siap ambil di rak.
+                      {isBengkel
+                        ? 'Otomatis kabari pelanggan saat SPK dibuat, saat unit selesai diservis (siap ambil), serta pengingat ganti oli rutin setiap 2 bulan (08:00–18:59 WIB).'
+                        : 'Kirim pesan pengingat booking meja, estimasi SPK bengkel, atau pakaian laundry siap ambil di rak.'}
                     </div>
                   </div>
                   <input

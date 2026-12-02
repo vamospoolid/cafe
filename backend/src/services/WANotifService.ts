@@ -1,6 +1,7 @@
 import prisma from '../db';
 import { whatsAppManager } from './WhatsAppManager';
 import { whatsAppTemplateService } from './WhatsAppTemplateService';
+import { featureService } from './FeatureService';
 
 interface SPKNotificationPayload {
   tenantId: string;
@@ -29,7 +30,10 @@ export class WANotifService {
   }
 
   /**
-   * Mengirim pesan dengan memprioritaskan Gateway Baileys mandiri tenant, lalu fallback ke Fonnte
+   * Mengirim pesan strictly melalui Gateway Baileys mandiri milik tenant (100% terisolasi per tenant).
+   * Fallback Fonnte global DINONAKTIFKAN secara default pada SaaS multi-tenant agar:
+   * 1) Tidak terjadi kebocoran identitas nomor WA antar tenant/platform,
+   * 2) Tidak membypass kuota bulanan, audit WhatsAppLog, maupun gating paket crm.whatsapp.
    */
   private static async sendTenantOrFonnte(
     tenantId: string,
@@ -39,6 +43,11 @@ export class WANotifService {
     referenceId?: string
   ): Promise<boolean> {
     try {
+      const hasWaFeature = await featureService.isEnabled(tenantId, 'crm.whatsapp');
+      if (!hasWaFeature) {
+        return false;
+      }
+
       // 1. Cek sesi Baileys tenant mandiri
       const waStatus = await whatsAppManager.getTenantStatus(tenantId);
       if (waStatus.status === 'CONNECTED') {
@@ -52,11 +61,14 @@ export class WANotifService {
         }
       }
     } catch (e: any) {
-      console.warn(`[WANotifService] Baileys tenant send error, mencoba fallback:`, e.message);
+      console.warn(`[WANotifService] Baileys tenant send error:`, e.message);
     }
 
-    // 2. Fallback ke Fonnte jika Baileys belum terhubung
-    return this.sendFonnteMessage(phone, message);
+    // 2. Legacy Fonnte fallback HANYA jika eksplisit diaktifkan via env (standalone non-SaaS)
+    if (process.env.ALLOW_LEGACY_FONNTE_FALLBACK === 'true') {
+      return this.sendFonnteMessage(phone, message);
+    }
+    return false;
   }
 
   /**

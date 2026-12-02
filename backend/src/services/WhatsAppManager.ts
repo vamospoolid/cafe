@@ -10,6 +10,7 @@ import pino from 'pino';
 import path from 'path';
 import fs from 'fs';
 import prisma from '../db';
+import { featureService } from './FeatureService';
 
 export interface SendMessageOptions {
   triggerKey?: string;
@@ -66,6 +67,30 @@ export class WhatsAppManager {
   }
 
   /**
+   * Auto-reset kuota bulanan (usedThisMonth -> 0) ketika bulan kalender WIB (Asia/Jakarta) berganti
+   */
+  private getYearMonthWib(date: Date): string {
+    const wib = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+    return `${wib.getUTCFullYear()}-${String(wib.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+
+  private async ensureMonthlyQuotaFresh<T extends { lastResetQuotaAt?: Date | null }>(tenantId: string, config: T): Promise<T> {
+    const now = new Date();
+    const lastReset = config.lastResetQuotaAt ? new Date(config.lastResetQuotaAt) : new Date(0);
+    if (this.getYearMonthWib(lastReset) !== this.getYearMonthWib(now)) {
+      const updated = await prisma.tenantWhatsAppConfig.update({
+        where: { tenantId },
+        data: {
+          usedThisMonth: 0,
+          lastResetQuotaAt: now
+        }
+      });
+      return updated as unknown as T;
+    }
+    return config;
+  }
+
+  /**
    * Ambil status konfigurasi dan koneksi tenant dari database & memory
    */
   public async getTenantStatus(tenantId: string) {
@@ -80,9 +105,12 @@ export class WhatsAppManager {
           status: 'DISCONNECTED',
           monthlyQuota: 1000,
           usedThisMonth: 0,
+          lastResetQuotaAt: new Date(),
           isAddonActive: true
         }
       });
+    } else {
+      config = await this.ensureMonthlyQuotaFresh(tenantId, config);
     }
 
     const sock = this.sessions.get(tenantId);
@@ -353,10 +381,19 @@ export class WhatsAppManager {
       return { success: false, error: 'Nomor telepon tidak valid' };
     }
 
-    // 1. Cek Kuota Tenant
-    const config = await prisma.tenantWhatsAppConfig.findUnique({
+    // 0. Validasi fitur paket crm.whatsapp (fail-closed)
+    const waFeatureActive = await featureService.isEnabled(tenantId, 'crm.whatsapp');
+    if (!waFeatureActive) {
+      return { success: false, error: 'Fitur WhatsApp Gateway hanya tersedia pada paket Growth ke atas.' };
+    }
+
+    // 1. Cek & auto-reset Kuota Bulanan Tenant
+    let config = await prisma.tenantWhatsAppConfig.findUnique({
       where: { tenantId }
     });
+    if (config) {
+      config = await this.ensureMonthlyQuotaFresh(tenantId, config);
+    }
 
     if (config && config.usedThisMonth >= config.monthlyQuota) {
       const log = await prisma.whatsAppLog.create({

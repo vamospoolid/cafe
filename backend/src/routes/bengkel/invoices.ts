@@ -3,6 +3,7 @@ import prisma from '../../db';
 import { AuthRequest, requirePermission } from '../../middlewares/authMiddleware';
 import { AuditLogger } from '../../services/AuditLogger';
 import { isBengkelSupervisor, applyWorkOrderCommissions } from '../../utils/bengkelPricing';
+import { whatsAppTriggerService } from '../../services/WhatsAppTriggerService';
 
 const router = Router();
 
@@ -408,6 +409,54 @@ router.patch('/:id/status', requirePermission(['pos.create', 'cashflow.manage', 
     res.status(error.statusCode || 500).json({ error: error.message || 'Gagal memperbarui status invoice', code: error.code });
   }
 });
+
+// POST /api/bengkel/invoices/:id/send-wa (Kirim tagihan Invoice B2B / Fleet ke WhatsApp PIC)
+router.post(
+  '/:id/send-wa',
+  requirePermission(['pos.create', 'crm.manage', 'finance.view']),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      if (!tenantId) {
+        return res.status(400).json({ error: 'Tenant context tidak tersedia', code: 'MISSING_TENANT_CONTEXT' });
+      }
+      const id = String(req.params.id || '').trim();
+      const { phone } = req.body || {};
+
+      const dispatch = await whatsAppTriggerService.triggerB2BInvoice(id, tenantId, phone);
+
+      // Jika invoice masih berstatus DRAFT, otomatis naikkan ke SENT setelah dikirim tagihannya
+      await prisma.workOrderInvoice.updateMany({
+        where: { id, tenantId, status: 'DRAFT' },
+        data: { status: 'SENT' }
+      });
+
+      AuditLogger.log({
+        tenantId,
+        action: 'BENGKEL_INVOICE_WA_SENT',
+        resource: 'WORK_ORDER_INVOICE',
+        resourceId: dispatch.invoiceNumber,
+        description: `Tagihan Invoice B2B ${dispatch.invoiceNumber} dikirim ke WhatsApp ${dispatch.cleanPhone} (gateway=${dispatch.sent})`,
+        severity: 'INFO'
+      }, req).catch(() => {});
+
+      res.json({
+        success: true,
+        gatewaySent: dispatch.sent,
+        message: dispatch.message,
+        phone: dispatch.phone,
+        cleanPhone: dispatch.cleanPhone,
+        waLink: dispatch.waLink,
+        invoiceNumber: dispatch.invoiceNumber
+      });
+    } catch (error: any) {
+      console.error('Error sending B2B invoice via WA:', error);
+      res.status(error.statusCode || 500).json({
+        error: error.message || 'Gagal mengirim tagihan Invoice B2B via WhatsApp'
+      });
+    }
+  }
+);
 
 /**
  * Background Automation: Periksa invoice terkirim yang melewati dueDate -> OVERDUE (bukan DRAFT!)

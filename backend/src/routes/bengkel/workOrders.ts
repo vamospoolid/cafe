@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import prisma from '../../db';
 import { AuthRequest, requirePermission } from '../../middlewares/authMiddleware';
-import { WANotifService } from '../../services/WANotifService';
+import { whatsAppTriggerService } from '../../services/WhatsAppTriggerService';
 import { AuditLogger } from '../../services/AuditLogger';
 import { getLocalDateRange, getCustomDateRange } from '../../utils/dateHelper';
 import {
@@ -639,27 +639,10 @@ router.post('/', requirePermission('pos.create'), async (req: AuthRequest, res: 
       status: createdWorkOrder.status
     });
 
-    // Jangan kirim spam WA ke nomor walk-in sintetis (WALKIN-...)
+    // Kirim WA tanda terima SPK via WhatsAppTriggerService (memakai template SPK_CREATED tenant & hormati switch autoSendReminder)
     const custPhone = createdWorkOrder.customer?.phone;
-    const custName = createdWorkOrder.customer?.name || 'Pelanggan';
     if (custPhone && !custPhone.startsWith('WALKIN-')) {
-      WANotifService.sendSPKReceived({
-        tenantId,
-        customerName: custName,
-        customerPhone: custPhone,
-        spkNumber: createdWorkOrder.spkNumber,
-        vehiclePlate: createdWorkOrder.vehiclePlate || '',
-        vehicleBrand: createdWorkOrder.vehicleBrand || undefined,
-        vehicleModel: createdWorkOrder.vehicleModel || undefined,
-        complaint: createdWorkOrder.complaint || undefined
-      }).then((sent) => {
-        if (sent) {
-          prisma.workOrder.updateMany({
-            where: { id: createdWorkOrder.id, tenantId },
-            data: { notifReceivedSent: true }
-          }).catch(console.error);
-        }
-      }).catch(console.error);
+      whatsAppTriggerService.triggerWorkOrderCreated(createdWorkOrder.id, tenantId).catch(console.error);
     }
 
     const canSeeCost = isBengkelSupervisor(req.user) || userHasAnyPermission(req.user, ['reports.view', 'products.manage']);
@@ -972,23 +955,8 @@ router.patch('/:id/status', requirePermission(['bengkel.spk.work', 'pos.create',
     });
 
     const existingCustPhone = prevCustomer?.phone;
-    const existingCustName = prevCustomer?.name || 'Pelanggan';
     if (status === 'DONE' && existingCustPhone && !existingCustPhone.startsWith('WALKIN-') && !prevNotifDoneSent) {
-      WANotifService.sendSPKDone({
-        tenantId,
-        customerName: existingCustName,
-        customerPhone: existingCustPhone,
-        spkNumber: updated.spkNumber,
-        vehiclePlate: updated.vehiclePlate || '',
-        totalAmount: updated.totalAmount
-      }).then((sent) => {
-        if (sent) {
-          prisma.workOrder.updateMany({
-            where: { id: updated.id, tenantId },
-            data: { notifDoneSent: true }
-          }).catch(console.error);
-        }
-      }).catch(console.error);
+      whatsAppTriggerService.triggerWorkOrderDone(updated.id, tenantId).catch(console.error);
     }
 
     const canSeeCost = isBengkelSupervisor(req.user) || userHasAnyPermission(req.user, ['reports.view', 'products.manage']);
@@ -1771,6 +1739,12 @@ router.post('/:id/pay', requirePermission('pos.create'), async (req: AuthRequest
       spkNumber: result.workOrder.spkNumber,
       status: result.workOrder.status
     });
+
+    // Kirim e-Receipt & Garansi Servis otomatis via WA Gateway tenant (memakai template SPK_PAID & switch autoSendReceipt)
+    const paidCustPhone = result.workOrder.customer?.phone;
+    if (paidCustPhone && !paidCustPhone.startsWith('WALKIN-')) {
+      whatsAppTriggerService.triggerWorkOrderPaid(result.workOrder.id, tenantId, pmUpper).catch(console.error);
+    }
 
     const canSeeCost = isBengkelSupervisor(req.user) || userHasAnyPermission(req.user, ['reports.view', 'products.manage']);
     res.json({

@@ -609,6 +609,7 @@ import { runBengkelInvoiceOverdueCheck } from './routes/bengkel/invoices';
 import { subscriptionCronService } from './services/SubscriptionCronService';
 import { backupCronService } from './services/BackupCronService';
 import { rentalReminderCronService } from './services/RentalReminderCronService';
+import { bengkelOilReminderCronService } from './services/BengkelOilReminderCronService';
 import { StandaloneConfig } from './utils/standaloneConfig';
 import { LocalMigrationService } from './services/LocalMigrationService';
 
@@ -686,6 +687,12 @@ if (require.main === module) {
           await rentalReminderCronService.runRentalReminderCycle();
         } catch (e) {
           console.error('[RentalReminderCron Periodic Error]', e);
+        }
+
+        try {
+          await bengkelOilReminderCronService.runOilReminderCycle();
+        } catch (e) {
+          console.error('[BengkelOilReminderCron Periodic Error]', e);
         }
 
         try {

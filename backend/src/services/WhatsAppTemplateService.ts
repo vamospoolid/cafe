@@ -20,6 +20,13 @@ export interface TemplateContext {
   vehicleModel?: string;
   workOrderNumber?: string;
   mechanicName?: string;
+  complaint?: string;
+  warrantyNote?: string;
+  lastServiceDate?: string;
+  intervalMonths?: string | number;
+  invoiceNumber?: string;
+  dueDate?: string;
+  spkList?: string;
   rackNumber?: string;
   weightKg?: string | number;
   perfume?: string;
@@ -85,34 +92,65 @@ export const DEFAULT_TEMPLATES_BY_VERTICAL: Record<
     {
       triggerKey: 'SPK_CREATED',
       title: 'Penerimaan Servis / SPK Masuk',
-      variables: ['{storeName}', '{customerName}', '{workOrderNumber}', '{vehiclePlate}', '{vehicleModel}', '{mechanicName}'],
+      variables: ['{storeName}', '{customerName}', '{workOrderNumber}', '{vehiclePlate}', '{vehicleModel}', '{mechanicName}', '{complaint}'],
       templateBody:
         `Halo Bpk/Ibu *{customerName}*,\n` +
         `Kendaraan Anda telah kami terima untuk servis di *{storeName}*. 🔧\n\n` +
         `No. SPK: *#{workOrderNumber}*\n` +
         `Unit: *{vehicleModel}* ({vehiclePlate})\n` +
-        `Mekanik: *{mechanicName}*\n\n` +
-        `Tim mekanik kami sedang melakukan inspeksi awal. Kami akan mengabari estimasi biaya dan pengerjaan selanjutnya. Terima kasih!`
+        `Mekanik: *{mechanicName}*\n` +
+        `Keluhan: _{complaint}_\n\n` +
+        `Tim mekanik kami sedang menangani kendaraan Anda. Kami akan mengabari kembali saat pengerjaan selesai. Terima kasih!`
     },
     {
       triggerKey: 'SPK_DONE',
       title: 'Unit Selesai & Siap Diambil',
-      variables: ['{storeName}', '{customerName}', '{vehiclePlate}', '{vehicleModel}', '{totalAmount}', '{invoiceUrl}'],
+      variables: ['{storeName}', '{customerName}', '{workOrderNumber}', '{vehiclePlate}', '{vehicleModel}', '{totalAmount}', '{invoiceUrl}'],
       templateBody:
         `Kabar baik Bpk/Ibu *{customerName}*! 🛵🚗\n` +
-        `Pengerjaan servis kendaraan Anda (*{vehicleModel}* - {vehiclePlate}) di *{storeName}* telah *SELESAI* dan siap diambil.\n\n` +
+        `Pengerjaan servis kendaraan Anda (*{vehicleModel}* - {vehiclePlate}) dengan No. SPK *#{workOrderNumber}* di *{storeName}* telah *SELESAI* dan siap diambil.\n\n` +
         `Total Biaya: *{totalAmount}*\n` +
-        `Rincian Invoice & Garansi:\n{invoiceUrl}\n\n` +
+        `Rincian Nota & Garansi Digital:\n{invoiceUrl}\n\n` +
         `Silakan ambil kendaraan pada jam operasional kami. Terima kasih atas kepercayaannya!`
+    },
+    {
+      triggerKey: 'SPK_PAID',
+      title: 'Struk Lunas & Garansi Servis (e-Receipt)',
+      variables: ['{storeName}', '{customerName}', '{workOrderNumber}', '{vehiclePlate}', '{vehicleModel}', '{orderItems}', '{totalAmount}', '{paymentMethod}', '{warrantyNote}', '{invoiceUrl}'],
+      templateBody:
+        `Terima kasih Bpk/Ibu *{customerName}* atas pembayaran servis di *{storeName}*! ✅\n\n` +
+        `📋 *Struk Digital SPK #{workOrderNumber}*\n` +
+        `• Kendaraan: *{vehicleModel}* ({vehiclePlate})\n` +
+        `• Metode Bayar: *{paymentMethod}*\n\n` +
+        `Rincian Jasa & Sparepart:\n{orderItems}\n\n` +
+        `*Total Tagihan: {totalAmount}*\n` +
+        `🛡️ {warrantyNote}\n\n` +
+        `Nota Digital Resmi:\n{invoiceUrl}\n\n` +
+        `Semoga perjalanan Anda aman & nyaman!`
     },
     {
       triggerKey: 'OIL_REMINDER',
       title: 'Pengingat Ganti Oli Berkala',
-      variables: ['{storeName}', '{customerName}', '{vehiclePlate}', '{vehicleModel}'],
+      variables: ['{storeName}', '{customerName}', '{vehiclePlate}', '{vehicleModel}', '{lastServiceDate}', '{intervalMonths}'],
       templateBody:
-        `Halo Bpk/Ibu *{customerName}*,\n` +
-        `Waktunya servis berkala untuk *{vehicleModel}* ({vehiclePlate}) Anda di *{storeName}*! 🛠️\n\n` +
-        `Jaga performa mesin tetap prima dan hemat BBM dengan ganti oli tepat waktu. Dapatkan gratis cek 10 titik kendaraan hari ini. Ditunggu kedatangannya!`
+        `Halo Bpk/Ibu *{customerName}*, salam dari *{storeName}*! 🛠️\n\n` +
+        `Kendaraan Anda *{vehicleModel}* ({vehiclePlate}) sudah waktunya *Ganti Oli & Servis Berkala*.\n` +
+        `• Servis Terakhir: *{lastServiceDate}*\n` +
+        `• Rekomendasi Rutin: setiap *{intervalMonths} Bulan*\n\n` +
+        `Jaga performa mesin tetap prima dan hemat BBM dengan ganti oli tepat waktu. Balas pesan ini untuk booking antrean servis hari ini!`
+    },
+    {
+      triggerKey: 'B2B_INVOICE',
+      title: 'Tagihan Invoice B2B / Fleet Korporat',
+      variables: ['{storeName}', '{customerName}', '{invoiceNumber}', '{totalAmount}', '{dueDate}', '{spkList}'],
+      templateBody:
+        `Yth. *{customerName}*,\n` +
+        `Berikut informasi tagihan Invoice Servis Armada dari *{storeName}*:\n\n` +
+        `• No. Invoice: *#{invoiceNumber}*\n` +
+        `• Total Tagihan: *{totalAmount}*\n` +
+        `• Jatuh Tempo: *{dueDate}*\n\n` +
+        `Rincian SPK:\n{spkList}\n\n` +
+        `Mohon konfirmasi bukti transfer jika pembayaran telah dilakukan. Terima kasih atas kerja samanya!`
     }
   ],
   RETAIL: [
@@ -256,16 +294,41 @@ export class WhatsAppTemplateService {
   }
 
   /**
-   * Mengambil semua template tenant. Jika belum ada, otomatis inisialisasi default sesuai vertikal toko.
+   * Mengambil semua template tenant. Otomatis memastikan seluruh triggerKey default vertikal tersedia
+   * secara idempoten (tanpa menimpa redaksi template yang sudah dikustomisasi tenant).
    */
   public async getTemplatesForTenant(tenantId: string, vertical = 'CAFE') {
+    const targetVertical = vertical.toUpperCase();
+    const defaults = DEFAULT_TEMPLATES_BY_VERTICAL[targetVertical] || DEFAULT_TEMPLATES_BY_VERTICAL['CAFE'];
+
     let templates = await prisma.whatsAppTemplate.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'asc' }
     });
 
-    if (templates.length === 0) {
-      await this.seedDefaultTemplates(tenantId, vertical);
+    const existingKeys = new Set(templates.map(t => t.triggerKey));
+    const missingDefaults = defaults.filter(d => !existingKeys.has(d.triggerKey));
+
+    if (missingDefaults.length > 0) {
+      for (const t of missingDefaults) {
+        await prisma.whatsAppTemplate.upsert({
+          where: {
+            tenantId_triggerKey: {
+              tenantId,
+              triggerKey: t.triggerKey
+            }
+          },
+          update: {},
+          create: {
+            tenantId,
+            triggerKey: t.triggerKey,
+            title: t.title,
+            templateBody: t.templateBody,
+            vertical: targetVertical,
+            isActive: true
+          }
+        });
+      }
       templates = await prisma.whatsAppTemplate.findMany({
         where: { tenantId },
         orderBy: { createdAt: 'asc' }
@@ -364,6 +427,13 @@ export class WhatsAppTemplateService {
       '{vehicleModel}': ctx.vehicleModel || '-',
       '{workOrderNumber}': ctx.workOrderNumber || '-',
       '{mechanicName}': ctx.mechanicName || 'Mekanik',
+      '{complaint}': ctx.complaint || 'Servis rutin / pengecekan',
+      '{warrantyNote}': ctx.warrantyNote || 'Garansi servis berlaku sesuai ketentuan nota.',
+      '{lastServiceDate}': ctx.lastServiceDate || '-',
+      '{intervalMonths}': String(ctx.intervalMonths || '2'),
+      '{invoiceNumber}': ctx.invoiceNumber || '-',
+      '{dueDate}': ctx.dueDate || '-',
+      '{spkList}': ctx.spkList || '-',
       '{rackNumber}': ctx.rackNumber || '-',
       '{weightKg}': String(ctx.weightKg || '-'),
       '{perfume}': ctx.perfume || 'Reguler',

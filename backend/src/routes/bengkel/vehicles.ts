@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import prisma from '../../db';
 import { AuthRequest, requirePermission } from '../../middlewares/authMiddleware';
-import { WANotifService } from '../../services/WANotifService';
+import { whatsAppTriggerService } from '../../services/WhatsAppTriggerService';
 import { AuditLogger } from '../../services/AuditLogger';
 
 const router = Router();
@@ -532,33 +532,10 @@ router.post(
       const lastWO = vehicle?.workOrders?.[0] || fallbackWO || null;
       const lastDate = lastWO ? lastWO.createdAt.toISOString() : new Date().toISOString();
 
-      const tenant = await prisma.tenant.findUnique({
-        where: { id: tenantId },
-        select: { name: true }
-      });
-      const bengkelName = tenant?.name || 'Bengkel Kami';
       const vehicleBrand = vehicle?.brand || fallbackWO?.vehicleBrand || '';
       const vehicleModel = vehicle?.model || fallbackWO?.vehicleModel || '';
-      const vehicleDesc = [vehicleBrand, vehicleModel].filter(Boolean).join(' ');
 
-      const formattedLastDate = new Date(lastDate).toLocaleDateString('id-ID', {
-        day: 'numeric',
-        month: 'long',
-        year: 'numeric'
-      });
-
-      const defaultMsg = `Halo Kak *${finalCustName}*, salam dari *${bengkelName}*! 🙏\n\n` +
-        `Kami ingin menginfokan bahwa kendaraan Anda dengan Plat Nomor *${cleanPlate}*${vehicleDesc ? ` (${vehicleDesc})` : ''} sudah waktunya untuk *Ganti Oli & Servis Berkala* nih. 🛵💨\n\n` +
-        `📋 *Catatan Servis Sebelumnya*:\n` +
-        `• Servis Terakhir: *${formattedLastDate}*\n` +
-        `• Rekomendasi Siklus: Rutin setiap *${parsedInterval} Bulan*\n\n` +
-        `Ganti oli tepat waktu menjaga performa mesin tetap prima, tarikan enteng, dan konsumsi bensin lebih hemat.\n\n` +
-        `Yuk mampir ke *${bengkelName}* untuk servis dan ganti oli berkualitas! Kakak bisa balas pesan ini untuk reservasi antrean ya. Terima kasih! 🙏`;
-
-      const finalMsg = customMessage ? String(customMessage).trim().slice(0, 1000) : defaultMsg;
-      const waLink = `https://wa.me/${cleanDigits}?text=${encodeURIComponent(finalMsg)}`;
-
-      const gatewayResult = await WANotifService.sendOilReminder({
+      const gatewayResult = await whatsAppTriggerService.triggerOilReminder({
         tenantId,
         customerName: finalCustName,
         customerPhone: finalCustPhone,
@@ -567,8 +544,11 @@ router.post(
         vehicleModel,
         lastServiceDate: lastDate,
         intervalMonths: parsedInterval,
-        customMessage: finalMsg
+        customMessage: customMessage ? String(customMessage).trim().slice(0, 1500) : undefined
       });
+
+      const finalMsg = gatewayResult.message;
+      const waLink = `https://wa.me/${cleanDigits}?text=${encodeURIComponent(finalMsg)}`;
 
       AuditLogger.log({
         tenantId,
@@ -576,7 +556,7 @@ router.post(
         resource: 'VEHICLE',
         resourceId: vehicle?.id || cleanPlate,
         description: `Pengingat ganti oli WA untuk ${cleanPlate} (siklus ${parsedInterval} bulan)`,
-        newValue: { plateNumber: cleanPlate, intervalMonths: parsedInterval, gatewaySent: gatewayResult.success }
+        newValue: { plateNumber: cleanPlate, intervalMonths: parsedInterval, gatewaySent: gatewayResult.sent }
       }, req);
 
       res.json({
@@ -585,7 +565,7 @@ router.post(
         phone: finalCustPhone,
         cleanPhone: cleanDigits,
         waLink,
-        gatewaySent: gatewayResult.success
+        gatewaySent: gatewayResult.sent
       });
     } catch (error: any) {
       console.error('Error sending oil reminder:', error);
