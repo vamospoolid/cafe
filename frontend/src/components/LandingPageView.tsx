@@ -1,63 +1,58 @@
 import React, { useState, useEffect, useContext } from 'react';
-import { 
-  Sparkles, 
-  Store, 
-  ChefHat, 
-  Layers, 
-  BarChart3, 
-  ShieldCheck, 
-  Zap, 
-  WifiOff, 
-  CreditCard, 
-  Printer, 
-  Smartphone, 
-  Monitor, 
-  Clock, 
-  TrendingUp, 
-  ChevronRight, 
-  ChevronLeft,
-  Check, 
-  X, 
-  ArrowRight, 
-  Utensils, 
-  Users, 
-  Package, 
-  Building2, 
-  HelpCircle, 
-  QrCode, 
+import {
+  Sparkles,
+  Store,
+  ChefHat,
+  BarChart3,
+  ShieldCheck,
+  Zap,
+  CreditCard,
+  Printer,
+  Smartphone,
+  Monitor,
+  Clock,
+  Check,
+  X,
+  ArrowRight,
+  Users,
+  Package,
+  QrCode,
   CheckCircle2,
-  Coffee,
-  Star,
-  Quote,
-  Sliders,
   RefreshCw,
   Plus,
   Minus,
   Trash2,
-  Play,
   HeartHandshake,
   MessageCircle,
   Laptop,
-  Receipt,
-  FileSpreadsheet,
-  Split,
   ChevronDown,
-  Shirt,
   Wrench,
-  Phone
+  ScanBarcode,
+  FileText,
+  CheckCheck
 } from 'lucide-react';
 import { TenantRegisterWizard } from './TenantRegisterWizard';
 import { POSContext } from '../context/POSContext';
 import { toast } from '../utils/alert';
-import { 
-  VERTICAL_LANDING_ITEMS, 
-  INDUSTRY_SOLUTIONS, 
-  type VerticalId 
+import {
+  VERTICAL_LANDING_ITEMS,
+  INDUSTRY_SOLUTIONS,
+  type VerticalId
 } from '../data/verticalLandingData';
+import {
+  BENGKEL_BEFORE_AFTER,
+  BENGKEL_FAQS,
+  GENERAL_FAQS,
+  buildSupportWaUrl
+} from '../data/bengkelLandingData';
+import { BengkelWhatsAppShowcase } from './landing/BengkelWhatsAppShowcase';
+import { BengkelInteractiveSimulator } from './landing/BengkelInteractiveSimulator';
+import { BengkelRoiCalculator } from './landing/BengkelRoiCalculator';
 
 interface LandingPageProps {
   onNavigateLogin?: () => void;
   onLaunchDemo?: () => void;
+  initialVertical?: VerticalId;
 }
 
 interface CartItem {
@@ -68,223 +63,256 @@ interface CartItem {
   category: string;
 }
 
-export const LandingPageView: React.FC<LandingPageProps> = ({ 
-  onNavigateLogin = () => { window.location.href = '/login'; }, 
-  onLaunchDemo 
+const DEMO_ACCOUNTS = [
+  {
+    id: 'bengkel' as VerticalId,
+    name: 'Jakarta Motor Service & Parts',
+    verticalLabel: 'Otomotif • Bengkel Motor & Mobil',
+    badge: 'Bengkel Servis',
+    icon: '🔧',
+    username: 'jakartamotor',
+    password: '123456',
+    fallbackUser: undefined,
+    desc: 'SPK digital pit mekanik, WhatsApp Gateway 5 skenario, komisi montir otomatis, 3-tier harga, dan riwayat plat nomor.',
+    features: ['SPK / Work Order & Papan Pit', 'Komisi Mekanik & Leaderboard', 'Riwayat Nopol & WA Ganti Oli', '3-Tier Harga & Invoice B2B A4'],
+    btnGradient: 'from-orange-500 to-amber-500',
+    badgeBg: 'bg-orange-50 border-orange-200 text-orange-800'
+  },
+  {
+    id: 'cafe' as VerticalId,
+    name: 'Kopinusa Coffee & Eatery',
+    verticalLabel: 'F&B • Kafe & Resto',
+    badge: 'Artisan Cafe',
+    icon: '☕',
+    username: 'kopinusa',
+    password: '123456',
+    fallbackUser: undefined,
+    desc: 'Denah tata letak meja interaktif, antrean Kitchen Display (KDS), dan auto-deduct resep bahan baku (BOM).',
+    features: ['Kitchen Display (KDS)', 'Layout Denah Meja', 'Resep Bahan Baku (BOM)', 'QRIS Dinamis'],
+    btnGradient: 'from-amber-600 to-orange-600',
+    badgeBg: 'bg-amber-50 border-amber-200 text-amber-800'
+  },
+  {
+    id: 'retail' as VerticalId,
+    name: 'Sabar Jaya Grosir & Sembako',
+    verticalLabel: 'Retail • Grosir & Kelontong',
+    badge: 'Grosir & Mart',
+    icon: '🛒',
+    username: 'sabarjaya',
+    password: '123456',
+    fallbackUser: undefined,
+    desc: 'Kasir barcode keyboard-first cepat, konversi multi-satuan bertingkat (Dus/Pak/Pcs), dan buku piutang bon tempo.',
+    features: ['Barcode Scanner Cepat', 'Multi-Satuan UOM Bertingkat', 'Harga Grosir vs Eceran', 'Buku Piutang Bon Tempo'],
+    btnGradient: 'from-blue-600 to-cyan-600',
+    badgeBg: 'bg-blue-50 border-blue-200 text-blue-800'
+  },
+  {
+    id: 'laundry' as VerticalId,
+    name: 'FreshClean Laundry & Care',
+    verticalLabel: 'Jasa • Laundry Kiloan & Satuan',
+    badge: 'Laundry Kiloan',
+    icon: '🧺',
+    username: 'laundry1',
+    password: '123456',
+    fallbackUser: undefined,
+    desc: 'Input timbangan desimal kg, papan kanban cucian 5 tahap, manajemen nomor rak simpan, dan WhatsApp notifikasi.',
+    features: ['Timbangan Desimal (Kg)', 'Kanban Status Cucian 5 Tahap', 'Nomor Rak Simpan', 'WhatsApp Notif Selesai'],
+    btnGradient: 'from-cyan-600 to-teal-600',
+    badgeBg: 'bg-cyan-50 border-cyan-200 text-cyan-800'
+  },
+  {
+    id: 'rental' as VerticalId,
+    name: 'Sanggar Busana Adat Bugis',
+    verticalLabel: 'Sewa • Rental Baju Bodo & Jas Tutup',
+    badge: 'Sewa Busana',
+    icon: '👘',
+    username: 'sewabajubodo',
+    password: '123456',
+    fallbackUser: 'owner_rental',
+    desc: 'Kalender booking sewa, hitung denda telat otomatis, uang jaminan deposit, dan paket rias adat komplit.',
+    features: ['Jadwal Pinjam & Kembali', 'Denda Keterlambatan Otomatis', 'Uang Jaminan Deposit', 'Fitting & Paket Rias Adat'],
+    btnGradient: 'from-rose-600 to-pink-600',
+    badgeBg: 'bg-rose-50 border-rose-200 text-rose-800'
+  }
+];
+
+export const LandingPageView: React.FC<LandingPageProps> = ({
+  onNavigateLogin = () => {
+    window.location.href = '/login';
+  },
+  initialVertical
 }) => {
   const posContext = useContext(POSContext);
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
   const [selectedPlanCode, setSelectedPlanCode] = useState('GROWTH');
   const [billingCycle, setBillingCycle] = useState<'MONTHLY' | 'YEARLY'>('YEARLY');
-  const [activeTab, setActiveTab] = useState<'pos' | 'kds' | 'warehouse' | 'analytics'>('pos');
+  const [activeCafeTab, setActiveCafeTab] = useState<'pos' | 'kds' | 'warehouse' | 'analytics'>('pos');
   const [activeSolutionIndex, setActiveSolutionIndex] = useState<number>(0);
+  const [openFaqIdx, setOpenFaqIdx] = useState<number>(0);
+  const [verticalMenuOpen, setVerticalMenuOpen] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoTarget, setDemoTarget] = useState<string | null>(null);
   const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
+  const [showStickyMobileBar, setShowStickyMobileBar] = useState(false);
 
-  // Facebook Ads & Hero Quick Lead State
-  const [heroStoreName, setHeroStoreName] = useState('');
-  const [heroPhone, setHeroPhone] = useState('');
-
-  // Capture UTM parameters for Meta Ads tracking
-  useEffect(() => {
+  // Resolve initial vertical: explicit route prop > URL ?vertical= > Flagship default 'bengkel'
+  const resolveInitialVertical = (): VerticalId => {
+    if (initialVertical) return initialVertical;
     if (typeof window !== 'undefined') {
-      const sp = new URLSearchParams(window.location.search);
-      const utmSource = sp.get('utm_source');
-      const utmCampaign = sp.get('utm_campaign');
-      const utmMedium = sp.get('utm_medium');
-      const fbclid = sp.get('fbclid');
+      const path = window.location.pathname.toLowerCase();
+      if (path.startsWith('/bengkel')) return 'bengkel';
+      if (path.startsWith('/kafe') || path.startsWith('/cafe')) return 'cafe';
+      if (path.startsWith('/retail') || path.startsWith('/grosir')) return 'retail';
+      if (path.startsWith('/laundry')) return 'laundry';
+      if (path.startsWith('/rental')) return 'rental';
 
-      if (utmSource) localStorage.setItem('cp_utm_source', utmSource);
-      if (utmCampaign) localStorage.setItem('cp_utm_campaign', utmCampaign);
-      if (utmMedium) localStorage.setItem('cp_utm_medium', utmMedium);
-      if (fbclid) localStorage.setItem('cp_fbclid', fbclid);
-
-      // Meta Pixel Lead PageView tracking
-      try {
-        if ((window as any).fbq) {
-          (window as any).fbq('track', 'PageView');
-        }
-      } catch (e) {}
-    }
-  }, []);
-
-  const handleHeroQuickSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!heroStoreName.trim()) {
-      toast('Mohon masukkan nama toko / usaha Anda', 'warning');
-      return;
-    }
-    // Track Lead Attempt in Facebook Pixel
-    try {
-      if (typeof window !== 'undefined' && (window as any).fbq) {
-        (window as any).fbq('track', 'Lead', {
-          content_name: heroStoreName,
-          currency: 'IDR',
-          value: 0
-        });
-      }
-    } catch (e) {}
-    setSelectedVerticalForRegister(currentVertical.wizardType);
-    setSelectedPlanCode('GROWTH');
-    setIsRegisterOpen(true);
-  };
-
-  // Multi-Vertical Landing State
-  const getInitialVertical = (): VerticalId => {
-    if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const vert = params.get('vertical')?.toLowerCase();
       if (vert === 'bengkel') return 'bengkel';
       if (vert === 'retail' || vert === 'grosir') return 'retail';
       if (vert === 'laundry') return 'laundry';
       if (vert === 'rental') return 'rental';
-      if (vert === 'cafe' || vert === 'coffee') return 'cafe';
+      if (vert === 'cafe' || vert === 'coffee' || vert === 'kafe') return 'cafe';
     }
-    return 'cafe';
+    return 'bengkel';
   };
 
-  const [activeVertical, setActiveVertical] = useState<VerticalId>(getInitialVertical);
-  const currentVertical = VERTICAL_LANDING_ITEMS.find(v => v.id === activeVertical) || VERTICAL_LANDING_ITEMS[0];
-  const [selectedVerticalForRegister, setSelectedVerticalForRegister] = useState<string>(() => currentVertical.wizardType);
+  const [activeVertical, setActiveVertical] = useState<VerticalId>(resolveInitialVertical);
+
+  useEffect(() => {
+    if (initialVertical) {
+      setActiveVertical(initialVertical);
+    }
+  }, [initialVertical]);
+
+  const currentVertical =
+    VERTICAL_LANDING_ITEMS.find(v => v.id === activeVertical) || VERTICAL_LANDING_ITEMS[0];
+  const isBengkelLanding = activeVertical === 'bengkel';
+  const [selectedVerticalForRegister, setSelectedVerticalForRegister] = useState<string>(
+    () => currentVertical.wizardType
+  );
+
+  // Keep register vertical synced & update dynamic page title + Meta Pixel UTM capture
+  useEffect(() => {
+    setSelectedVerticalForRegister(currentVertical.wizardType);
+    if (typeof document !== 'undefined') {
+      const titleMap: Record<VerticalId, string> = {
+        bengkel: 'CodeNusa POS — Aplikasi Kasir Bengkel, SPK Digital, Komisi Mekanik & WhatsApp Otomatis',
+        cafe: 'CodeNusa POS — Aplikasi Kasir Kafe & Resto, KDS Dapur & Resep HPP Otomatis',
+        retail: 'CodeNusa POS — Aplikasi Kasir Toko Grosir, Barcode Cepat & Multi-Satuan',
+        laundry: 'CodeNusa POS — Aplikasi Kasir Laundry Kiloan, Rak Simpan & WA Notif',
+        rental: 'CodeNusa POS — Aplikasi Manajemen Sewa Busana Adat, Kalender & Deposit'
+      };
+      document.title = titleMap[activeVertical];
+    }
+  }, [activeVertical, currentVertical.wizardType]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    const utmSource = sp.get('utm_source');
+    const utmCampaign = sp.get('utm_campaign');
+    const utmMedium = sp.get('utm_medium');
+    const fbclid = sp.get('fbclid');
+    if (utmSource) localStorage.setItem('cp_utm_source', utmSource);
+    if (utmCampaign) localStorage.setItem('cp_utm_campaign', utmCampaign);
+    if (utmMedium) localStorage.setItem('cp_utm_medium', utmMedium);
+    if (fbclid) localStorage.setItem('cp_fbclid', fbclid);
+    try {
+      if ((window as any).fbq) {
+        (window as any).fbq('track', 'PageView');
+      }
+    } catch {}
+
+    const handleScroll = () => {
+      setShowStickyMobileBar(window.scrollY > 360);
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
 
   const handleSelectVertical = (vId: VerticalId) => {
     setActiveVertical(vId);
+    setVerticalMenuOpen(false);
+    setOpenFaqIdx(0);
     const matched = VERTICAL_LANDING_ITEMS.find(v => v.id === vId);
     if (matched) {
       setSelectedVerticalForRegister(matched.wizardType);
     }
+    const solIdx = INDUSTRY_SOLUTIONS.findIndex(s => s.id === vId);
+    if (solIdx >= 0) setActiveSolutionIndex(solIdx);
     if (typeof window !== 'undefined' && window.history) {
       const url = new URL(window.location.href);
-      url.searchParams.set('vertical', vId);
+      if (posContext?.token) {
+        url.pathname = '/landing';
+        url.searchParams.set('vertical', vId);
+      } else {
+        const routeMap: Record<VerticalId, string> = {
+          bengkel: '/bengkel',
+          cafe: '/kafe',
+          retail: '/retail',
+          laundry: '/laundry',
+          rental: '/rental'
+        };
+        url.pathname = routeMap[vId];
+        url.searchParams.delete('vertical');
+      }
       window.history.replaceState({}, '', url.toString());
     }
   };
 
-  const handleOpenRegisterWithVertical = (wizardType: string) => {
+  const handleOpenRegisterWithVertical = (wizardType: string, planCode = 'GROWTH') => {
+    try {
+      if (typeof window !== 'undefined' && (window as any).fbq) {
+        (window as any).fbq('track', 'InitiateCheckout', {
+          content_name: wizardType,
+          content_category: planCode
+        });
+      }
+    } catch {}
     setSelectedVerticalForRegister(wizardType);
-    setSelectedPlanCode('GROWTH');
+    setSelectedPlanCode(planCode);
     setIsRegisterOpen(true);
   };
-  
-  // Interactive Simulator State
+
+  // Interactive Cafe Simulator State (shown when user switches to non-Bengkel verticals)
   const [simulatedTable, setSimulatedTable] = useState('Meja 04');
   const [simulatedCart, setSimulatedCart] = useState<CartItem[]>([
     { id: 1, name: 'Tori Paitan Ramen', price: 48000, qty: 2, category: 'Ramen' },
     { id: 3, name: 'Matcha Latte Ice', price: 28000, qty: 1, category: 'Drink' }
   ]);
   const [qrisModalOpen, setQrisModalOpen] = useState(false);
-
-  // KDS Interactive Tickets
   const [kdsTickets, setKdsTickets] = useState([
     { id: 'TKT-041', table: 'Meja 08', elapsed: '04:12 m', items: ['1x Spicy Miso Ramen (Extra Nori)', '1x Gyoza Panggang (5 pcs)'], status: 'Pending' },
     { id: 'TKT-042', table: 'Meja 04', elapsed: '09:45 m', items: ['2x Tori Paitan Ramen', '1x Matcha Latte Ice'], status: 'Cooking' },
     { id: 'TKT-040', table: 'Meja 02', elapsed: '14:20 m', items: ['1x Shoyu Ramen Komplit', '2x Ocha Dingin'], status: 'Ready' }
   ]);
 
-  const cartSubtotal = simulatedCart.reduce((acc, item) => acc + (item.price * item.qty), 0);
+  const cartSubtotal = simulatedCart.reduce((acc, item) => acc + item.price * item.qty, 0);
   const cartTax = Math.round(cartSubtotal * 0.1);
   const cartTotal = cartSubtotal + cartTax;
 
   const handleAddToCart = (item: { id: number; name: string; price: number; category: string }) => {
     setSimulatedCart(prev => {
       const existing = prev.find(i => i.id === item.id);
-      if (existing) {
-        return prev.map(i => i.id === item.id ? { ...i, qty: i.qty + 1 } : i);
-      }
+      if (existing) return prev.map(i => (i.id === item.id ? { ...i, qty: i.qty + 1 } : i));
       return [...prev, { ...item, qty: 1 }];
     });
   };
 
   const handleUpdateQty = (id: number, delta: number) => {
-    setSimulatedCart(prev => {
-      return prev.map(item => {
-        if (item.id === id) {
-          const newQty = item.qty + delta;
-          return newQty > 0 ? { ...item, qty: newQty } : null;
-        }
-        return item;
-      }).filter(Boolean) as CartItem[];
-    });
+    setSimulatedCart(prev =>
+      prev
+        .map(item => {
+          if (item.id === id) {
+            const newQty = item.qty + delta;
+            return newQty > 0 ? { ...item, qty: newQty } : null;
+          }
+          return item;
+        })
+        .filter(Boolean) as CartItem[]
+    );
   };
-
-  const handleUpdateKdsStatus = (id: string, nextStatus: string) => {
-    setKdsTickets(prev => prev.map(t => t.id === id ? { ...t, status: nextStatus } : t));
-  };
-
-  // ─── 5 AKUN DEMO RESMI PER INDUSTRI ──────────────────────────────
-  const DEMO_ACCOUNTS = [
-    {
-      id: 'cafe' as VerticalId,
-      name: 'Kopinusa Coffee & Eatery',
-      verticalLabel: 'F&B • Kafe & Resto',
-      badge: 'Artisan Cafe',
-      icon: '☕',
-      username: 'kopinusa',
-      password: '123456',
-      fallbackUser: undefined,
-      desc: 'Denah tata letak meja interaktif, antrean Kitchen Display (KDS), dan auto-deduct resep bahan baku (BOM).',
-      features: ['Kitchen Display (KDS)', 'Layout Denah Meja', 'Resep Bahan Baku (BOM)', 'QRIS Dinamis'],
-      btnGradient: 'from-amber-600 to-orange-600',
-      badgeBg: 'bg-amber-50 border-amber-200 text-amber-800'
-    },
-    {
-      id: 'bengkel' as VerticalId,
-      name: 'Jakarta Motor Service & Parts',
-      verticalLabel: 'Otomotif • Bengkel Motor & Mobil',
-      badge: 'Bengkel Servis',
-      icon: '🔧',
-      username: 'jakartamotor',
-      password: '123456',
-      fallbackUser: undefined,
-      desc: 'Surat Perintah Kerja (SPK), antrean stall montir, komisi mekanik otomatis, dan riwayat nopol kendaraan.',
-      features: ['SPK / Work Order Digital', 'Komisi Mekanik Otomatis', 'Riwayat Servis Nopol', '3-Tier Harga (Umum/Mitra)'],
-      btnGradient: 'from-purple-600 to-indigo-600',
-      badgeBg: 'bg-purple-50 border-purple-200 text-purple-800'
-    },
-    {
-      id: 'retail' as VerticalId,
-      name: 'Sabar Jaya Grosir & Sembako',
-      verticalLabel: 'Retail • Grosir & Kelontong',
-      badge: 'Grosir & Mart',
-      icon: '🛒',
-      username: 'sabarjaya',
-      password: '123456',
-      fallbackUser: undefined,
-      desc: 'Kasir barcode keyboard-first cepat, konversi multi-satuan bertingkat (Dus/Pak/Pcs), dan buku piutang bon tempo.',
-      features: ['Barcode Scanner Cepat', 'Multi-Satuan UOM Bertingkat', 'Harga Grosir vs Eceran', 'Buku Piutang Bon Tempo'],
-      btnGradient: 'from-blue-600 to-cyan-600',
-      badgeBg: 'bg-blue-50 border-blue-200 text-blue-800'
-    },
-    {
-      id: 'laundry' as VerticalId,
-      name: 'FreshClean Laundry & Care',
-      verticalLabel: 'Jasa • Laundry Kiloan & Satuan',
-      badge: 'Laundry Kiloan',
-      icon: '🧺',
-      username: 'laundry1',
-      password: '123456',
-      fallbackUser: undefined,
-      desc: 'Input timbangan desimal kg, papan kanban cucian 5 tahap, manajemen nomor rak simpan, dan WhatsApp notifikasi.',
-      features: ['Timbangan Desimal (Kg)', 'Kanban Status Cucian 5 Tahap', 'Nomor Rak Simpan', 'WhatsApp Notif Selesai'],
-      btnGradient: 'from-cyan-600 to-teal-600',
-      badgeBg: 'bg-cyan-50 border-cyan-200 text-cyan-800'
-    },
-    {
-      id: 'rental' as VerticalId,
-      name: 'Sanggar Busana Adat Bugis',
-      verticalLabel: 'Sewa • Rental Baju Bodo & Jas Tutup',
-      badge: 'Sewa Busana',
-      icon: '👘',
-      username: 'sewabajubodo',
-      password: '123456',
-      fallbackUser: 'owner_rental',
-      desc: 'Kalender booking sewa, hitung denda telat otomatis, uang jaminan deposit, dan paket rias adat komplit.',
-      features: ['Jadwal Pinjam & Kembali', 'Denda Keterlambatan Otomatis', 'Uang Jaminan Deposit', 'Fitting & Paket Rias Adat'],
-      btnGradient: 'from-rose-600 to-pink-600',
-      badgeBg: 'bg-rose-50 border-rose-200 text-rose-800'
-    }
-  ];
 
   const executeDemoLogin = async (username: string, password: string, displayName?: string, fallbackUser?: string) => {
     setDemoLoading(true);
@@ -310,16 +338,11 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
         posContext.login(data.user, data.token, data.refreshToken);
         toast(`🎉 Berhasil masuk ke akun Demo ${displayName || username}! Menyiapkan kasir...`, 'success');
         setIsDemoModalOpen(false);
-        if (data.user?.role === 'SUPERADMIN') {
-          window.location.href = '/platform-admin';
-        } else {
-          window.location.href = '/pos';
-        }
+        window.location.href = data.user?.role === 'SUPERADMIN' ? '/platform-admin' : '/pos';
         return;
       }
-
       toast(data.error || 'Gagal masuk ke akun demo, silakan coba lagi.', 'error');
-    } catch (err) {
+    } catch {
       toast('Terjadi gangguan koneksi saat memuat akun demo.', 'error');
     } finally {
       setDemoLoading(false);
@@ -332,196 +355,273 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
     executeDemoLogin(acc.username, acc.password, acc.name, acc.fallbackUser);
   };
 
-  const handleOpenRegisterWithPlan = (planCode: string) => {
-    setSelectedVerticalForRegister(currentVertical.wizardType);
-    setSelectedPlanCode(planCode);
-    setIsRegisterOpen(true);
-  };
+  const supportWaConsultUrl = buildSupportWaUrl(
+    isBengkelLanding
+      ? 'Halo Tim CodeNusa, saya pemilik bengkel dan ingin konsultasi / dibantu import master sparepart uji coba 14 hari.'
+      : `Halo Tim CodeNusa, saya ingin konsultasi uji coba 14 hari untuk usaha ${currentVertical.label}.`
+  );
 
-  // Pricing Data (Sadar-Vertikal: Bengkel memiliki kuota SKU sparepart & CRM Starter khusus)
-  const isBengkelLanding = activeVertical === 'bengkel';
-  const pricingPlans = isBengkelLanding ? [
-    {
-      code: 'STARTER',
-      name: 'Starter (Bengkel Mandiri)',
-      description: 'Ideal untuk bengkel motor/mobil 1-3 pit dengan SPK digital & katalog sparepart lengkap.',
-      priceMonthly: 79000,
-      priceYearly: 65000,
-      badge: null,
-      features: [
-        '1 Cabang Bengkel',
-        'Hingga 5 Akun Kasir & Mekanik',
-        'Maksimal 500 SKU Sparepart & Jasa',
-        'CRM Pelanggan, Nopol & Voucher Promo',
-        'SPK / Work Order & Papan Antrean Mekanik',
-        '3-Tier Harga (Umum, Mitra, Grosir)',
-        'Buku Kas Harian & Z-Report Shift',
-        'Cetak Nota Thermal Bluetooth/USB'
+  // Pricing Plans (Synced with QuotaService & FeatureService)
+  const pricingPlans = isBengkelLanding
+    ? [
+        {
+          code: 'STARTER',
+          name: 'Starter — Bengkel Mandiri',
+          description: 'Pas untuk bengkel motor/mobil 1–3 pit dengan SPK digital & stok sparepart rapi.',
+          priceMonthly: 79000,
+          priceYearly: 65000,
+          dailyText: 'Rp 2.100/hari',
+          badge: null,
+          features: [
+            '1 Cabang Bengkel • Hingga 5 Akun (Kasir & Mekanik)',
+            'Maksimal 500 SKU Sparepart & Master Jasa',
+            'SPK Digital & Papan Antrean Pit Mekanik',
+            '3-Tier Harga Terkunci Server (Umum, Mitra, Grosir)',
+            'Riwayat Servis via Plat Nomor + CRM & Voucher',
+            'Buku Kas Harian, Pajak Default 0% & Z-Report Shift',
+            'Cetak Struk Thermal 58/80mm (Bluetooth/USB)'
+          ]
+        },
+        {
+          code: 'GROWTH',
+          name: 'Growth — Bengkel Ramai',
+          description: 'Paling untung untuk bengkel aktif dengan WA otomatis ganti oli & komisi montir.',
+          priceMonthly: 165000,
+          priceYearly: 137000,
+          dailyText: 'Rp 4.500/hari',
+          badge: 'Paling Banyak Dipilih',
+          features: [
+            'Hingga 2 Cabang • 5+ Akun Kasir, SA & Mekanik',
+            'Maksimal 2.000 SKU Sparepart & HPP Moving Average',
+            'WhatsApp Gateway Otomatis (5 Skenario + Auto-Reminder Oli)',
+            'Komisi Mekanik Otomatis, Leaderboard & Payout Anti-Overpay',
+            'Absensi GPS & Selfie Mekanik / Staf',
+            'Kas Digital QRIS & Transfer Terpisah dari Laci Tunai',
+            'Semua Fitur di Paket Starter'
+          ]
+        },
+        {
+          code: 'BUSINESS',
+          name: 'Business — Bengkel & Fleet B2B',
+          description: 'Solusi lengkap bengkel besar & multi-cabang dengan SKU unlimited & tagihan korporat.',
+          priceMonthly: 299000,
+          priceYearly: 249000,
+          dailyText: 'Rp 8.300/hari',
+          badge: 'Multi-Cabang & B2B',
+          features: [
+            'Hingga 5 Cabang • 20 Akun Mekanik, Gudang & Manajer',
+            'SKU Sparepart Tanpa Batas (Unlimited)',
+            'Invoice B2B Fleet PDF A4 Berkop Surat + Kirim WA 1-Klik',
+            'Gudang Sparepart, Defecta & Faktur Supplier (Hutang AP)',
+            'Penggajian (Payroll), Slip Gaji & Kasbon Mekanik',
+            'Laporan P&L Akuntansi Zero-Variance & Audit Log',
+            'Semua Fitur di Paket Growth'
+          ]
+        }
       ]
-    },
-    {
-      code: 'GROWTH',
-      name: 'Growth (Bengkel Berkembang)',
-      description: 'Paling diminati untuk bengkel ramai dengan komisi mekanik otomatis & pengingat ganti oli.',
-      priceMonthly: 165000,
-      priceYearly: 137000,
-      badge: 'Paling Populer',
-      features: [
-        'Hingga 2 Cabang Bengkel',
-        '5+ Akun Kasir, SA & Mekanik',
-        'Maksimal 2.000 SKU Sparepart',
-        'Komisi Mekanik & Leaderboard Otomatis',
-        'Pengingat Servis & Ganti Oli WhatsApp',
-        'Absensi GPS & Selfie Mekanik/Staf',
-        'Dynamic QRIS & Transfer Bank Kasir',
-        'Semua Fitur di Paket Starter'
-      ]
-    },
-    {
-      code: 'BUSINESS',
-      name: 'Business (Bengkel & Fleet)',
-      description: 'Solusi lengkap multi-cabang dengan SKU unlimited, faktur supplier, & invoice B2B.',
-      priceMonthly: 299000,
-      priceYearly: 249000,
-      badge: 'Multi-Cabang',
-      features: [
-        'Hingga 5 Cabang Bengkel',
-        '20 Akun Mekanik, Gudang & Manajer',
-        'SKU Sparepart Tanpa Batas (Unlimited)',
-        'Gudang Sparepart & Faktur Supplier (AP)',
-        'Invoice B2B Fleet / Korporat & PDF A4',
-        'Penggajian (Payroll) & Kasbon Mekanik',
-        'Laporan P&L Akuntansi Zero-Variance',
-        'Semua Fitur di Paket Growth'
-      ]
-    }
-  ] : [
-    {
-      code: 'STARTER',
-      name: 'Starter (UMKM)',
-      description: 'Ideal untuk kedai kopi kecil, warung makan, atau usaha kuliner pemula.',
-      priceMonthly: 79000,
-      priceYearly: 65000,
-      badge: null,
-      features: [
-        '1 Outlet / Cabang Toko',
-        '1 Akun Kasir',
-        'Maksimal 50 Menu Produk',
-        'POS Kasir Cepat & Offline-First',
-        'Layar Antrean Dapur & Bar (KDS)',
-        'Manajemen Meja Pelanggan',
-        'Buku Kas Harian & Z-Report',
-        'Cetak Struk Thermal Bluetooth/USB'
-      ]
-    },
-    {
-      code: 'GROWTH',
-      name: 'Growth (Berkembang)',
-      description: 'Paling diminati untuk kafe ramai, coffeeshop, dan resto modern.',
-      priceMonthly: 165000,
-      priceYearly: 137000,
-      badge: 'Paling Populer',
-      features: [
-        'Hingga 2 Outlet / Cabang',
-        '5 Akun Staf Kasir & Dapur',
-        'Maksimal 80 Menu Produk',
-        'Resep Bahan Baku & HPP Otomatis',
-        'Absensi GPS & Selfie Karyawan',
-        'CRM Poin Loyalitas Pelanggan',
-        'Dynamic QRIS Kasir Terintegrasi',
-        'Semua Fitur di Paket Starter'
-      ]
-    },
-    {
-      code: 'BUSINESS',
-      name: 'Business (Lengkap)',
-      description: 'Solusi lengkap multi-cabang dengan gudang terpusat & payroll staf.',
-      priceMonthly: 299000,
-      priceYearly: 249000,
-      badge: 'Multi-Cabang',
-      features: [
-        'Hingga 5 Outlet / Cabang',
-        '20 Akun Pengguna & Manajer',
-        'Maksimal 250 Menu Produk',
-        'Gudang Pusat (Central Warehouse)',
-        'Penggajian (Payroll) & Slip Gaji',
-        'Kasbon & Cicilan Karyawan',
-        'Bagi Hasil & Komisi Penjualan',
-        'Manajemen Hutang Piutang Supplier'
-      ]
-    }
-  ];
+    : [
+        {
+          code: 'STARTER',
+          name: 'Starter (UMKM)',
+          description: 'Ideal untuk kedai kopi, warung makan, toko, atau jasa pemula.',
+          priceMonthly: 79000,
+          priceYearly: 65000,
+          dailyText: 'Rp 2.100/hari',
+          badge: null,
+          features: [
+            '1 Outlet / Cabang Toko',
+            '1 Akun Kasir Utama',
+            'Maksimal 50 Menu / Produk',
+            'POS Kasir Cepat & Offline-First',
+            'Layar Antrean Dapur & Bar (KDS) / Kanban',
+            'Buku Kas Harian & Z-Report Shift',
+            'Cetak Struk Thermal Bluetooth/USB'
+          ]
+        },
+        {
+          code: 'GROWTH',
+          name: 'Growth (Berkembang)',
+          description: 'Paling diminati untuk usaha ramai dengan stok HPP, absensi & WhatsApp Gateway.',
+          priceMonthly: 165000,
+          priceYearly: 137000,
+          dailyText: 'Rp 4.500/hari',
+          badge: 'Paling Banyak Dipilih',
+          features: [
+            'Hingga 2 Outlet / Cabang',
+            '5 Akun Staf Kasir & Operasional',
+            'Resep Bahan Baku & HPP Otomatis',
+            'WhatsApp Gateway Notifikasi Pelanggan',
+            'Absensi GPS & Selfie Karyawan',
+            'CRM Poin Loyalitas & Voucher',
+            'Dynamic QRIS Kasir Terintegrasi'
+          ]
+        },
+        {
+          code: 'BUSINESS',
+          name: 'Business (Lengkap)',
+          description: 'Solusi lengkap multi-cabang dengan gudang terpusat, payroll & piutang.',
+          priceMonthly: 299000,
+          priceYearly: 249000,
+          dailyText: 'Rp 8.300/hari',
+          badge: 'Multi-Cabang',
+          features: [
+            'Hingga 5 Outlet / Cabang',
+            '20 Akun Pengguna & Manajer',
+            'Gudang Pusat (Central Warehouse)',
+            'Penggajian (Payroll) & Slip Gaji',
+            'Kasbon & Cicilan Karyawan',
+            'Bagi Hasil & Komisi Penjualan',
+            'Manajemen Hutang Piutang Supplier'
+          ]
+        }
+      ];
+
+  const activeFaqs = isBengkelLanding ? BENGKEL_FAQS : GENERAL_FAQS;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-800 font-sans selection:bg-indigo-500 selection:text-white overflow-x-hidden">
-      
-      {/* ─── TOP ANNOUNCEMENT BAR ─────────────────────────────────────────── */}
-      <div className="bg-gradient-to-r from-indigo-700 via-indigo-600 to-purple-700 text-white text-xs py-2 px-4 text-center font-semibold flex items-center justify-center gap-2">
-        <Sparkles size={14} className="text-amber-300 animate-spin" style={{ animationDuration: '6s' }} />
-        <span>Solusi POS & Operasional Multi-UMKM #1: Uji coba gratis 14 hari tanpa kartu kredit!</span>
-        <button 
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-800 font-sans selection:bg-orange-500 selection:text-white overflow-x-hidden pb-20 md:pb-0">
+      {/* ─── 1. ANNOUNCEMENT BAR & CLEAN STICKY NAVBAR ─────────────────────── */}
+      <div
+        className={`text-white text-xs py-2.5 px-4 text-center font-semibold flex flex-wrap items-center justify-center gap-2 ${
+          isBengkelLanding
+            ? 'bg-gradient-to-r from-slate-950 via-orange-950 to-slate-950 border-b border-orange-500/30'
+            : 'bg-gradient-to-r from-indigo-700 via-indigo-600 to-purple-700'
+        }`}
+      >
+        <Sparkles size={14} className="text-amber-400 shrink-0" />
+        <span>
+          {isBengkelLanding
+            ? 'Promo Peluncuran Bengkel: Uji Coba 14 Hari Penuh + Gratis Bantu Import Master Sparepart (20 Bengkel Pertama)'
+            : 'Solusi POS & Operasional Multi-UMKM: Uji coba gratis 14 hari penuh tanpa kartu kredit!'}
+        </span>
+        <button
+          type="button"
           onClick={() => handleOpenRegisterWithVertical(currentVertical.wizardType)}
-          className="underline font-bold text-amber-300 hover:text-white ml-1 transition-colors"
+          className="underline font-extrabold text-amber-300 hover:text-white transition-colors cursor-pointer"
         >
-          Daftar Sekarang &rarr;
+          Klaim Sekarang &rarr;
         </button>
       </div>
 
-      {/* ─── 1. NAVBAR MULTI-UMKM (SOFT INDIGO TONE) ───────────────── */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/70 shadow-sm transition-all">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
-          
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-18 sm:h-20 flex items-center justify-between gap-3">
           {/* Brand Logo */}
-          <div className="flex items-center gap-3 cursor-pointer" onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}>
-            <div className="w-10 h-10 rounded-2xl bg-indigo-600 flex items-center justify-center text-white shadow-md shadow-indigo-600/25">
-              <Store className="w-5 h-5" />
+          <div
+            className="flex items-center gap-3 cursor-pointer shrink-0"
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          >
+            <div
+              className={`w-10 h-10 rounded-2xl flex items-center justify-center text-white shadow-md ${
+                isBengkelLanding
+                  ? 'bg-gradient-to-br from-slate-900 to-slate-800 border border-orange-500/40'
+                  : 'bg-indigo-600 shadow-indigo-600/25'
+              }`}
+            >
+              {isBengkelLanding ? <Wrench className="w-5 h-5 text-orange-400" /> : <Store className="w-5 h-5" />}
             </div>
             <div>
-              <span className="text-xl font-black tracking-tight text-slate-900 flex items-center gap-1.5">
-                CODENUSA <span className="text-indigo-600 font-extrabold">POS</span>
+              <span className="text-lg sm:text-xl font-black tracking-tight text-slate-900 flex items-center gap-1.5">
+                CODENUSA{' '}
+                <span className={isBengkelLanding ? 'text-orange-600 font-extrabold' : 'text-indigo-600 font-extrabold'}>
+                  POS
+                </span>
               </span>
-              <span className="text-[10px] text-slate-500 font-semibold tracking-wide block -mt-1">
-                Software Kasir & Operasional Multi-UMKM
+              <span className="text-[10px] text-slate-500 font-bold tracking-wide block -mt-1">
+                {isBengkelLanding ? 'Edisi Bengkel Motor & Mobil' : `Edisi ${currentVertical.label}`}
               </span>
             </div>
           </div>
 
-          {/* Navigation Links */}
-          <nav className="hidden lg:flex items-center gap-7 text-sm font-semibold text-slate-600">
-            <a href="#solusi" className="hover:text-indigo-600 transition-colors flex items-center gap-1">
-              <span>Solusi Industri</span>
-            </a>
-            <a href="#cara-kerja" className="hover:text-indigo-600 transition-colors">Cara Memulai</a>
-            <a href="#simulator" className="hover:text-indigo-600 transition-colors">Simulasi POS</a>
-            <a href="#perangkat" className="hover:text-indigo-600 transition-colors">Hardware</a>
-            <a href="#pricing" className="hover:text-indigo-600 transition-colors">Harga Paket</a>
-            <a href="#faq" className="hover:text-indigo-600 transition-colors">FAQ</a>
+          {/* Focused 4-Link Navigation + Compact Vertical Switcher */}
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold text-slate-600">
+            {isBengkelLanding ? (
+              <>
+                <a href="#whatsapp-otomatis" className="hover:text-orange-600 transition-colors">
+                  WA Otomatis
+                </a>
+                <a href="#simulator" className="hover:text-orange-600 transition-colors">
+                  Simulasi SPK
+                </a>
+                <a href="#roi" className="hover:text-orange-600 transition-colors">
+                  Hitung ROI
+                </a>
+                <a href="#pricing" className="hover:text-orange-600 transition-colors">
+                  Harga
+                </a>
+              </>
+            ) : (
+              <>
+                <a href="#solusi" className="hover:text-indigo-600 transition-colors">
+                  Solusi Industri
+                </a>
+                <a href="#simulator" className="hover:text-indigo-600 transition-colors">
+                  Simulasi POS
+                </a>
+                <a href="#pricing" className="hover:text-indigo-600 transition-colors">
+                  Harga Paket
+                </a>
+                <a href="#faq" className="hover:text-indigo-600 transition-colors">
+                  FAQ
+                </a>
+              </>
+            )}
+
+            {/* Compact Vertical Switcher Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setVerticalMenuOpen(o => !o)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <span>Bisnis Lain</span>
+                <ChevronDown size={14} className={`transition-transform ${verticalMenuOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {verticalMenuOpen && (
+                <div className="absolute right-0 mt-2 w-60 bg-white rounded-2xl border border-slate-200 shadow-xl p-2 z-50">
+                  {VERTICAL_LANDING_ITEMS.map(item => {
+                    const IconComp = item.badgeIcon;
+                    const selected = item.id === activeVertical;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleSelectVertical(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs transition-colors cursor-pointer ${
+                          selected ? 'bg-slate-900 text-white font-bold' : 'hover:bg-slate-100 text-slate-700 font-semibold'
+                        }`}
+                      >
+                        <IconComp size={15} className={selected ? 'text-orange-400' : 'text-slate-500'} />
+                        <div className="min-w-0">
+                          <div className="truncate">{item.label}</div>
+                          <div className={`text-[10px] truncate ${selected ? 'text-slate-300' : 'text-slate-400'}`}>
+                            {item.sublabel}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </nav>
 
-          {/* Action Buttons */}
+          {/* Action Buttons (Only 2 Clean Actions) */}
           <div className="flex items-center gap-2.5">
             {posContext?.token && posContext?.user ? (
               <div className="flex items-center gap-2">
-                <span className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-700">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  {posContext.user.name} ({posContext.user.role})
-                </span>
                 <button
-                  onClick={() => { window.location.href = '/pos'; }}
-                  className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm transition-all"
+                  type="button"
+                  onClick={() => {
+                    window.location.href = '/pos';
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold text-white bg-slate-900 hover:bg-slate-800 shadow-sm transition-all cursor-pointer"
                 >
-                  Buka Kasir POS &rarr;
+                  Buka Kasir &rarr;
                 </button>
                 <button
-                  onClick={() => { window.location.href = '/dashboard'; }}
-                  className="hidden sm:inline-flex px-3 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-700 hover:bg-slate-100 transition-all"
-                >
-                  Dashboard
-                </button>
-                <button
+                  type="button"
                   onClick={() => posContext.logout()}
-                  className="px-2.5 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition-all"
-                  title="Keluar dari sesi saat ini"
+                  className="px-2.5 py-2 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 transition-all cursor-pointer"
                 >
                   Keluar
                 </button>
@@ -529,29 +629,22 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
             ) : (
               <>
                 <button
+                  type="button"
                   onClick={onNavigateLogin}
-                  className="px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-slate-700 hover:text-indigo-600 hover:bg-slate-100 transition-all"
+                  className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold text-slate-700 hover:text-slate-950 hover:bg-slate-100 transition-all cursor-pointer"
                 >
                   Masuk
                 </button>
-                
-                {/* 1-Click Demo Button */}
                 <button
-                  onClick={() => setIsDemoModalOpen(true)}
-                  disabled={demoLoading}
-                  className="hidden sm:flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 transition-all active:scale-95 disabled:opacity-70"
-                  title="Coba demo akun 5 vertikal industri"
-                >
-                  <Zap size={14} className="text-amber-500 fill-amber-500" />
-                  <span>Akun Demo (5 Industri)</span>
-                </button>
-
-                {/* Main CTA */}
-                <button
+                  type="button"
                   onClick={() => handleOpenRegisterWithVertical(currentVertical.wizardType)}
-                  className="flex items-center gap-1.5 px-4 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-md shadow-indigo-600/20 transition-all active:scale-95"
+                  className={`flex items-center gap-1.5 px-4 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold shadow-md transition-all active:scale-95 cursor-pointer ${
+                    isBengkelLanding
+                      ? 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950 shadow-orange-500/20'
+                      : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-indigo-600/20'
+                  }`}
                 >
-                  <span>Daftar Gratis</span>
+                  <span>Coba Gratis 14 Hari</span>
                   <ArrowRight size={14} />
                 </button>
               </>
@@ -560,300 +653,185 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
         </div>
       </header>
 
-      {/* ─── 2. HERO SECTION MULTI-VERTICAL (DILENGKAPI MOCKUP REALISTIS) ─────────────── */}
-      <section 
-        className="relative overflow-hidden bg-gradient-to-br from-[#0b0f19] via-[#111728] to-[#1c1938] text-white pt-10 pb-16 sm:pt-14 sm:pb-24"
-      >
-        {/* Ambient Glows */}
-        <div className={`absolute top-0 left-1/4 w-[28rem] h-[28rem] ${currentVertical.theme.glowColor} rounded-full blur-3xl pointer-events-none -translate-y-1/2 transition-colors duration-700`} />
-        <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-indigo-600/15 rounded-full blur-3xl pointer-events-none translate-y-1/2" />
+      {/* ─── 2. HERO SECTION (FOCUSED, ZERO CLUTTER, DUAL-DEVICE VISUAL) ──── */}
+      <section className="relative overflow-hidden bg-gradient-to-br from-[#090D16] via-[#0F172A] to-[#161F33] text-white pt-10 pb-16 sm:pt-16 sm:pb-24">
+        {/* Technical Grid & Glow */}
+        <div
+          className={`absolute top-0 left-1/4 w-[28rem] h-[28rem] ${currentVertical.theme.glowColor} rounded-full blur-3xl pointer-events-none -translate-y-1/2`}
+        />
+        <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none translate-y-1/2" />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
-          
-          {/* Vertical Selector Bar (Pills 5 Vertikal) */}
-          <div className="flex flex-col items-center mb-8 sm:mb-12">
-            <span className="text-[11px] font-bold tracking-wider uppercase text-slate-400 mb-3 flex items-center gap-1.5">
-              <Sparkles size={13} className="text-amber-400" />
-              <span>Pilih Jenis Usaha Anda untuk Melihat Solusi Spesifik:</span>
-            </span>
-            <div className="flex flex-wrap items-center justify-center gap-2 p-1.5 bg-slate-900/80 border border-slate-700/60 rounded-2xl sm:rounded-full backdrop-blur-xl shadow-2xl max-w-full">
-              {VERTICAL_LANDING_ITEMS.map((item) => {
-                const IconComp = item.badgeIcon;
-                const isSelected = activeVertical === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => handleSelectVertical(item.id)}
-                    className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl sm:rounded-full text-xs sm:text-sm font-bold transition-all duration-300 cursor-pointer ${
-                      isSelected
-                        ? `${item.theme.accentBg} ${item.theme.accentText} border ${item.theme.accentBorder} shadow-lg scale-105`
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
-                    }`}
-                  >
-                    <IconComp size={16} className={isSelected ? item.theme.accentText : 'text-slate-400'} />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+          {/* Compact Mobile Vertical Switcher */}
+          <div className="flex lg:hidden items-center justify-center gap-1.5 overflow-x-auto pb-6">
+            {VERTICAL_LANDING_ITEMS.map(item => {
+              const IconComp = item.badgeIcon;
+              const isSelected = activeVertical === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectVertical(item.id)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border transition-all cursor-pointer ${
+                    isSelected
+                      ? `${item.theme.accentBg} ${item.theme.accentText} ${item.theme.accentBorder}`
+                      : 'bg-slate-900/70 text-slate-300 border-slate-700/70'
+                  }`}
+                >
+                  <IconComp size={13} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
           </div>
 
-          {/* Dynamic 2-Column Hero Content */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-            
-            {/* Left Column (Dynamic Copywriting & CTAs) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+            {/* Left Copywriting — Single Clear Value Prop + 2 Clean CTAs */}
             <div className="lg:col-span-6 text-center lg:text-left">
-              
-              {/* Category Pill */}
-              <div className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-bold shadow-inner backdrop-blur-md mb-5 ${currentVertical.theme.pillBg}`}>
-                {React.createElement(currentVertical.badgeIcon, { size: 14, className: currentVertical.theme.accentText })}
+              <div
+                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-extrabold backdrop-blur-md mb-5 ${currentVertical.theme.pillBg}`}
+              >
+                {React.createElement(currentVertical.badgeIcon, {
+                  size: 14,
+                  className: currentVertical.theme.accentText
+                })}
                 <span>{currentVertical.badge}</span>
               </div>
 
-              {/* Dynamic Headline */}
-              <h1 className="text-3xl sm:text-5xl lg:text-[3.1rem] font-black tracking-tight text-white leading-[1.14] mb-5">
+              <h1 className="text-3xl sm:text-5xl lg:text-[3.05rem] font-black tracking-tight text-white leading-[1.13] mb-5">
                 {currentVertical.title}
               </h1>
 
-              {/* Dynamic Subtitle */}
-              <p className="text-base sm:text-lg text-slate-200 font-normal leading-relaxed mb-8 max-w-xl">
+              <p className="text-sm sm:text-lg text-slate-300 leading-relaxed mb-8 max-w-xl mx-auto lg:mx-0">
                 {currentVertical.subtitle}
               </p>
 
-              {/* Proof Badges (Rating, Users, Offline) */}
-              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-3 sm:gap-4 mb-8 text-xs sm:text-sm font-bold">
-                <div className="flex items-center gap-1.5 bg-white/10 px-3 py-1.5 rounded-xl border border-white/15 backdrop-blur-sm">
-                  <Star size={15} className="text-amber-400 fill-amber-400" />
-                  <span>Rating {currentVertical.rating}</span>
-                </div>
-                <div className="flex items-center gap-1.5 bg-white/10 px-3 py-1.5 rounded-xl border border-white/15 backdrop-blur-sm">
-                  <Users size={15} className="text-indigo-300" />
-                  <span>{currentVertical.usersCount}</span>
-                </div>
-                <div className="flex items-center gap-1.5 bg-white/10 px-3 py-1.5 rounded-xl border border-white/15 backdrop-blur-sm">
-                  <Zap size={15} className="text-emerald-400 fill-emerald-400" />
-                  <span>{currentVertical.offlineStatus}</span>
-                </div>
-              </div>
-
-              {/* ─── Hero Quick Lead Form (High-Conversion Facebook Ads Optimization) ─── */}
-              <div className="bg-slate-900/80 border border-slate-700/80 backdrop-blur-xl rounded-2xl p-4 sm:p-5 shadow-2xl mb-6 text-left max-w-xl">
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-emerald-400">
-                      Pendaftaran Cepat — Siap Pakai 14 Hari
-                    </span>
-                  </div>
-                  <span className="text-[10px] sm:text-[11px] text-slate-400 font-medium">100% Gratis</span>
-                </div>
-
-                <form onSubmit={handleHeroQuickSubmit} className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                        Nama Toko / Usaha *
-                      </label>
-                      <div className="relative">
-                        <Store size={15} className="absolute left-3 top-3 text-slate-400" />
-                        <input
-                          type="text"
-                          required
-                          placeholder={
-                            activeVertical === 'bengkel' ? "Contoh: Bengkel Jaya Motor" :
-                            activeVertical === 'retail' ? "Contoh: Toko Grosir Berkah" :
-                            activeVertical === 'laundry' ? "Contoh: Berkah Laundry" :
-                            activeVertical === 'rental' ? "Contoh: Sanggar Baju Bodo" :
-                            "Contoh: Kafe Senja Bahagia"
-                          }
-                          value={heroStoreName}
-                          onChange={(e) => setHeroStoreName(e.target.value)}
-                          className="w-full pl-9 pr-3 py-2.5 bg-slate-800/90 border border-slate-700 rounded-xl text-xs font-semibold text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                        Nomor WhatsApp Aktif *
-                      </label>
-                      <div className="relative">
-                        <Phone size={15} className="absolute left-3 top-3 text-emerald-400" />
-                        <input
-                          type="tel"
-                          required
-                          placeholder="0812-xxxx-xxxx"
-                          value={heroPhone}
-                          onChange={(e) => setHeroPhone(e.target.value)}
-                          className="w-full pl-9 pr-3 py-2.5 bg-slate-800/90 border border-slate-700 rounded-xl text-xs font-semibold text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 font-mono"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row items-center gap-2.5 pt-1">
-                    <button
-                      type="submit"
-                      className={`w-full sm:flex-1 py-3 px-5 rounded-xl font-black text-xs sm:text-sm text-white shadow-lg transition-all hover:scale-[1.01] active:scale-95 flex items-center justify-center gap-2 bg-gradient-to-r ${currentVertical.theme.btnGradient}`}
-                    >
-                      <span>Mulai Coba Gratis Sekarang</span>
-                      <ArrowRight size={16} />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleOpenRegisterWithVertical(currentVertical.wizardType)}
-                      className="w-full sm:w-auto py-3 px-4 rounded-xl font-bold text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-all text-center whitespace-nowrap"
-                    >
-                      Form Lengkap &rarr;
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1">
-                    <span className="flex items-center gap-1">
-                      <CheckCircle2 size={12} className="text-emerald-400" /> Tanpa kartu kredit
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <CheckCircle2 size={12} className="text-emerald-400" /> Langsung aktif 30 detik
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <CheckCircle2 size={12} className="text-emerald-400" /> Support CS WA
-                    </span>
-                  </div>
-                </form>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3.5 mb-8">
+              {/* 2 Clear Competing-Free CTAs */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center lg:justify-start gap-3.5 mb-6">
                 <button
+                  type="button"
                   onClick={() => handleOpenRegisterWithVertical(currentVertical.wizardType)}
-                  className={`w-full sm:w-auto flex items-center justify-center gap-2.5 px-8 py-4 rounded-2xl text-sm sm:text-base font-black shadow-xl transition-all hover:scale-[1.02] active:scale-95 bg-gradient-to-r ${currentVertical.theme.btnGradient}`}
+                  className={`flex items-center justify-center gap-2.5 px-7 py-4 rounded-2xl text-sm sm:text-base font-black shadow-xl transition-all hover:scale-[1.02] active:scale-95 cursor-pointer bg-gradient-to-r ${currentVertical.theme.btnGradient}`}
                 >
                   <span>{currentVertical.ctaText}</span>
                   <ArrowRight size={18} />
                 </button>
 
                 <button
+                  type="button"
                   onClick={handleLaunchCurrentVerticalDemo}
                   disabled={demoLoading}
-                  className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-4 rounded-2xl text-sm sm:text-base font-bold text-white bg-white/10 hover:bg-white/20 border border-white/20 backdrop-blur-md shadow-sm transition-all hover:scale-[1.02] active:scale-95 disabled:opacity-70"
+                  className="flex items-center justify-center gap-2 px-6 py-4 rounded-2xl text-sm sm:text-base font-bold text-white bg-white/10 hover:bg-white/15 border border-white/20 backdrop-blur-md transition-all active:scale-95 disabled:opacity-70 cursor-pointer"
                 >
-                  <Zap size={18} className="text-amber-400 fill-amber-400" />
-                  <span>{demoLoading ? `Menyiapkan ${currentVertical.label}...` : `⚡ Coba Demo ${currentVertical.label} (1-Klik)`}</span>
+                  <Zap size={17} className="text-amber-400 fill-amber-400" />
+                  <span>
+                    {demoLoading ? `Menyiapkan ${currentVertical.label}...` : `Coba Demo ${currentVertical.label} (1-Klik)`}
+                  </span>
                 </button>
               </div>
 
-              {/* Quick Link to open all 5 demo accounts modal */}
-              <div className="mb-8 text-center lg:text-left">
-                <button
-                  type="button"
-                  onClick={() => setIsDemoModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 text-xs text-indigo-200 hover:text-white underline font-semibold transition-colors"
-                >
-                  <Sparkles size={13} className="text-amber-300" />
-                  <span>Lihat & coba 5 akun demo industri lainnya (Bengkel, Retail, Laundry, Rental, Admin) &rarr;</span>
-                </button>
-              </div>
-
-              {/* Guarantee List */}
-              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-5 text-xs text-slate-300 font-medium">
+              {/* Honest Concrete Capabilities Strip */}
+              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-x-5 gap-y-2 text-xs text-slate-300 font-semibold">
                 <span className="flex items-center gap-1.5">
-                  <CheckCircle2 size={15} className="text-amber-400" />
-                  14 Hari Gratis Penuh
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <CheckCircle2 size={15} className="text-amber-400" />
+                  <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
                   Tanpa Kartu Kredit
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <CheckCircle2 size={15} className="text-amber-400" />
-                  Katalog & Data Contoh Otomatis
+                  <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+                  {isBengkelLanding ? 'Pajak Default 0% (Bisa Diatur)' : currentVertical.rating}
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+                  {currentVertical.offlineStatus}
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+                  Data Terisolasi &amp; Backup Mandiri
                 </span>
               </div>
-
             </div>
 
-            {/* Right Column (Live Adaptive POS Tablet Mockup Simulator) */}
+            {/* Right Dual-Device Visual: Tablet POS + Floating WA Customer Notification */}
             <div className="lg:col-span-6">
               <div className="relative mx-auto max-w-lg lg:max-w-none">
-                
-                {/* Tablet Frame */}
-                <div className="relative rounded-3xl p-3 sm:p-4 bg-slate-900/90 border-2 border-slate-700/80 shadow-2xl backdrop-blur-xl group transition-all duration-500">
-                  
-                  {/* Tablet Top Bezel Camera & Status Bar */}
-                  <div className="flex items-center justify-between px-3 py-1.5 bg-slate-950/60 rounded-t-2xl border-b border-slate-800 text-[11px] text-slate-400 mb-3">
+                <div className="relative rounded-3xl p-3 sm:p-4 bg-slate-900/95 border border-slate-700/80 shadow-2xl">
+                  {/* Tablet Top Bar */}
+                  <div className="flex items-center justify-between px-3 py-1.5 bg-slate-950/70 rounded-t-2xl border-b border-slate-800 text-[11px] text-slate-400 mb-3">
                     <div className="flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                      <span className="font-mono text-white text-[10px]">CodePOS v2.10 • {currentVertical.label}</span>
+                      <span className="font-mono text-white text-[10px]">
+                        CodeNusa POS • {currentVertical.label}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] text-slate-400">Offline-Ready ⚡</span>
-                      <div className="w-2 h-2 rounded-full bg-slate-600" />
-                    </div>
+                    <span className="text-[10px] text-emerald-400 font-bold">Offline-Ready ⚡</span>
                   </div>
 
                   {/* Mockup Screen Body */}
                   <div className="bg-slate-950/90 rounded-2xl p-4 sm:p-5 border border-slate-800/80 text-left">
-                    
-                    {/* Header Row */}
-                    <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
+                    <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3 gap-2">
                       <div>
-                        <div className="text-xs font-bold text-slate-400">{currentVertical.mockup.screenTitle}</div>
-                        <div className="text-base font-black text-white flex items-center gap-2">
+                        <div className="text-[11px] font-bold text-slate-400">
+                          {currentVertical.mockup.screenTitle}
+                        </div>
+                        <div className="text-base font-black text-white flex flex-wrap items-center gap-2">
                           <span>{currentVertical.mockup.orderNumber}</span>
-                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${currentVertical.mockup.statusBadgeColor}`}>
+                          <span
+                            className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${currentVertical.mockup.statusBadgeColor}`}
+                          >
                             {currentVertical.mockup.statusBadge}
                           </span>
                         </div>
                       </div>
-                      <div className="text-right">
-                        <div className="text-[10px] text-slate-500 uppercase font-semibold">{currentVertical.mockup.infoLabel}</div>
+                      <div className="text-right shrink-0">
+                        <div className="text-[10px] text-slate-500 uppercase font-semibold">
+                          {currentVertical.mockup.infoLabel}
+                        </div>
                         <div className="text-xs font-bold text-slate-200">{currentVertical.mockup.infoValue}</div>
                       </div>
                     </div>
 
-                    {/* Tag Pill */}
                     <div className="mb-3">
-                      <span className="inline-block text-[11px] px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 font-medium">
+                      <span className="inline-block text-[11px] px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-300 font-semibold">
                         {currentVertical.mockup.tagPill}
                       </span>
                     </div>
 
-                    {/* Order / Transaction Items List */}
                     <div className="space-y-2 mb-4">
                       {currentVertical.mockup.items.map((item, i) => (
-                        <div key={i} className="flex items-center justify-between p-2 rounded-xl bg-slate-900/80 border border-slate-800/60 text-xs">
-                          <div>
-                            <div className="font-bold text-slate-200">{item.name}</div>
+                        <div
+                          key={i}
+                          className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900/90 border border-slate-800/70 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-100 truncate">{item.name}</div>
                             {item.tag && <div className="text-[10px] text-slate-400">{item.tag}</div>}
                           </div>
-                          <div className="text-right pl-3">
-                            <span className="text-slate-400 mr-2">{item.qty}</span>
+                          <div className="text-right pl-3 shrink-0">
+                            <span className="text-slate-400 mr-2 text-[11px]">{item.qty}</span>
                             <span className="font-mono font-bold text-white">{item.price}</span>
                           </div>
                         </div>
                       ))}
                     </div>
 
-                    {/* Financial Summary */}
                     <div className="pt-3 border-t border-slate-800 space-y-1.5 text-xs mb-4">
                       <div className="flex justify-between text-slate-400">
-                        <span>Subtotal Transaksi</span>
+                        <span>Subtotal</span>
                         <span className="font-mono">{currentVertical.mockup.subtotal}</span>
                       </div>
                       {currentVertical.mockup.taxOrDeposit && (
-                        <div className="flex justify-between text-amber-400/90 text-[11px]">
+                        <div className="flex justify-between text-amber-300 text-[11px] font-semibold">
                           <span>{currentVertical.mockup.taxOrDeposit}</span>
                         </div>
                       )}
-                      <div className="flex justify-between text-sm font-black text-white pt-1 border-t border-slate-800/60">
-                        <span>Total Pembayaran</span>
+                      <div className="flex justify-between text-sm font-black text-white pt-1.5 border-t border-slate-800/60">
+                        <span>Total Tagihan</span>
                         <span className="font-mono text-emerald-400">{currentVertical.mockup.total}</span>
                       </div>
                     </div>
 
-                    {/* Action Button & Chips */}
-                    <button 
+                    <button
+                      type="button"
                       onClick={() => handleOpenRegisterWithVertical(currentVertical.wizardType)}
                       className={`w-full py-2.5 rounded-xl text-xs font-black shadow-md transition-all active:scale-95 cursor-pointer ${currentVertical.mockup.actionButtonColor}`}
                     >
@@ -862,659 +840,645 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
 
                     <div className="flex flex-wrap gap-1.5 mt-3 pt-3 border-t border-slate-800/60">
                       {currentVertical.mockup.chips.map((chip, ci) => (
-                        <span key={ci} className="text-[10px] px-2 py-0.5 rounded-md bg-slate-800/70 text-slate-400 border border-slate-700/50">
+                        <span
+                          key={ci}
+                          className="text-[10px] px-2 py-0.5 rounded-md bg-slate-800/80 text-slate-300 border border-slate-700/60"
+                        >
                           ✓ {chip}
                         </span>
                       ))}
                     </div>
-
                   </div>
 
-                  {/* Floating Micro Badge Kiri Atas */}
-                  <div className="hidden sm:flex absolute -top-4 -left-4 bg-white/95 backdrop-blur-md p-3 rounded-2xl border border-white/40 shadow-2xl items-center gap-2.5 text-xs text-slate-900">
-                    <div className={`w-8 h-8 rounded-xl ${currentVertical.theme.accentBg} ${currentVertical.theme.accentText} flex items-center justify-center font-black`}>
-                      {React.createElement(currentVertical.floatingMicroTop.icon, { size: 16 })}
+                  {/* Floating WhatsApp Notification Bubble Overlay (Bengkel Flagship Differentiator!) */}
+                  {isBengkelLanding && (
+                    <div className="mt-3 sm:mt-0 sm:absolute sm:-bottom-7 sm:-right-4 max-w-xs bg-[#DCF8C6] text-slate-900 rounded-2xl p-3 border-2 border-emerald-500/80 shadow-2xl text-left">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="inline-flex items-center gap-1.5 text-[10px] font-black text-emerald-900">
+                          <MessageCircle size={12} className="text-emerald-700 fill-emerald-600/20" />
+                          WA Pelanggan • Otomatis Terkirim
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-semibold flex items-center gap-0.5">
+                          10:02 <CheckCheck size={12} className="text-sky-600" />
+                        </span>
+                      </div>
+                      <p className="text-[11px] leading-snug text-slate-800">
+                        Halo <strong>Pak Hendra</strong>, servis <strong>Vario 160 (DD 4512 AB)</strong> sudah{' '}
+                        <strong>SELESAI</strong> (Rp 188.000). Lihat Nota Digital:{' '}
+                        <span className="text-emerald-800 underline font-mono">codenusa.id/invoice/spk/...</span>
+                      </p>
                     </div>
-                    <div>
-                      <div className="font-extrabold text-[12px]">{currentVertical.floatingMicroTop.value}</div>
-                      <div className="text-[10px] text-slate-500 font-medium">{currentVertical.floatingMicroTop.label}</div>
-                    </div>
-                  </div>
-
-                  {/* Floating Micro Badge Kanan Bawah */}
-                  <div className="hidden sm:flex absolute -bottom-5 -right-3 bg-white/95 backdrop-blur-md p-3 rounded-2xl border border-white/40 shadow-2xl items-center gap-2.5 text-xs text-slate-900">
-                    <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-black">
-                      {React.createElement(currentVertical.floatingMicroBottom.icon, { size: 16 })}
-                    </div>
-                    <div>
-                      <div className="font-extrabold text-[12px]">{currentVertical.floatingMicroBottom.value}</div>
-                      <div className="text-[10px] text-slate-500 font-medium">{currentVertical.floatingMicroBottom.label}</div>
-                    </div>
-                  </div>
-
+                  )}
                 </div>
-
               </div>
             </div>
-
           </div>
-
         </div>
       </section>
 
-      {/* ─── 3. SOLUSI BERDASARKAN JENIS USAHA UMKM ───────────── */}
-      <section id="solusi" className="py-20 bg-white border-y border-slate-100">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          
-          <div className="text-center max-w-3xl mx-auto mb-14">
-            <span className="px-3 py-1 bg-indigo-50 text-indigo-700 rounded-full text-xs font-bold uppercase tracking-wider">
-              Ekosistem Terintegrasi Multi-UMKM
-            </span>
-            <h2 className="text-2xl sm:text-4xl font-black text-slate-900 mt-3 mb-3">
-              Solusi Lengkap untuk 5 Industri Usaha UMKM
-            </h2>
-            <p className="text-sm sm:text-base text-slate-500">
-              Tidak ada sistem satu ukuran untuk semua. CodePOS menghadirkan modul operasional khusus yang menjawab kebutuhan spesifik bisnis Anda tanpa kompromi.
-            </p>
-          </div>
-
-          {/* Interactive Feature List & Preview */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            
-            {/* Left Column: Solution Selector Cards */}
-            <div className="lg:col-span-5 space-y-3">
-              {INDUSTRY_SOLUTIONS.map((sol, index) => {
-                const IconComponent = sol.icon;
-                const isActive = activeSolutionIndex === index;
-
-                return (
-                  <div
-                    key={sol.id}
-                    onClick={() => setActiveSolutionIndex(index)}
-                    className={`p-5 rounded-3xl border transition-all cursor-pointer text-left ${
-                      isActive 
-                        ? 'border-indigo-600 bg-indigo-50/50 shadow-sm ring-1 ring-indigo-500/20' 
-                        : 'border-slate-200/80 hover:border-slate-300 bg-white'
-                    }`}
-                  >
-                    <div className="flex items-start gap-3.5">
-                      <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 transition-colors ${
-                        isActive ? 'bg-indigo-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600'
-                      }`}>
-                        <IconComponent size={20} />
-                      </div>
-                      <div>
-                        <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full ${sol.badgeTone}`}>
-                          {sol.badge}
-                        </span>
-                        <h3 className="text-base font-bold text-slate-900 mt-1.5 mb-1">{sol.title}</h3>
-                        <p className="text-xs text-slate-500 leading-relaxed line-clamp-2">{sol.description}</p>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Right Column: Detailed Active Showcase */}
-            <div className="lg:col-span-7">
-              {(() => {
-                const activeSol = INDUSTRY_SOLUTIONS[activeSolutionIndex] || INDUSTRY_SOLUTIONS[0];
-                const ActiveIcon = activeSol.icon;
-                return (
-                  <div className="bg-slate-50 rounded-[2.5rem] border border-slate-200/80 overflow-hidden shadow-sm flex flex-col justify-between p-6 sm:p-8">
-                    
-                    <div className="flex items-center gap-3 mb-4">
-                      <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/20">
-                        <ActiveIcon size={24} />
-                      </div>
-                      <div>
-                        <span className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full ${activeSol.badgeTone}`}>
-                          {activeSol.badge}
-                        </span>
-                        <h3 className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
-                          {activeSol.title}
-                        </h3>
-                      </div>
-                    </div>
-
-                    <p className="text-sm sm:text-base text-slate-600 leading-relaxed mb-6">
-                      {activeSol.description}
-                    </p>
-
-                    <div className="space-y-3 pt-4 border-t border-slate-200">
-                      <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">Fitur Utama & Keunggulan Khusus:</h4>
-                      {activeSol.points.map((pt, idx) => (
-                        <div key={idx} className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700">
-                          <Check size={16} className="text-emerald-600 shrink-0 mt-0.5" />
-                          <span>{pt}</span>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="mt-8 pt-6 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
-                      <span className="text-xs text-slate-500">Mulai operasional toko Anda hari ini tanpa kendala:</span>
-                      <button
-                        onClick={() => handleOpenRegisterWithVertical(activeSol.wizardType)}
-                        className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-indigo-600/20 transition-all flex items-center gap-2 active:scale-95 cursor-pointer"
-                      >
-                        <span>Coba Gratis untuk {activeSol.title.split(',')[0]}</span>
-                        <ArrowRight size={14} />
-                      </button>
-                    </div>
-
-                  </div>
-                );
-              })()}
-            </div>
-
-          </div>
-
-        </div>
-      </section>
-
-      {/* ─── 4. CARA MEMULAI TAHAP UJI COBA (3 LANGKAH RAMAH) ──────────────── */}
-      <section id="cara-kerja" className="py-16 bg-[#F8FAFC]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
-          
-          <div className="text-center max-w-2xl mx-auto mb-12">
-            <span className="px-3 py-1 bg-indigo-50 text-indigo-700 rounded-full text-xs font-bold uppercase tracking-wider">
-              Kemudahan Memulai
-            </span>
-            <h2 className="text-2xl sm:text-4xl font-black text-slate-900 mt-3 mb-2">
-              Mulai Uji Coba Tanpa Ribet dalam 3 Langkah
-            </h2>
-            <p className="text-sm text-slate-500">
-              Tidak butuh instalasi teknis rumit. Langsung buka lewat browser HP, tablet, atau laptop.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            
-            <div className="p-6 bg-white rounded-3xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center font-black text-lg mb-5 shadow-sm">
-                1
-              </div>
-              <h3 className="text-base font-bold text-slate-900 mb-2">
-                Daftar & Beri Nama Usaha
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
-                Cukup masukkan nama toko/bengkel/sanggar Anda dan pilih bidang usaha Anda. Proses registrasi hanya butuh 60 detik!
-              </p>
-            </div>
-
-            <div className="p-6 bg-white rounded-3xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center font-black text-lg mb-5 shadow-sm">
-                2
-              </div>
-              <h3 className="text-base font-bold text-slate-900 mb-2">
-                Katalog & Modul Siap Otomatis
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
-                Sistem langsung membuatkan data produk contoh, alur operasional, dan pengaturan standar sesuai vertikal usaha yang dipilih.
-              </p>
-            </div>
-
-            <div className="p-6 bg-white rounded-3xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center font-black text-lg mb-5 shadow-sm">
-                3
-              </div>
-              <h3 className="text-base font-bold text-slate-900 mb-2">
-                Langsung Buka Kasir & Cetak Struk
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
-                Buka kasir di tablet, laptop, atau smartphone Anda, mulai transaksi pertama, dan hubungkan printer thermal Anda.
-              </p>
-            </div>
-
-          </div>
-
-          {/* Quick CS Support Helper */}
-          <div className="mt-10 p-5 bg-gradient-to-r from-indigo-50/70 via-purple-50/40 to-slate-50 rounded-3xl border border-indigo-100 flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="flex items-center gap-3 text-left">
-              <div className="w-10 h-10 rounded-2xl bg-white flex items-center justify-center text-indigo-600 shadow-sm shrink-0">
-                <HeartHandshake size={20} />
-              </div>
-              <div>
-                <h4 className="text-sm font-bold text-slate-800">Butuh Bantuan Memasukkan Daftar Katalog & Menu Usaha Anda?</h4>
-                <p className="text-xs text-slate-500">Tim spesialis kami siap membantu mengimpor data produk Anda secara gratis selama masa uji coba.</p>
-              </div>
-            </div>
-            <a
-              href="https://wa.me/6281234567890?text=Halo%20Tim%20Codenusa,%20saya%20ingin%20dibantu%20setup%20uji%20coba%20usaha%20saya"
-              target="_blank"
-              rel="noreferrer"
-              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 shadow-sm transition-all"
-            >
-              <MessageCircle size={15} />
-              <span>Hubungi CS WhatsApp</span>
-            </a>
-          </div>
-
-        </div>
-      </section>
-
-      {/* ─── 5. SIMULATOR LIVE INTERAKTIF ─────────────────────────────────── */}
-      <section id="simulator" className="py-20 bg-white border-y border-slate-100">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
-          
-          <div className="text-center max-w-2xl mx-auto mb-10">
-            <span className="px-3 py-1 bg-indigo-50 text-indigo-700 rounded-full text-xs font-bold uppercase tracking-wider">
-              Uji Coba Langsung di Browser
-            </span>
-            <h2 className="text-2xl sm:text-4xl font-black text-slate-900 mt-3 mb-2">
-              Rasakan Kemudahan Aplikasi Kasir Ini
-            </h2>
-            <p className="text-sm sm:text-base text-slate-500">
-              Silakan klik menu makanan di bawah atau ganti tab untuk melihat bagaimana pesanan kasir dan tiket dapur terhubung secara real-time.
-            </p>
-          </div>
-
-          {/* Simulator Tabs */}
-          <div className="flex items-center justify-center gap-1.5 p-1.5 bg-slate-100 rounded-2xl max-w-xl mx-auto mb-8 overflow-x-auto">
-            <button
-              onClick={() => setActiveTab('pos')}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
-                activeTab === 'pos'
-                  ? 'bg-white text-indigo-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Store size={15} />
-              <span>Kasir POS</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('kds')}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
-                activeTab === 'kds'
-                  ? 'bg-white text-indigo-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ChefHat size={15} />
-              <span>Layar Dapur (KDS)</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('warehouse')}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
-                activeTab === 'warehouse'
-                  ? 'bg-white text-indigo-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Package size={15} />
-              <span>Resep HPP & Stok</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('analytics')}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
-                activeTab === 'analytics'
-                  ? 'bg-white text-indigo-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <BarChart3 size={15} />
-              <span>Laporan Kasir</span>
-            </button>
-          </div>
-
-          {/* Simulator Container */}
-          <div className="bg-[#F8FAFC] rounded-[2.5rem] border border-slate-200/80 shadow-md p-6 sm:p-8 min-h-[440px] relative overflow-hidden">
-            
-            {/* Top Bar */}
-            <div className="flex items-center justify-between pb-4 mb-4 border-b border-slate-200">
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-full bg-rose-400" />
-                <span className="w-3 h-3 rounded-full bg-amber-400" />
-                <span className="w-3 h-3 rounded-full bg-emerald-400" />
-                <span className="text-xs text-slate-500 font-mono ml-2">codenusa-pos // mode-simulasi-aktif</span>
-              </div>
-              <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                ● Live Interaktif
+      {/* ─── 3. PAIN VS SOLUSI BENGKEL (ATAU SOLUSI INDUSTRI NON-BENGKEL) ──── */}
+      {isBengkelLanding ? (
+        <section id="solusi" className="py-20 bg-white border-b border-slate-200/70">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="text-center max-w-3xl mx-auto mb-14">
+              <span className="px-3.5 py-1 bg-orange-50 text-orange-700 border border-orange-200 rounded-full text-xs font-extrabold uppercase tracking-wider">
+                Kenapa Pemilik Bengkel Pindah ke CodeNusa
               </span>
+              <h2 className="text-2xl sm:text-4xl font-black text-slate-900 mt-3 mb-3">
+                Tutup 6 Sumber Kebocoran Paling Sering di Bengkel
+              </h2>
+              <p className="text-sm sm:text-base text-slate-500">
+                Dari sparepart yang tidak tercatat, salah hitung komisi mekanik, sampai pelanggan yang lupa balik ganti oli — semuanya dikunci otomatis dalam satu sistem.
+              </p>
             </div>
 
-            {/* TAB 1: POS VIEW */}
-            {activeTab === 'pos' && (
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fade-in">
-                <div className="lg:col-span-2 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div className="flex gap-2">
-                      <span className="px-3 py-1 bg-indigo-50 text-indigo-700 rounded-lg text-xs font-bold border border-indigo-100">Semua Menu</span>
-                      <span className="px-3 py-1 bg-white text-slate-600 rounded-lg text-xs font-bold border border-slate-200">Ramen & Mie</span>
-                      <span className="px-3 py-1 bg-white text-slate-600 rounded-lg text-xs font-bold border border-slate-200">Minuman Kopi</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs text-slate-500 font-medium">Pilih Meja:</span>
-                      <select
-                        value={simulatedTable}
-                        onChange={(e) => setSimulatedTable(e.target.value)}
-                        className="px-2.5 py-1 bg-white border border-slate-200 text-slate-800 rounded-lg text-xs font-bold"
-                      >
-                        <option value="Meja 01">Meja 01</option>
-                        <option value="Meja 04">Meja 04 (Indoor)</option>
-                        <option value="Meja 08">Meja 08 (Outdoor)</option>
-                        <option value="Takeaway">Takeaway (Bungkus)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* Menu Items Grid */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div 
-                      onClick={() => handleAddToCart({ id: 1, name: 'Tori Paitan Ramen', price: 48000, category: 'Ramen' })}
-                      className="p-3.5 bg-white hover:bg-indigo-50/40 rounded-2xl border border-slate-200/80 hover:border-indigo-300 transition-all cursor-pointer group shadow-sm"
-                    >
-                      <div className="text-xs font-bold text-slate-800 group-hover:text-indigo-700">Tori Paitan Ramen</div>
-                      <div className="text-xs text-indigo-600 font-black mt-1">Rp 48.000</div>
-                      <div className="text-[10px] text-slate-400 mt-2 flex justify-between items-center">
-                        <span>Stok: 42 porsi</span>
-                        <span className="text-indigo-600 font-bold group-hover:underline">+ Tambah</span>
-                      </div>
-                    </div>
-
-                    <div 
-                      onClick={() => handleAddToCart({ id: 2, name: 'Spicy Miso Ramen', price: 52000, category: 'Ramen' })}
-                      className="p-3.5 bg-white hover:bg-indigo-50/40 rounded-2xl border border-slate-200/80 hover:border-indigo-300 transition-all cursor-pointer group shadow-sm"
-                    >
-                      <div className="text-xs font-bold text-slate-800 group-hover:text-indigo-700">Spicy Miso Ramen</div>
-                      <div className="text-xs text-indigo-600 font-black mt-1">Rp 52.000</div>
-                      <div className="text-[10px] text-slate-400 mt-2 flex justify-between items-center">
-                        <span>Stok: 28 porsi</span>
-                        <span className="text-indigo-600 font-bold group-hover:underline">+ Tambah</span>
-                      </div>
-                    </div>
-
-                    <div 
-                      onClick={() => handleAddToCart({ id: 3, name: 'Matcha Latte Ice', price: 28000, category: 'Drink' })}
-                      className="p-3.5 bg-white hover:bg-indigo-50/40 rounded-2xl border border-slate-200/80 hover:border-indigo-300 transition-all cursor-pointer group shadow-sm"
-                    >
-                      <div className="text-xs font-bold text-slate-800 group-hover:text-indigo-700">Matcha Latte Ice</div>
-                      <div className="text-xs text-indigo-600 font-black mt-1">Rp 28.000</div>
-                      <div className="text-[10px] text-slate-400 mt-2 flex justify-between items-center">
-                        <span>Stok: 65 cup</span>
-                        <span className="text-indigo-600 font-bold group-hover:underline">+ Tambah</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="p-3 bg-indigo-50/60 border border-indigo-100 rounded-xl text-xs text-slate-600 flex items-center justify-between">
-                    <span>💡 <em>Klik menu di atas untuk menambah item ke pesanan kasir</em></span>
-                    <button 
-                      onClick={() => setSimulatedCart([])}
-                      className="text-slate-400 hover:text-rose-600 flex items-center gap-1 text-[11px] font-bold"
-                    >
-                      <Trash2 size={13} /> Reset
-                    </button>
-                  </div>
-                </div>
-
-                {/* Simulated Cart Summary */}
-                <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {BENGKEL_BEFORE_AFTER.map(item => (
+                <div
+                  key={item.id}
+                  className="bg-[#F8FAFC] rounded-3xl border border-slate-200 p-6 flex flex-col justify-between hover:border-orange-300 hover:shadow-md transition-all text-left"
+                >
                   <div>
-                    <div className="flex justify-between items-center pb-2.5 border-b border-slate-100">
-                      <span className="text-xs font-bold text-slate-800">Pesanan Kasir</span>
-                      <span className="text-[11px] px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded-md font-bold">{simulatedTable}</span>
+                    <div className="flex items-center justify-between gap-2 mb-4">
+                      <span className="text-xs font-black text-slate-900">{item.category}</span>
+                      <span className="text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {item.impactTag}
+                      </span>
                     </div>
 
-                    <div className="space-y-2 py-3 text-xs max-h-[160px] overflow-y-auto">
-                      {simulatedCart.length === 0 ? (
-                        <div className="text-center py-6 text-slate-400 text-xs">Keranjang masih kosong</div>
-                      ) : (
-                        simulatedCart.map(item => (
-                          <div key={item.id} className="flex justify-between items-center text-slate-700">
-                            <div>
-                              <div className="font-bold text-slate-900">{item.name}</div>
-                              <div className="text-[10px] text-slate-400">Rp {item.price.toLocaleString('id-ID')}</div>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <button 
-                                onClick={() => handleUpdateQty(item.id, -1)}
-                                className="w-5 h-5 bg-slate-100 border border-slate-200 rounded flex items-center justify-center hover:bg-slate-200 text-slate-600"
-                              >
-                                <Minus size={11} />
-                              </button>
-                              <span className="font-bold text-xs w-4 text-center">{item.qty}</span>
-                              <button 
-                                onClick={() => handleUpdateQty(item.id, 1)}
-                                className="w-5 h-5 bg-slate-100 border border-slate-200 rounded flex items-center justify-center hover:bg-slate-200 text-slate-600"
-                              >
-                                <Plus size={11} />
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      )}
+                    <div className="p-3 rounded-2xl bg-rose-50/70 border border-rose-200/70 mb-3">
+                      <div className="text-[10px] font-black uppercase text-rose-700 mb-1">
+                        ✕ Bengkel Manual / Kasir Biasa
+                      </div>
+                      <p className="text-xs text-slate-700 leading-relaxed">{item.before}</p>
                     </div>
-                  </div>
 
-                  <div className="pt-3 border-t border-slate-100 space-y-2">
-                    <div className="flex justify-between text-xs text-slate-500">
-                      <span>Pajak Resto (10%)</span>
-                      <span>Rp {cartTax.toLocaleString('id-ID')}</span>
+                    <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/80">
+                      <div className="text-[10px] font-black uppercase text-emerald-700 mb-1">
+                        ✓ Otomatis di CodeNusa Bengkel
+                      </div>
+                      <p className="text-xs text-slate-800 font-semibold leading-relaxed">{item.after}</p>
                     </div>
-                    <div className="flex justify-between text-sm font-black text-slate-900">
-                      <span>Total Tagihan</span>
-                      <span className="text-indigo-600 font-bold">Rp {cartTotal.toLocaleString('id-ID')}</span>
-                    </div>
-                    <button 
-                      onClick={() => setQrisModalOpen(true)}
-                      disabled={simulatedCart.length === 0}
-                      className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-all"
-                    >
-                      <CreditCard size={15} />
-                      <span>Simulasi Bayar QRIS</span>
-                    </button>
                   </div>
                 </div>
-              </div>
-            )}
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section id="solusi" className="py-20 bg-white border-y border-slate-100">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="text-center max-w-3xl mx-auto mb-14">
+              <span className="px-3 py-1 bg-indigo-50 text-indigo-700 rounded-full text-xs font-bold uppercase tracking-wider">
+                Ekosistem Terintegrasi Multi-UMKM
+              </span>
+              <h2 className="text-2xl sm:text-4xl font-black text-slate-900 mt-3 mb-3">
+                Solusi Lengkap untuk 5 Industri Usaha UMKM
+              </h2>
+              <p className="text-sm sm:text-base text-slate-500">
+                Modul operasional khusus yang menjawab kebutuhan spesifik bisnis Anda tanpa kompromi.
+              </p>
+            </div>
 
-            {/* TAB 2: KDS VIEW */}
-            {activeTab === 'kds' && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 animate-fade-in">
-                {kdsTickets.map(ticket => {
-                  const isPending = ticket.status === 'Pending';
-                  const isCooking = ticket.status === 'Cooking';
-
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              <div className="lg:col-span-5 space-y-3">
+                {INDUSTRY_SOLUTIONS.map((sol, index) => {
+                  const IconComponent = sol.icon;
+                  const isActive = activeSolutionIndex === index;
                   return (
-                    <div 
-                      key={ticket.id}
-                      className={`p-4 rounded-2xl border transition-all ${
-                        isCooking 
-                          ? 'bg-indigo-50/70 border-indigo-200 shadow-sm' 
-                          : isPending 
-                            ? 'bg-amber-50/70 border-amber-200' 
-                            : 'bg-emerald-50/70 border-emerald-200'
+                    <div
+                      key={sol.id}
+                      onClick={() => setActiveSolutionIndex(index)}
+                      className={`p-5 rounded-3xl border transition-all cursor-pointer text-left ${
+                        isActive
+                          ? 'border-indigo-600 bg-indigo-50/50 shadow-sm ring-1 ring-indigo-500/20'
+                          : 'border-slate-200/80 hover:border-slate-300 bg-white'
                       }`}
                     >
-                      <div className="flex justify-between items-center mb-2">
-                        <span className="text-xs font-black text-slate-900">{ticket.id} • {ticket.table}</span>
-                        <span className="text-[11px] font-mono font-bold flex items-center gap-1 text-slate-500">
-                          <Clock size={13} /> {ticket.elapsed}
-                        </span>
-                      </div>
-
-                      <div className="text-xs text-slate-700 space-y-1.5 mb-4 min-h-[48px]">
-                        {ticket.items.map((it, idx) => (
-                          <div key={idx} className="font-semibold">• {it}</div>
-                        ))}
-                      </div>
-
-                      {isPending && (
-                        <button 
-                          onClick={() => handleUpdateKdsStatus(ticket.id, 'Cooking')}
-                          className="w-full py-2 bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs rounded-xl transition-all shadow-sm active:scale-95"
+                      <div className="flex items-start gap-3.5">
+                        <div
+                          className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                            isActive ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'
+                          }`}
                         >
-                          Mulai Masak (Cooking)
-                        </button>
-                      )}
-
-                      {isCooking && (
-                        <button 
-                          onClick={() => handleUpdateKdsStatus(ticket.id, 'Ready')}
-                          className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl transition-all shadow-sm active:scale-95"
-                        >
-                          Siap Saji (Ready)
-                        </button>
-                      )}
-
-                      {!isPending && !isCooking && (
-                        <div className="text-center py-2 bg-emerald-100/80 text-emerald-800 text-xs font-bold rounded-xl flex items-center justify-center gap-1">
-                          <CheckCircle2 size={14} /> Siap Diantar Waiter
+                          <IconComponent size={20} />
                         </div>
-                      )}
+                        <div>
+                          <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full ${sol.badgeTone}`}>
+                            {sol.badge}
+                          </span>
+                          <h3 className="text-base font-bold text-slate-900 mt-1.5 mb-1">{sol.title}</h3>
+                          <p className="text-xs text-slate-500 leading-relaxed line-clamp-2">{sol.description}</p>
+                        </div>
+                      </div>
                     </div>
                   );
                 })}
               </div>
-            )}
 
-            {/* TAB 3: RESEP & GUDANG */}
-            {activeTab === 'warehouse' && (
-              <div className="space-y-4 animate-fade-in text-left">
-                <div className="p-4 bg-white rounded-2xl border border-slate-200">
-                  <div className="flex justify-between items-center mb-2">
-                    <span className="text-xs font-bold text-slate-800">Komposisi Resep HPP: Tori Paitan Ramen</span>
-                    <span className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                      HPP: Rp 16.400 / Porsi
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs text-slate-600 mt-3">
-                    <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/70">
-                      <div className="font-bold text-slate-800">Mie Basah Ramen</div>
-                      <div className="text-[11px] text-slate-400">120 gram (Rp 4.200)</div>
+              <div className="lg:col-span-7">
+                {(() => {
+                  const activeSol = INDUSTRY_SOLUTIONS[activeSolutionIndex] || INDUSTRY_SOLUTIONS[0];
+                  const ActiveIcon = activeSol.icon;
+                  return (
+                    <div className="bg-slate-50 rounded-[2.5rem] border border-slate-200/80 p-6 sm:p-8 text-left">
+                      <div className="flex items-center gap-3 mb-4">
+                        <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center">
+                          <ActiveIcon size={24} />
+                        </div>
+                        <div>
+                          <span className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full ${activeSol.badgeTone}`}>
+                            {activeSol.badge}
+                          </span>
+                          <h3 className="text-xl sm:text-2xl font-black text-slate-900 mt-1">{activeSol.title}</h3>
+                        </div>
+                      </div>
+                      <p className="text-sm sm:text-base text-slate-600 leading-relaxed mb-6">{activeSol.description}</p>
+                      <div className="space-y-3 pt-4 border-t border-slate-200">
+                        {activeSol.points.map((pt, idx) => (
+                          <div key={idx} className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700">
+                            <Check size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+                            <span>{pt}</span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mt-8 pt-6 border-t border-slate-200 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenRegisterWithVertical(activeSol.wizardType)}
+                          className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 cursor-pointer"
+                        >
+                          <span>Coba Gratis untuk {activeSol.title.split(',')[0]}</span>
+                          <ArrowRight size={14} />
+                        </button>
+                      </div>
                     </div>
-                    <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/70">
-                      <div className="font-bold text-slate-800">Kuah Kaldu Paitan</div>
-                      <div className="text-[11px] text-slate-400">250 ml (Rp 7.500)</div>
-                    </div>
-                    <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/70">
-                      <div className="font-bold text-slate-800">Chashu Ayam & Telur</div>
-                      <div className="text-[11px] text-slate-400">1 set komplit (Rp 4.700)</div>
-                    </div>
-                  </div>
-                </div>
-                <div className="p-3.5 bg-indigo-50/60 rounded-2xl border border-indigo-100 text-xs text-slate-600 flex items-center gap-2">
-                  <Sparkles size={16} className="text-indigo-600 shrink-0" />
-                  <span>Saat kasir mencatat penjualan 1 porsi Tori Paitan, stok mie, kaldu, dan telur di gudang otomatis terpotong presisi!</span>
-                </div>
+                  );
+                })()}
               </div>
-            )}
+            </div>
+          </div>
+        </section>
+      )}
 
-            {/* TAB 4: LAPORAN Z-REPORT */}
-            {activeTab === 'analytics' && (
-              <div className="space-y-4 animate-fade-in text-left">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {/* ─── 4. SPOTLIGHT WHATSAPP GATEWAY BENGKEL (5 SKENARIO INTERAKTIF) ─── */}
+      {isBengkelLanding && (
+        <BengkelWhatsAppShowcase
+          onStartTrial={() => handleOpenRegisterWithVertical('bengkel', 'GROWTH')}
+        />
+      )}
+
+      {/* ─── 5. SIMULATOR LIVE INTERAKTIF (100% SADAR-VERTIKAL) ─────────────── */}
+      {isBengkelLanding ? (
+        <BengkelInteractiveSimulator />
+      ) : (
+        <section id="simulator" className="py-20 bg-white border-y border-slate-100">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="text-center max-w-2xl mx-auto mb-10">
+              <span className="px-3 py-1 bg-indigo-50 text-indigo-700 rounded-full text-xs font-bold uppercase tracking-wider">
+                Uji Coba Langsung di Browser
+              </span>
+              <h2 className="text-2xl sm:text-4xl font-black text-slate-900 mt-3 mb-2">
+                Rasakan Kemudahan Aplikasi Kasir Ini
+              </h2>
+              <p className="text-sm sm:text-base text-slate-500">
+                Klik menu di bawah atau ganti tab untuk melihat alur kasir, layar dapur KDS, resep HPP, dan Z-Report secara real-time.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-center gap-1.5 p-1.5 bg-slate-100 rounded-2xl max-w-xl mx-auto mb-8 overflow-x-auto">
+              {[
+                { id: 'pos', label: 'Kasir POS', icon: Store },
+                { id: 'kds', label: 'Layar Dapur (KDS)', icon: ChefHat },
+                { id: 'warehouse', label: 'Resep HPP & Stok', icon: Package },
+                { id: 'analytics', label: 'Laporan Kasir', icon: BarChart3 }
+              ].map(t => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveCafeTab(t.id as any)}
+                  className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
+                    activeCafeTab === t.id ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <t.icon size={15} />
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="bg-[#F8FAFC] rounded-[2.5rem] border border-slate-200/80 shadow-md p-6 sm:p-8 min-h-[420px]">
+              {activeCafeTab === 'pos' && (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 text-left">
+                  <div className="lg:col-span-2 space-y-4">
+                    <div className="flex justify-between items-center">
+                      <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-3 py-1 rounded-lg">
+                        Simulasi Menu Kafe
+                      </span>
+                      <select
+                        value={simulatedTable}
+                        onChange={e => setSimulatedTable(e.target.value)}
+                        className="text-xs font-bold bg-white border border-slate-200 rounded-lg px-2.5 py-1"
+                      >
+                        <option>Meja 04</option>
+                        <option>Meja 08</option>
+                        <option>Takeaway</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {[
+                        { id: 1, name: 'Tori Paitan Ramen', price: 48000, category: 'Ramen', stock: '42 porsi' },
+                        { id: 2, name: 'Spicy Miso Ramen', price: 52000, category: 'Ramen', stock: '28 porsi' },
+                        { id: 3, name: 'Matcha Latte Ice', price: 28000, category: 'Drink', stock: '65 cup' }
+                      ].map(m => (
+                        <div
+                          key={m.id}
+                          onClick={() => handleAddToCart(m)}
+                          className="p-3.5 bg-white hover:bg-indigo-50/40 rounded-2xl border border-slate-200/80 hover:border-indigo-300 transition-all cursor-pointer shadow-xs"
+                        >
+                          <div className="text-xs font-bold text-slate-800">{m.name}</div>
+                          <div className="text-xs text-indigo-600 font-black mt-1">
+                            Rp {m.price.toLocaleString('id-ID')}
+                          </div>
+                          <div className="text-[10px] text-slate-400 mt-2 flex justify-between">
+                            <span>Stok: {m.stock}</span>
+                            <span className="text-indigo-600 font-bold">+ Tambah</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="p-3 bg-indigo-50/60 border border-indigo-100 rounded-xl text-xs text-slate-600 flex items-center justify-between">
+                      <span>💡 Klik menu di atas untuk menambah pesanan ke kasir</span>
+                      <button
+                        type="button"
+                        onClick={() => setSimulatedCart([])}
+                        className="text-slate-400 hover:text-rose-600 flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+                      >
+                        <Trash2 size={13} /> Reset
+                      </button>
+                    </div>
+                  </div>
+                  <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+                    <div>
+                      <div className="flex justify-between items-center pb-2.5 border-b border-slate-100">
+                        <span className="text-xs font-bold text-slate-800">Pesanan Kasir</span>
+                        <span className="text-[11px] px-2 py-0.5 bg-indigo-100 text-indigo-700 rounded-md font-bold">
+                          {simulatedTable}
+                        </span>
+                      </div>
+                      <div className="space-y-2 py-3 text-xs max-h-[160px] overflow-y-auto">
+                        {simulatedCart.length === 0 ? (
+                          <div className="text-center py-6 text-slate-400">Keranjang kosong</div>
+                        ) : (
+                          simulatedCart.map(item => (
+                            <div key={item.id} className="flex justify-between items-center">
+                              <div>
+                                <div className="font-bold text-slate-900">{item.name}</div>
+                                <div className="text-[10px] text-slate-400">
+                                  Rp {item.price.toLocaleString('id-ID')}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateQty(item.id, -1)}
+                                  className="w-5 h-5 bg-slate-100 border border-slate-200 rounded flex items-center justify-center cursor-pointer"
+                                >
+                                  <Minus size={11} />
+                                </button>
+                                <span className="font-bold text-xs w-4 text-center">{item.qty}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateQty(item.id, 1)}
+                                  className="w-5 h-5 bg-slate-100 border border-slate-200 rounded flex items-center justify-center cursor-pointer"
+                                >
+                                  <Plus size={11} />
+                                </button>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                    <div className="pt-3 border-t border-slate-100 space-y-2">
+                      <div className="flex justify-between text-xs text-slate-500">
+                        <span>Pajak (10%)</span>
+                        <span>Rp {cartTax.toLocaleString('id-ID')}</span>
+                      </div>
+                      <div className="flex justify-between text-sm font-black text-slate-900">
+                        <span>Total</span>
+                        <span className="text-indigo-600">Rp {cartTotal.toLocaleString('id-ID')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setQrisModalOpen(true)}
+                        disabled={simulatedCart.length === 0}
+                        className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <CreditCard size={15} />
+                        <span>Simulasi Bayar QRIS</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeCafeTab === 'kds' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-left">
+                  {kdsTickets.map(ticket => (
+                    <div
+                      key={ticket.id}
+                      className={`p-4 rounded-2xl border ${
+                        ticket.status === 'Cooking'
+                          ? 'bg-indigo-50/70 border-indigo-200'
+                          : ticket.status === 'Pending'
+                          ? 'bg-amber-50/70 border-amber-200'
+                          : 'bg-emerald-50/70 border-emerald-200'
+                      }`}
+                    >
+                      <div className="flex justify-between items-center mb-2">
+                        <span className="text-xs font-black text-slate-900">
+                          {ticket.id} • {ticket.table}
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-500 flex items-center gap-1">
+                          <Clock size={12} /> {ticket.elapsed}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-700 space-y-1 mb-4">
+                        {ticket.items.map((it, idx) => (
+                          <div key={idx} className="font-semibold">
+                            • {it}
+                          </div>
+                        ))}
+                      </div>
+                      {ticket.status === 'Pending' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setKdsTickets(prev =>
+                              prev.map(t => (t.id === ticket.id ? { ...t, status: 'Cooking' } : t))
+                            )
+                          }
+                          className="w-full py-2 bg-amber-500 text-white font-bold text-xs rounded-xl cursor-pointer"
+                        >
+                          Mulai Masak
+                        </button>
+                      )}
+                      {ticket.status === 'Cooking' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setKdsTickets(prev =>
+                              prev.map(t => (t.id === ticket.id ? { ...t, status: 'Ready' } : t))
+                            )
+                          }
+                          className="w-full py-2 bg-emerald-600 text-white font-bold text-xs rounded-xl cursor-pointer"
+                        >
+                          Siap Saji (Ready)
+                        </button>
+                      )}
+                      {ticket.status === 'Ready' && (
+                        <div className="text-center py-2 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-xl">
+                          ✓ Siap Diantar
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {activeCafeTab === 'warehouse' && (
+                <div className="space-y-4 text-left">
                   <div className="p-4 bg-white rounded-2xl border border-slate-200">
-                    <div className="text-xs text-slate-500 font-medium">Total Omzet Shift Kasir</div>
+                    <div className="flex justify-between items-center mb-3">
+                      <span className="text-xs font-bold text-slate-800">Komposisi Resep HPP: Tori Paitan Ramen</span>
+                      <span className="text-xs font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
+                        HPP: Rp 16.400 / Porsi
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                      <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+                        <div className="font-bold">Mie Basah Ramen</div>
+                        <div className="text-[11px] text-slate-400">120 gram (Rp 4.200)</div>
+                      </div>
+                      <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+                        <div className="font-bold">Kuah Kaldu Paitan</div>
+                        <div className="text-[11px] text-slate-400">250 ml (Rp 7.500)</div>
+                      </div>
+                      <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200">
+                        <div className="font-bold">Chashu &amp; Telur</div>
+                        <div className="text-[11px] text-slate-400">1 set (Rp 4.700)</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeCafeTab === 'analytics' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
+                  <div className="p-4 bg-white rounded-2xl border border-slate-200">
+                    <div className="text-xs text-slate-500">Total Omzet Shift</div>
                     <div className="text-lg font-black text-slate-900 mt-1">Rp 3.420.000</div>
-                    <div className="text-[11px] text-emerald-600 font-bold mt-1">48 Transaksi Selesai</div>
                   </div>
                   <div className="p-4 bg-white rounded-2xl border border-slate-200">
-                    <div className="text-xs text-slate-500 font-medium">Pembayaran QRIS / Non-Tunai</div>
+                    <div className="text-xs text-slate-500">QRIS / Non-Tunai</div>
                     <div className="text-lg font-black text-slate-900 mt-1">Rp 2.150.000</div>
-                    <div className="text-[11px] text-indigo-600 font-bold mt-1">Langsung Masuk Rekening</div>
                   </div>
                   <div className="p-4 bg-white rounded-2xl border border-slate-200">
-                    <div className="text-xs text-slate-500 font-medium">Uang Fisik di Laci Kasir</div>
+                    <div className="text-xs text-slate-500">Uang Fisik Laci</div>
                     <div className="text-lg font-black text-slate-900 mt-1">Rp 1.270.000</div>
-                    <div className="text-[11px] text-emerald-600 font-bold mt-1">Selisih Kasir: Rp 0 (Pas)</div>
                   </div>
                 </div>
-                <div className="p-3.5 bg-emerald-50 rounded-2xl border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2">
-                  <ShieldCheck size={16} className="text-emerald-600 shrink-0" />
-                  <span>Fitur Blind Z-Report kami mencegah kasir memanipulasi pembukuan uang setoran saat penutupan shift harian.</span>
-                </div>
-              </div>
-            )}
-
+              )}
+            </div>
           </div>
+        </section>
+      )}
 
-        </div>
-      </section>
+      {/* ─── 6. KALKULATOR ROI BENGKEL ─────────────────────────────────────── */}
+      {isBengkelLanding && (
+        <BengkelRoiCalculator
+          onStartTrial={() => handleOpenRegisterWithVertical('bengkel', 'GROWTH')}
+        />
+      )}
 
-      {/* ─── 6. HARDWARE & PERANGKAT BEBAS (ALA KASIR PINTAR) ──────────────── */}
-      <section id="perangkat" className="py-16 bg-[#F8FAFC]">
+      {/* ─── 7. CARA MEMULAI 3 LANGKAH + HARDWARE NYATA ────────────────────── */}
+      <section id="cara-kerja" className="py-16 bg-white border-t border-slate-200/70">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
-          
-          <div className="text-center max-w-2xl mx-auto mb-10">
-            <span className="px-3 py-1 bg-indigo-50 text-indigo-700 rounded-full text-xs font-bold uppercase tracking-wider">
-              Kompatibel & Fleksibel
-            </span>
-            <h2 className="text-2xl sm:text-3xl font-black text-slate-900 mt-3 mb-2">
-              Bisa Digunakan di Berbagai Perangkat
-            </h2>
-            <p className="text-sm text-slate-500">
-              Tidak perlu membeli mesin kasir khusus puluhan juta. Manfaatkan smartphone, tablet, atau laptop yang sudah Anda miliki.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div className="p-5 bg-white rounded-3xl border border-slate-200/80 text-center shadow-sm">
-              <Smartphone className="w-8 h-8 text-indigo-600 mx-auto mb-2" />
-              <div className="text-sm font-bold text-slate-800">HP Android & iPhone</div>
-              <div className="text-[11px] text-slate-500 mt-1">Untuk kasir keliling & waiter</div>
-            </div>
-
-            <div className="p-5 bg-white rounded-3xl border border-slate-200/80 text-center shadow-sm">
-              <Monitor className="w-8 h-8 text-indigo-600 mx-auto mb-2" />
-              <div className="text-sm font-bold text-slate-800">Tablet iPad & Android</div>
-              <div className="text-[11px] text-slate-500 mt-1">Tampilan meja kasir estetik</div>
-            </div>
-
-            <div className="p-5 bg-white rounded-3xl border border-slate-200/80 text-center shadow-sm">
-              <Laptop className="w-8 h-8 text-indigo-600 mx-auto mb-2" />
-              <div className="text-sm font-bold text-slate-800">Laptop / PC Kasir</div>
-              <div className="text-[11px] text-slate-500 mt-1">Back-office & laporan pemilik</div>
-            </div>
-
-            <div className="p-5 bg-white rounded-3xl border border-slate-200/80 text-center shadow-sm">
-              <Printer className="w-8 h-8 text-indigo-600 mx-auto mb-2" />
-              <div className="text-sm font-bold text-slate-800">Printer Thermal 58/80mm</div>
-              <div className="text-[11px] text-slate-500 mt-1">Koneksi Bluetooth, USB & LAN</div>
-            </div>
-          </div>
-
-        </div>
-      </section>
-
-      {/* ─── 7. PAKET HARGA (TRANSPARAN & MUDAH DIPAHAMI) ──────────────────── */}
-      <section id="pricing" className="py-20 bg-white border-t border-slate-100">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
-          
-          <div className="text-center max-w-2xl mx-auto mb-10">
-            <span className="px-3 py-1 bg-indigo-50 text-indigo-700 rounded-full text-xs font-bold uppercase tracking-wider">
-              Biaya Ramah UMKM
+          <div className="text-center max-w-2xl mx-auto mb-12">
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider ${
+                isBengkelLanding ? 'bg-orange-50 text-orange-700 border border-orange-200' : 'bg-indigo-50 text-indigo-700'
+              }`}
+            >
+              Siap Jalan Dalam 60 Detik
             </span>
             <h2 className="text-2xl sm:text-4xl font-black text-slate-900 mt-3 mb-2">
-              Paket Harga Bersahabat Tanpa Biaya Tersembunyi
+              {isBengkelLanding
+                ? 'Mulai Digitalisasi Bengkel Tanpa Ribet'
+                : 'Mulai Uji Coba Tanpa Ribet dalam 3 Langkah'}
+            </h2>
+            <p className="text-sm text-slate-500">
+              Tidak perlu beli mesin kasir khusus puluhan juta. Langsung pakai HP, tablet, atau laptop yang sudah ada.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-12 text-left">
+            {(isBengkelLanding
+              ? [
+                  {
+                    n: '1',
+                    title: 'Daftar Nama Bengkel (60 Detik)',
+                    desc: 'Isi nama bengkel dan nomor WhatsApp Anda. Tanpa kartu kredit dan tanpa instalasi server rumit.'
+                  },
+                  {
+                    n: '2',
+                    title: 'Master Jasa, Sparepart & Pajak 0% Otomatis Siap',
+                    desc: 'Sistem langsung mengisi contoh jasa servis, profil mekanik awal, dan pajak default 0% agar langsung bisa buat SPK.'
+                  },
+                  {
+                    n: '3',
+                    title: 'Buat SPK, Cetak Nota & Scan QR WhatsApp',
+                    desc: 'Layani kendaraan via plat nomor, cetak struk thermal 58/80mm atau A4, dan aktifkan pengingat ganti oli otomatis.'
+                  }
+                ]
+              : [
+                  {
+                    n: '1',
+                    title: 'Daftar & Pilih Bidang Usaha',
+                    desc: 'Masukkan nama usaha Anda dan pilih vertikal industri. Proses registrasi hanya 60 detik.'
+                  },
+                  {
+                    n: '2',
+                    title: 'Katalog & Modul Siap Otomatis',
+                    desc: 'Sistem otomatis menyiapkan data produk contoh dan alur operasional sesuai industri Anda.'
+                  },
+                  {
+                    n: '3',
+                    title: 'Langsung Buka Kasir & Cetak Struk',
+                    desc: 'Buka kasir di tablet, laptop, atau HP Anda, mulai transaksi pertama, dan sambungkan printer thermal.'
+                  }
+                ]
+            ).map(step => (
+              <div
+                key={step.n}
+                className="p-6 bg-[#F8FAFC] rounded-3xl border border-slate-200/80 shadow-xs hover:shadow-md transition-all"
+              >
+                <div
+                  className={`w-11 h-11 rounded-2xl flex items-center justify-center font-black text-lg mb-4 text-white ${
+                    isBengkelLanding ? 'bg-slate-900 border border-orange-500/50 text-orange-400' : 'bg-indigo-600'
+                  }`}
+                >
+                  {step.n}
+                </div>
+                <h3 className="text-base font-extrabold text-slate-900 mb-2">{step.title}</h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{step.desc}</p>
+              </div>
+            ))}
+          </div>
+
+          {/* Hardware Grid (Vertical-Aware) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-10">
+            {(isBengkelLanding
+              ? [
+                  { icon: Monitor, title: 'Tablet / PC Front Desk', desc: 'Buat SPK, stok sparepart & kasir' },
+                  { icon: Smartphone, title: 'HP Android Mekanik', desc: 'Lihat pit tugas & klik Selesai' },
+                  { icon: Printer, title: 'Thermal 58/80mm & A4', desc: 'Struk harian + Invoice B2B A4' },
+                  { icon: ScanBarcode, title: 'Barcode Scanner Part', desc: 'Scan kode part cepat via USB/BT' }
+                ]
+              : [
+                  { icon: Smartphone, title: 'HP Android & iPhone', desc: 'Untuk kasir keliling & staf' },
+                  { icon: Monitor, title: 'Tablet iPad & Android', desc: 'Tampilan meja kasir estetik' },
+                  { icon: Laptop, title: 'Laptop / PC Kasir', desc: 'Back-office & laporan pemilik' },
+                  { icon: Printer, title: 'Printer Thermal 58/80mm', desc: 'Koneksi Bluetooth, USB & LAN' }
+                ]
+            ).map((hw, idx) => (
+              <div
+                key={idx}
+                className="p-5 bg-white rounded-3xl border border-slate-200 text-center shadow-xs hover:border-orange-300 transition-all"
+              >
+                <hw.icon className={`w-8 h-8 mx-auto mb-2.5 ${isBengkelLanding ? 'text-orange-600' : 'text-indigo-600'}`} />
+                <div className="text-sm font-extrabold text-slate-900">{hw.title}</div>
+                <div className="text-[11px] text-slate-500 mt-1">{hw.desc}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Launch VIP Import Support Banner */}
+          <div className="p-5 sm:p-6 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white rounded-3xl border border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-4 text-left">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-orange-500/20 border border-orange-400/40 flex items-center justify-center text-orange-400 shrink-0">
+                <HeartHandshake size={22} />
+              </div>
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                  {isBengkelLanding ? 'Bonus Peluncuran • 20 Bengkel Pertama' : 'Bantuan Setup Gratis'}
+                </div>
+                <h4 className="text-sm sm:text-base font-black text-white mt-0.5">
+                  {isBengkelLanding
+                    ? 'Punya Ratusan Item Sparepart di Excel atau Nota? Tim Kami Bantu Import GRATIS!'
+                    : 'Butuh Bantuan Memasukkan Daftar Produk & Menu Usaha Anda?'}
+                </h4>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Kirim daftar sparepart/jasa Anda via WhatsApp — tim onboarding kami bantu siapkan sampai siap pakai.
+                </p>
+              </div>
+            </div>
+            <a
+              href={supportWaConsultUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="px-5 py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-black flex items-center gap-2 shrink-0 shadow-md transition-all"
+            >
+              <MessageCircle size={15} />
+              <span>Konsultasi via WhatsApp</span>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      {/* ─── 8. PAKET HARGA TRANSPARAN & ANCHORING ─────────────────────────── */}
+      <section id="pricing" className="py-20 bg-[#F8FAFC] border-t border-slate-200/70">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="text-center max-w-2xl mx-auto mb-10">
+            <span
+              className={`px-3.5 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider ${
+                isBengkelLanding ? 'bg-orange-50 text-orange-700 border border-orange-200' : 'bg-indigo-50 text-indigo-700'
+              }`}
+            >
+              Biaya Transparan • Mulai Rp 2.100 / Hari
+            </span>
+            <h2 className="text-2xl sm:text-4xl font-black text-slate-900 mt-3 mb-2">
+              {isBengkelLanding
+                ? 'Pilih Paket Sesuai Ukuran Bengkel Anda'
+                : 'Paket Harga Bersahabat Tanpa Biaya Tersembunyi'}
             </h2>
             <p className="text-sm sm:text-base text-slate-500 mb-6">
-              Semua paket sudah termasuk masa uji coba 14 hari penuh secara gratis.
+              Semua paket dimulai dengan <strong>Uji Coba Gratis 14 Hari Penuh</strong>. Tidak ada biaya per transaksi atau potong komisi penjualan.
             </p>
 
-            {/* Toggle Billing */}
-            <div className="inline-flex items-center gap-2 p-1.5 bg-slate-100 rounded-2xl">
+            {/* Billing Cycle Toggle */}
+            <div className="inline-flex items-center gap-2 p-1.5 bg-slate-200/80 rounded-2xl">
               <button
+                type="button"
                 onClick={() => setBillingCycle('MONTHLY')}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                  billingCycle === 'MONTHLY' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  billingCycle === 'MONTHLY' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
                 }`}
               >
                 Bayar Bulanan
               </button>
               <button
+                type="button"
                 onClick={() => setBillingCycle('YEARLY')}
-                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
-                  billingCycle === 'YEARLY' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600'
+                className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  billingCycle === 'YEARLY' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600'
                 }`}
               >
                 <span>Bayar Tahunan</span>
-                <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 rounded-full text-[10px] font-black">Hemat 20%</span>
+                <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 rounded-full text-[10px] font-black">
+                  Hemat 20%
+                </span>
               </button>
             </div>
           </div>
@@ -1523,181 +1487,302 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
             {pricingPlans.map(plan => {
               const price = billingCycle === 'YEARLY' ? plan.priceYearly : plan.priceMonthly;
               const isPopular = plan.code === 'GROWTH';
-
               return (
                 <div
                   key={plan.code}
-                  className={`bg-white rounded-[2.5rem] p-6 sm:p-8 border transition-all flex flex-col justify-between ${
-                    isPopular 
-                      ? 'border-indigo-600 shadow-xl shadow-indigo-600/10 scale-[1.02] relative ring-2 ring-indigo-600/20' 
-                      : 'border-slate-200/80 shadow-sm hover:shadow-md'
+                  className={`bg-white rounded-[2rem] p-6 sm:p-7 border transition-all flex flex-col justify-between text-left ${
+                    isPopular
+                      ? isBengkelLanding
+                        ? 'border-orange-500 shadow-2xl shadow-orange-500/15 scale-[1.02] relative ring-2 ring-orange-500/20'
+                        : 'border-indigo-600 shadow-xl shadow-indigo-600/10 scale-[1.02] relative ring-2 ring-indigo-600/20'
+                      : 'border-slate-200 shadow-xs hover:shadow-md'
                   }`}
                 >
-                  {isPopular && (
-                    <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-3.5 py-1 bg-indigo-600 text-white text-[10px] font-black uppercase rounded-full shadow-sm">
-                      Paling Banyak Dipilih
+                  {plan.badge && (
+                    <div
+                      className={`absolute -top-3.5 left-1/2 -translate-x-1/2 px-3.5 py-1 text-[10px] font-black uppercase rounded-full shadow-sm whitespace-nowrap ${
+                        isPopular
+                          ? isBengkelLanding
+                            ? 'bg-orange-500 text-slate-950'
+                            : 'bg-indigo-600 text-white'
+                          : 'bg-slate-900 text-white'
+                      }`}
+                    >
+                      {plan.badge}
                     </div>
                   )}
 
                   <div>
                     <h3 className="text-lg font-black text-slate-900">{plan.name}</h3>
-                    <p className="text-xs text-slate-500 mt-1 min-h-[32px]">{plan.description}</p>
+                    <p className="text-xs text-slate-500 mt-1 min-h-[34px]">{plan.description}</p>
 
                     <div className="my-5 pb-5 border-b border-slate-100">
                       <div className="flex items-baseline gap-1">
-                        <span className="text-2xl sm:text-3xl font-black text-slate-900">
+                        <span className="text-3xl font-black text-slate-900 font-mono">
                           Rp {price.toLocaleString('id-ID')}
                         </span>
-                        <span className="text-xs text-slate-500 font-medium">/bulan</span>
+                        <span className="text-xs text-slate-500 font-semibold">/bulan</span>
                       </div>
-                      <div className="text-[11px] text-indigo-600 font-bold mt-1">
-                        {billingCycle === 'YEARLY' ? 'Ditagih per tahun (Hemat 20%)' : 'Ditagih per bulan'}
+                      <div className="text-[11px] font-bold mt-1 flex items-center justify-between">
+                        <span className={isBengkelLanding ? 'text-orange-600' : 'text-indigo-600'}>
+                          {billingCycle === 'YEARLY' ? `≈ ${plan.dailyText} • Ditagih tahunan` : 'Ditagih per bulan'}
+                        </span>
+                        {billingCycle === 'YEARLY' && (
+                          <span className="text-slate-400 line-through font-mono">
+                            Rp {plan.priceMonthly.toLocaleString('id-ID')}
+                          </span>
+                        )}
                       </div>
                     </div>
 
-                    <div className="space-y-2.5 text-xs text-slate-600 mb-6">
+                    <div className="space-y-2.5 text-xs text-slate-700 mb-6">
                       {plan.features.map((feat, idx) => (
                         <div key={idx} className="flex items-start gap-2">
                           <Check size={14} className="text-emerald-600 shrink-0 mt-0.5" />
-                          <span>{feat}</span>
+                          <span className={feat.includes('WhatsApp Gateway') || feat.includes('Invoice B2B') ? 'font-bold text-slate-900' : ''}>
+                            {feat}
+                          </span>
                         </div>
                       ))}
                     </div>
                   </div>
 
                   <button
-                    onClick={() => handleOpenRegisterWithPlan(plan.code)}
-                    className={`w-full py-3.5 rounded-2xl text-xs font-bold transition-all active:scale-95 flex items-center justify-center gap-2 ${
+                    type="button"
+                    onClick={() => handleOpenRegisterWithVertical(currentVertical.wizardType, plan.code)}
+                    className={`w-full py-3.5 rounded-2xl text-xs font-extrabold transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer ${
                       isPopular
-                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-600/25'
-                        : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                        ? isBengkelLanding
+                          ? 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950 shadow-md shadow-orange-500/20'
+                          : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-md'
+                        : 'bg-slate-900 hover:bg-slate-800 text-white'
                     }`}
                   >
-                    <span>Mulai Uji Coba Gratis</span>
+                    <span>Mulai Uji Coba Gratis 14 Hari</span>
                     <ArrowRight size={14} />
                   </button>
                 </div>
               );
             })}
           </div>
-
         </div>
       </section>
 
-      {/* ─── 8. FAQ & TANYA JAWAB (ALA KASIR PINTAR) ───────────────────────── */}
-      <section id="faq" className="py-16 bg-[#F8FAFC] border-t border-slate-200/60">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
-          
-          <div className="text-center mb-10">
-            <h2 className="text-2xl sm:text-3xl font-black text-slate-900 mb-2">
-              Pertanyaan Seputar Uji Coba Codenusa POS
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-500">
-              Jawaban atas keraguan Anda sebelum memulai uji coba gratis.
-            </p>
+      {/* ─── 9. EKOSISTEM 5 INDUSTRI + FAQ KHUSUS VERTIKAL (ACCORDION) ─────── */}
+      <section className="py-16 bg-white border-t border-slate-200/70">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="text-center max-w-2xl mx-auto mb-8">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+              Ekosistem Multi-Industri CodeNusa
+            </span>
+            <h3 className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
+              Punya Lini Usaha Lain? Jelajahi 5 Vertikal Industri Siap Pakai
+            </h3>
           </div>
 
-          <div className="space-y-3.5">
-            <div className="p-4 bg-white rounded-2xl border border-slate-200/80 shadow-sm">
-              <h4 className="text-sm font-bold text-slate-900 mb-1">Apakah masa uji coba 14 hari benar-benar gratis?</h4>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Ya, 100% gratis tanpa biaya pendaftaran dan tanpa meminta kartu kredit. Anda dapat menguji seluruh fitur POS kasir, KDS layar dapur, hingga kartu stok bahan baku secara bebas.
-              </p>
-            </div>
-
-            <div className="p-4 bg-white rounded-2xl border border-slate-200/80 shadow-sm">
-              <h4 className="text-sm font-bold text-slate-900 mb-1">Apakah data jualan saya akan hilang setelah masa uji coba berakhir?</h4>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Tidak. Semua data menu, stok bahan baku, dan riwayat transaksi tersimpan aman di database cloud. Saat Anda memutuskan melanjutkan langganan, semua data tetap utuh.
-              </p>
-            </div>
-
-            <div className="p-4 bg-white rounded-2xl border border-slate-200/80 shadow-sm">
-              <h4 className="text-sm font-bold text-slate-900 mb-1">Apakah aplikasi ini bisa tetap jalan saat internet di kafe mati?</h4>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Bisa! Codenusa POS mengusung teknologi Offline-First. Kasir tetap bisa membuat pesanan dan mencetak struk secara offline, lalu otomatis tersinkronisasi saat sinyal kembali normal.
-              </p>
-            </div>
-
-            <div className="p-4 bg-white rounded-2xl border border-slate-200/80 shadow-sm">
-              <h4 className="text-sm font-bold text-slate-900 mb-1">Apakah bisa saya coba tanpa harus mengisi formulir pendaftaran dulu?</h4>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Sangat bisa! Cukup klik tombol <strong>"Coba Demo Kasir (1-Klik)"</strong> di atas. Anda akan langsung masuk ke akun demo kasir dengan produk ramen, kopi, dan denah meja yang sudah terisi lengkap.
-              </p>
-            </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-14">
+            {VERTICAL_LANDING_ITEMS.map(item => {
+              const IconComp = item.badgeIcon;
+              const isSelected = item.id === activeVertical;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    handleSelectVertical(item.id);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-md'
+                      : 'bg-[#F8FAFC] hover:bg-white border-slate-200 text-slate-800 hover:border-slate-300'
+                  }`}
+                >
+                  <IconComp size={20} className={isSelected ? 'text-orange-400 mb-2' : 'text-slate-600 mb-2'} />
+                  <div className="text-xs font-black">{item.label}</div>
+                  <div className={`text-[10px] mt-0.5 ${isSelected ? 'text-slate-300' : 'text-slate-500'}`}>
+                    {item.sublabel}
+                  </div>
+                </button>
+              );
+            })}
           </div>
 
+          {/* FAQ Accordion */}
+          <div id="faq" className="max-w-4xl mx-auto">
+            <div className="text-center mb-8">
+              <h2 className="text-2xl sm:text-3xl font-black text-slate-900 mb-2">
+                {isBengkelLanding
+                  ? 'Pertanyaan yang Sering Ditanyakan Pemilik Bengkel'
+                  : 'Pertanyaan Seputar Uji Coba CodeNusa POS'}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500">
+                Jawaban jujur &amp; teknis sebelum Anda memulai uji coba gratis 14 hari.
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              {activeFaqs.map((faq, idx) => {
+                const isOpen = openFaqIdx === idx;
+                return (
+                  <div
+                    key={idx}
+                    className="bg-[#F8FAFC] rounded-2xl border border-slate-200 overflow-hidden transition-all text-left"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaqIdx(isOpen ? -1 : idx)}
+                      className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left cursor-pointer hover:bg-slate-100/60"
+                    >
+                      <span className="text-xs sm:text-sm font-extrabold text-slate-900">{faq.q}</span>
+                      <ChevronDown
+                        size={17}
+                        className={`text-slate-500 shrink-0 transition-transform ${isOpen ? 'rotate-180 text-orange-600' : ''}`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <div className="px-5 pb-4 text-xs sm:text-sm text-slate-600 leading-relaxed border-t border-slate-200/70 pt-3 bg-white">
+                        {faq.a}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* ─── 9. BOTTOM CTA BANNER (WARM & CONVERTING) ──────────────────────── */}
-      <section className="py-16 bg-gradient-to-r from-indigo-700 via-indigo-600 to-purple-700 text-white text-center">
+      {/* ─── 10. FINAL CONVERSION BANNER (100% SADAR-VERTIKAL) & FOOTER ────── */}
+      <section
+        className={`py-16 text-white text-center ${
+          isBengkelLanding
+            ? 'bg-gradient-to-br from-[#090D16] via-[#111827] to-[#1E293B] border-t border-orange-500/30'
+            : 'bg-gradient-to-r from-indigo-700 via-indigo-600 to-purple-700'
+        }`}
+      >
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
           <h2 className="text-2xl sm:text-4xl font-black tracking-tight mb-3">
-            Siap Memajukan Operasional Kafe & Restoran Anda?
+            {isBengkelLanding
+              ? 'Siap Bikin Bengkel Lebih Rapi, Anti-Bocor & Pelanggan Balik Ganti Oli Otomatis?'
+              : `Siap Memajukan Operasional ${currentVertical.label} Anda?`}
           </h2>
-          <p className="text-sm sm:text-base text-indigo-100 max-w-xl mx-auto mb-8">
-            Bergabunglah dengan ratusan pengusaha kuliner di Indonesia. Uji coba gratis 14 hari penuh, langsung siap jualan hari ini.
+          <p className="text-sm sm:text-base text-slate-300 max-w-xl mx-auto mb-8">
+            {isBengkelLanding
+              ? 'Coba gratis 14 hari penuh sekarang — tanpa kartu kredit, master jasa bengkel langsung siap, dan bisa langsung uji akun demo 1-klik.'
+              : 'Uji coba gratis 14 hari penuh tanpa kartu kredit. Sistem langsung aktif dan siap dipakai hari ini.'}
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3.5">
             <button
-              onClick={() => setIsRegisterOpen(true)}
-              className="w-full sm:w-auto px-8 py-4 bg-white text-indigo-700 hover:bg-slate-50 font-extrabold text-sm sm:text-base rounded-2xl shadow-lg shadow-black/10 transition-all hover:scale-[1.02] active:scale-95"
+              type="button"
+              onClick={() => handleOpenRegisterWithVertical(currentVertical.wizardType)}
+              className={`w-full sm:w-auto px-8 py-4 font-black text-sm sm:text-base rounded-2xl shadow-lg transition-all hover:scale-[1.02] active:scale-95 cursor-pointer ${
+                isBengkelLanding
+                  ? 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950'
+                  : 'bg-white text-indigo-700 hover:bg-slate-50'
+              }`}
             >
               Mulai Uji Coba Gratis 14 Hari
             </button>
             <button
+              type="button"
               onClick={() => setIsDemoModalOpen(true)}
               disabled={demoLoading}
-              className="w-full sm:w-auto px-6 py-4 bg-indigo-800/80 hover:bg-indigo-800 text-white font-bold text-sm sm:text-base rounded-2xl border border-indigo-400/40 transition-all flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-6 py-4 bg-white/10 hover:bg-white/15 text-white font-bold text-sm sm:text-base rounded-2xl border border-white/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Zap size={18} className="text-amber-300 fill-amber-300" />
-              <span>⚡ Coba Akun Demo (5 Industri)</span>
+              <Zap size={18} className="text-amber-400 fill-amber-400" />
+              <span>Coba Akun Demo (5 Industri)</span>
             </button>
           </div>
         </div>
       </section>
 
-      {/* ─── 10. FOOTER ALA SAAS MODERN ────────────────────────────────────── */}
-      <footer className="py-12 bg-white border-t border-slate-200 text-slate-500 text-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-6 h-6 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-black text-[11px]">
+      <footer className="py-10 bg-white border-t border-slate-200 text-slate-500 text-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 text-center md:text-left">
+            <div className="w-7 h-7 rounded-lg bg-slate-900 flex items-center justify-center text-orange-400 font-black text-xs shrink-0">
               C
             </div>
-            <span className="font-bold text-slate-900">Codenusa POS</span>
-            <span>&bull; Platform POS & Operasional Multi-UMKM Indonesia (Kafe, Bengkel, Retail, Laundry, Rental)</span>
+            <span className="font-extrabold text-slate-900">CodeNusa POS</span>
+            <span className="hidden sm:inline">&bull; Platform Kasir &amp; Operasional Bengkel &amp; Multi-UMKM Indonesia</span>
           </div>
-          <div>
-            &copy; 2026 Codenusa POS. Seluruh hak cipta dilindungi undang-undang.
+          <div className="flex flex-wrap items-center justify-center gap-4 font-semibold">
+            <button
+              type="button"
+              onClick={() => setIsDemoModalOpen(true)}
+              className="hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              Akun Demo 5 Industri
+            </button>
+            <a
+              href="/api/legal/privacy-policy"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-slate-900 transition-colors inline-flex items-center gap-1"
+            >
+              <FileText size={12} /> Privasi (UU PDP)
+            </a>
+            <a
+              href={supportWaConsultUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-emerald-700 hover:text-emerald-800 font-bold"
+            >
+              CS WhatsApp
+            </a>
+            <span className="text-slate-400">&copy; 2026 CodeNusa POS</span>
           </div>
         </div>
       </footer>
 
-      {/* ─── MODAL SIMULASI QRIS ───────────────────────────────────────────── */}
+      {/* ─── STICKY MOBILE CTA BAR (HIGH CONVERSION FOR ANDROID/HP ADS) ───── */}
+      {showStickyMobileBar && (
+        <div className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2.5 shadow-2xl flex items-center gap-2">
+          <a
+            href={supportWaConsultUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="px-3.5 py-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-extrabold text-xs flex items-center gap-1.5 shrink-0"
+          >
+            <MessageCircle size={15} className="text-emerald-600" />
+            <span>Tanya WA</span>
+          </a>
+          <button
+            type="button"
+            onClick={() => handleOpenRegisterWithVertical(currentVertical.wizardType)}
+            className={`flex-1 py-3 px-4 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 ${
+              isBengkelLanding
+                ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-slate-950'
+                : 'bg-indigo-600 text-white'
+            }`}
+          >
+            <span>Coba Gratis 14 Hari</span>
+            <ArrowRight size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* ─── MODAL SIMULASI QRIS (CAFE MODE) ───────────────────────────────── */}
       {qrisModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 animate-fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
           <div className="bg-white rounded-3xl p-6 max-w-sm w-full border border-slate-100 shadow-2xl text-center">
             <h3 className="text-base font-bold text-slate-900 mb-1">Simulasi Pembayaran QRIS</h3>
-            <p className="text-xs text-slate-500 mb-4">Total Tagihan: <strong className="text-indigo-600 font-bold">Rp {cartTotal.toLocaleString('id-ID')}</strong></p>
-            
+            <p className="text-xs text-slate-500 mb-4">
+              Total Tagihan: <strong className="text-indigo-600">Rp {cartTotal.toLocaleString('id-ID')}</strong>
+            </p>
             <div className="w-48 h-48 mx-auto bg-slate-50 rounded-2xl border border-slate-200 p-3 flex items-center justify-center mb-4">
               <QrCode size={140} className="text-slate-800" />
             </div>
-
-            <p className="text-[11px] text-slate-400 mb-4">
-              Terhubung otomatis dengan Midtrans Direct (BYOK). Uang langsung cair ke rekening bank Anda.
-            </p>
-
             <button
+              type="button"
               onClick={() => {
                 setQrisModalOpen(false);
-                toast('Simulasi pembayaran QRIS berhasil diselesaikan!', 'success');
+                toast('Simulasi pembayaran QRIS selesai!', 'success');
                 setSimulatedCart([]);
               }}
-              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all"
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold cursor-pointer"
             >
-              Tutup & Selesaikan Transaksi
+              Tutup &amp; Selesaikan Transaksi
             </button>
           </div>
         </div>
@@ -1705,19 +1790,17 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
 
       {/* ─── 5-VERTICAL 1-CLICK DEMO ACCOUNTS MODAL ───────────────────────── */}
       {isDemoModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4 animate-fade-in overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-md p-4 overflow-y-auto">
           <div className="relative w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden my-6">
-            
-            {/* Modal Header */}
-            <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white px-6 sm:px-8 py-6 relative border-b border-slate-800">
+            <div className="bg-gradient-to-r from-[#090D16] via-slate-900 to-[#090D16] text-white px-6 sm:px-8 py-6 relative border-b border-slate-800 text-left">
               <button
+                type="button"
                 onClick={() => setIsDemoModalOpen(false)}
-                className="absolute top-5 right-5 text-slate-400 hover:text-white p-2 rounded-full hover:bg-white/10 transition-colors"
+                className="absolute top-5 right-5 text-slate-400 hover:text-white p-2 rounded-full hover:bg-white/10 cursor-pointer"
                 title="Tutup Modal"
               >
                 <X size={20} />
               </button>
-
               <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-wider text-amber-400 mb-1">
                 <Sparkles size={14} /> Akses Langsung Tanpa Registrasi
               </div>
@@ -1725,51 +1808,32 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
                 Pilih Akun Demo Industri (1-Klik Masuk)
               </h2>
               <p className="text-xs sm:text-sm text-slate-300 mt-1 max-w-2xl">
-                Coba langsung sistem operasional kasir, katalog produk, dan laporan analitik real-time yang sudah terisi sampel data lengkap untuk masing-masing bidang usaha.
+                Uji langsung aplikasi asli yang sudah terisi data contoh lengkap sesuai vertikal bisnis Anda.
               </p>
             </div>
 
-            {/* Modal Body - 6 Cards Grid */}
-            <div className="p-6 sm:p-8 max-h-[75vh] overflow-y-auto bg-slate-50/50">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-                {DEMO_ACCOUNTS.map((acc) => {
+            <div className="p-6 sm:p-8 max-h-[75vh] overflow-y-auto bg-slate-50/70">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-left">
+                {DEMO_ACCOUNTS.map(acc => {
                   const isLoadingThis = demoLoading && demoTarget === acc.username;
                   const isCurrentActive = acc.id === activeVertical;
                   return (
-                    <div 
+                    <div
                       key={acc.id}
-                      className={`relative bg-white rounded-2xl p-5 border transition-all duration-200 flex flex-col justify-between hover:shadow-lg ${
-                        isCurrentActive 
-                          ? 'border-indigo-400 shadow-md ring-2 ring-indigo-500/20' 
-                          : 'border-slate-200/90 hover:border-slate-300'
+                      className={`bg-white rounded-2xl p-5 border transition-all flex flex-col justify-between hover:shadow-lg ${
+                        isCurrentActive ? 'border-orange-400 shadow-md ring-2 ring-orange-500/20' : 'border-slate-200'
                       }`}
                     >
-                      {/* Top Row: Icon & Badge */}
                       <div>
                         <div className="flex items-center justify-between mb-3">
-                          <span className="text-3xl p-2 rounded-xl bg-slate-100/80 shadow-inner flex items-center justify-center">
-                            {acc.icon}
-                          </span>
+                          <span className="text-2xl p-2 rounded-xl bg-slate-100">{acc.icon}</span>
                           <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full border ${acc.badgeBg}`}>
                             {acc.badge}
                           </span>
                         </div>
-
-                        {/* Title & Category */}
-                        <div className="mb-2">
-                          <h3 className="font-extrabold text-sm sm:text-base text-slate-900 leading-snug">
-                            {acc.name}
-                          </h3>
-                          <div className="text-[11px] font-bold text-indigo-600 mt-0.5">
-                            {acc.verticalLabel}
-                          </div>
-                        </div>
-
-                        <p className="text-xs text-slate-500 mb-3.5 leading-relaxed">
-                          {acc.desc}
-                        </p>
-
-                        {/* Feature Highlights */}
+                        <h3 className="font-extrabold text-sm text-slate-900">{acc.name}</h3>
+                        <div className="text-[11px] font-bold text-slate-500 mt-0.5 mb-2">{acc.verticalLabel}</div>
+                        <p className="text-xs text-slate-600 mb-3 leading-relaxed">{acc.desc}</p>
                         <div className="space-y-1.5 mb-4 pt-3 border-t border-slate-100">
                           {acc.features.map((f, i) => (
                             <div key={i} className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
@@ -1780,23 +1844,25 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
                         </div>
                       </div>
 
-                      {/* Bottom Credentials & CTA Button */}
                       <div className="pt-3 border-t border-slate-100">
                         <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 mb-2.5">
-                          <span>User: <strong className="text-slate-700">{acc.username}</strong></span>
-                          <span>PIN: <strong className="text-slate-700">{acc.password}</strong></span>
+                          <span>
+                            User: <strong className="text-slate-700">{acc.username}</strong>
+                          </span>
+                          <span>
+                            Pass: <strong className="text-slate-700">{acc.password}</strong>
+                          </span>
                         </div>
-
                         <button
                           type="button"
                           disabled={demoLoading}
                           onClick={() => executeDemoLogin(acc.username, acc.password, acc.name, acc.fallbackUser)}
-                          className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold text-white shadow-sm transition-all flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-70 bg-gradient-to-r ${acc.btnGradient}`}
+                          className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold text-white shadow-sm flex items-center justify-center gap-1.5 active:scale-95 disabled:opacity-70 cursor-pointer bg-gradient-to-r ${acc.btnGradient}`}
                         >
                           {isLoadingThis ? (
                             <>
                               <RefreshCw size={13} className="animate-spin" />
-                              <span>Menyiapkan Sesi...</span>
+                              <span>Menyiapkan...</span>
                             </>
                           ) : (
                             <>
@@ -1806,32 +1872,11 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
                           )}
                         </button>
                       </div>
-
                     </div>
                   );
                 })}
               </div>
-
-              {/* Bottom Info Banner */}
-              <div className="mt-6 p-4 rounded-2xl bg-indigo-50 border border-indigo-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
-                <div className="text-xs text-indigo-900">
-                  <span className="font-extrabold">Ingin mendaftarkan toko Anda sendiri dengan nama & logo khusus?</span>
-                  <div className="text-[11px] text-indigo-700 mt-0.5">Uji coba gratis 14 hari penuh tanpa kartu kredit. Subdomain bisnis langsung aktif.</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsDemoModalOpen(false);
-                    setIsRegisterOpen(true);
-                  }}
-                  className="shrink-0 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all"
-                >
-                  Daftar Toko Baru Sekarang &rarr;
-                </button>
-              </div>
-
             </div>
-
           </div>
         </div>
       )}
@@ -1842,13 +1887,10 @@ export const LandingPageView: React.FC<LandingPageProps> = ({
         onClose={() => setIsRegisterOpen(false)}
         initialPlan={selectedPlanCode}
         initialBusinessType={selectedVerticalForRegister}
-        initialStoreName={heroStoreName}
-        initialPhone={heroPhone}
         onSuccess={() => {
           setIsRegisterOpen(false);
         }}
       />
-
     </div>
   );
 };

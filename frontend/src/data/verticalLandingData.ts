@@ -76,16 +76,71 @@ export interface VerticalLandingItem {
 
 export const VERTICAL_LANDING_ITEMS: VerticalLandingItem[] = [
   {
+    id: 'bengkel',
+    label: 'Bengkel Servis',
+    sublabel: 'SPK, WA Oli & Komisi',
+    wizardType: 'bengkel',
+    badge: 'Sistem Kasir, SPK & WhatsApp Otomatis Khusus Bengkel',
+    badgeIcon: Wrench,
+    title: 'Tertibkan SPK, Stok Sparepart & Komisi Mekanik — Tarik Pelanggan Balik Ganti Oli via WA',
+    subtitle: 'Bukan aplikasi kasir kafe yang dipaksa jadi bengkel. Mulai dari terima motor via plat nomor, antrean pit mekanik, 3-tier harga sparepart, hitung komisi otomatis, hingga pengingat ganti oli langsung dari WhatsApp bengkel Anda.',
+    rating: '5 Skenario WA Otomatis',
+    usersCount: '3-Tier Harga & Komisi Auto',
+    offlineStatus: 'Thermal 58/80mm & Invoice A4 B2B',
+    ctaText: 'Mulai Gratis 14 Hari (Siap 60 Detik)',
+    theme: {
+      accentText: 'text-orange-400',
+      accentBg: 'bg-orange-500/20',
+      accentBorder: 'border-orange-400/50',
+      btnGradient: 'from-orange-500 via-amber-500 to-orange-500 hover:from-orange-400 hover:to-amber-400 text-slate-950',
+      glowColor: 'bg-orange-500/20',
+      pillBg: 'bg-orange-500/10 text-orange-300 border-orange-500/30',
+      badgeTone: 'bg-orange-100 text-orange-900 border-orange-300'
+    },
+    floatingBadge: 'Auto-WA Ganti Oli 60 Hari',
+    floatingSub: 'Komisi Montir Terhitung Real-Time',
+    floatingMicroTop: {
+      icon: Wrench,
+      value: 'SPK Digital',
+      label: 'Antrean Pit & Nopol'
+    },
+    floatingMicroBottom: {
+      icon: Users,
+      value: 'Komisi Mekanik',
+      label: 'Otomatis Saat Lunas'
+    },
+    mockup: {
+      screenTitle: 'Layar SPK Bengkel (Pit Servis 2)',
+      orderNumber: '#SPK-2026-0142',
+      statusBadge: 'Selesai • WA Terkirim',
+      statusBadgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40',
+      infoLabel: 'Kendaraan & Pemilik',
+      infoValue: 'Honda Vario 160 (DD 4512 AB)',
+      tagPill: 'Pelanggan: Pak Hendra • Tier: Umum',
+      items: [
+        { name: '1x Oli Mesin MPX2 Matic 0.8L', qty: '1 Btl', price: 'Rp 58.000', tag: 'Stok Otomatis -1 • HPP Tercatat' },
+        { name: '1x Kampas Rem Depan Ori', qty: '1 Set', price: 'Rp 55.000', tag: 'Garansi 7 Hari / 500 KM' },
+        { name: 'Jasa Tune-Up & Servis Injeksi', qty: '1 Jasa', price: 'Rp 75.000', tag: 'Mekanik: Mas Budi (Komisi 20%)' }
+      ],
+      subtotal: 'Rp 188.000',
+      taxOrDeposit: 'Komisi Mekanik Otomatis: Rp 15.000 • Pajak 0%',
+      total: 'Rp 188.000',
+      actionButtonText: '⚡ Lunas, Cetak Nota & Kirim WA Pelanggan',
+      actionButtonColor: 'bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950',
+      chips: ['WA Nota Digital Bertanda Tangan', 'Auto-Reminder Ganti Oli 60 Hari', 'Komisi Mekanik Zero-Selisih']
+    }
+  },
+  {
     id: 'cafe',
     label: 'Kafe & Resto',
     sublabel: 'Dine-in, KDS & Meja QR',
     wizardType: 'coffee',
-    badge: 'Software POS & Ekosistem Bisnis Kafe #1',
+    badge: 'Software POS & Ekosistem Bisnis Kafe & Resto',
     badgeIcon: Coffee,
     title: 'Kondisi Ramai Tetap Terkendali, Pesanan Dapur Cepat Saji',
     subtitle: 'Catat transaksi kasir 1.2 detik, kelola meja & QR dine-in, pisahkan pesanan dapur koki & barista via KDS otomatis, serta pantau HPP resep bahan baku tanpa bon bocor.',
-    rating: '4.9',
-    usersCount: '800+ Mitra Kafe & Resto',
+    rating: 'KDS Dapur & Bar Real-Time',
+    usersCount: 'Auto-Deduct Resep (BOM)',
     offlineStatus: '100% Offline-First & Struk Thermal',
     ctaText: 'Coba Kasir Kafe (Gratis 14 Hari)',
     theme: {
@@ -97,8 +152,8 @@ export const VERTICAL_LANDING_ITEMS: VerticalLandingItem[] = [
       pillBg: 'bg-amber-400/10 text-amber-300 border-amber-400/30',
       badgeTone: 'bg-amber-100 text-amber-900 border-amber-300'
     },
-    floatingBadge: 'Penjualan Naik 45%',
-    floatingSub: 'Resep & HPP Terhitung Otomatis',
+    floatingBadge: 'Resep & HPP Otomatis',
+    floatingSub: 'Dapur & Bar Sinkron Real-Time',
     floatingMicroTop: {
       icon: Zap,
       value: '1.2 Detik',
@@ -128,61 +183,6 @@ export const VERTICAL_LANDING_ITEMS: VerticalLandingItem[] = [
       actionButtonText: '⚡ Cetak Struk Dapur / Split Bill',
       actionButtonColor: 'bg-amber-400 hover:bg-amber-300 text-slate-950',
       chips: ['Layar Dapur KDS Otomatis', 'Split Bill Per Meja', 'Resep Bahan Mentah Terpotong']
-    }
-  },
-  {
-    id: 'bengkel',
-    label: 'Bengkel Servis',
-    sublabel: 'SPK, Plat No & Komisi',
-    wizardType: 'bengkel',
-    badge: 'Sistem Manajemen Bengkel Motor & Mobil Modern',
-    badgeIcon: Wrench,
-    title: 'Tinggalkan Nota Kertas, Tertibkan Antrean Servis & Montir',
-    subtitle: 'Penerbitan SPK digital montir, rekam jejak servis via plat nomor kendaraan, suku cadang multi-tier (Ori/KW), dan hitung otomatis komisi mekanik tanpa hitung manual di akhir bulan.',
-    rating: '4.95',
-    usersCount: '450+ Mitra Bengkel Motor & Mobil',
-    offlineStatus: 'Cetak SPK A4 / Thermal & Riwayat Plat',
-    ctaText: 'Coba Kasir Bengkel (Gratis 14 Hari)',
-    theme: {
-      accentText: 'text-rose-400',
-      accentBg: 'bg-rose-500/20',
-      accentBorder: 'border-rose-400/40',
-      btnGradient: 'from-rose-500 via-rose-400 to-rose-500 hover:from-rose-400 hover:to-rose-500 text-white',
-      glowColor: 'bg-rose-600/20',
-      pillBg: 'bg-rose-500/10 text-rose-300 border-rose-500/30',
-      badgeTone: 'bg-rose-100 text-rose-900 border-rose-300'
-    },
-    floatingBadge: 'Riwayat Plat Nomor Otomatis',
-    floatingSub: 'Komisi Montir Terhitung Real-Time',
-    floatingMicroTop: {
-      icon: Wrench,
-      value: 'SPK Digital',
-      label: 'Antrean Stall Servis'
-    },
-    floatingMicroBottom: {
-      icon: Users,
-      value: 'Bagi Hasil Montir',
-      label: 'Otomatis di Payroll'
-    },
-    mockup: {
-      screenTitle: 'Layar SPK Bengkel (Pit Servis 2)',
-      orderNumber: '#SPK-0102',
-      statusBadge: 'Dalam Pengerjaan',
-      statusBadgeColor: 'bg-rose-500/20 text-rose-300 border-rose-400/40',
-      infoLabel: 'Kendaraan & Pemilik',
-      infoValue: 'Honda Vario 150 (DD 4512 AB)',
-      tagPill: 'Pelanggan: Hendra Wijaya',
-      items: [
-        { name: '1x Oli Mesin Matic 10W-30 (MPX2)', qty: '1 Btl', price: 'Rp 58.000', tag: 'Suku Cadang Asli' },
-        { name: '1x Kampas Rem Depan Cakram', qty: '1 Set', price: 'Rp 45.000', tag: 'Kondisi Aus Tipis' },
-        { name: 'Jasa Tune-Up & Servis Injeksi', qty: '1 Jasa', price: 'Rp 65.000', tag: 'Mekanik: Mas Hendra' }
-      ],
-      subtotal: 'Rp 168.000',
-      taxOrDeposit: 'Komisi Montir: Rp 25.000',
-      total: 'Rp 168.000',
-      actionButtonText: '⚡ Selesai Servis & Cetak Faktur SPK',
-      actionButtonColor: 'bg-rose-500 hover:bg-rose-400 text-white',
-      chips: ['Riwayat Servis via Plat Nomor', 'Bagi Hasil Mekanik Transparan', 'Peringatan Stok Sparepart Tipis']
     }
   },
   {
@@ -365,6 +365,21 @@ export interface IndustrySolutionItem {
 
 export const INDUSTRY_SOLUTIONS: IndustrySolutionItem[] = [
   {
+    id: 'bengkel',
+    wizardType: 'bengkel',
+    title: 'Bengkel Motor & Mobil Modern',
+    description: 'Tertibkan SPK pit mekanik, riwayat plat nomor, 3-tier harga sparepart, komisi montir otomatis, Invoice B2B A4, dan WhatsApp Gateway 5 skenario.',
+    badge: 'Flagship Otomotif',
+    badgeTone: 'bg-orange-100 text-orange-900 border-orange-300',
+    icon: Wrench,
+    points: [
+      'SPK (Surat Perintah Kerja) digital langsung ke HP/tablet pit mekanik',
+      'WhatsApp Gateway 5 skenario otomatis (SPK Masuk, Selesai, Lunas, Auto-Reminder Oli, Invoice B2B)',
+      '3-Tier harga sparepart terkunci server (Umum, Mitra, Grosir) + HPP Moving Average',
+      'Komisi & bagi hasil mekanik otomatis saat SPK lunas tanpa rekap manual'
+    ]
+  },
+  {
     id: 'cafe',
     wizardType: 'coffee',
     title: 'Kafe, Coffee Shop & Resto Cepat Saji',
@@ -377,21 +392,6 @@ export const INDUSTRY_SOLUTIONS: IndustrySolutionItem[] = [
       'Layar Dapur Otomatis (KDS): Routing makanan ke dapur dan minuman ke barista',
       'Formula Resep Bahan Baku (BOM): Stok bahan baku terpotong otomatis saat menu terjual',
       'Pecah tagihan (Split Bill) per orang atau per pesanan meja secara fleksibel'
-    ]
-  },
-  {
-    id: 'bengkel',
-    wizardType: 'bengkel',
-    title: 'Bengkel Motor & Mobil Modern',
-    description: 'Tertibkan pendaftaran servis kendaraan, penerbitan SPK montir, suku cadang berjenjang, dan kalkulasi komisi mekanik otomatis.',
-    badge: 'Spesialis Otomotif',
-    badgeTone: 'bg-rose-100 text-rose-900 border-rose-300',
-    icon: Wrench,
-    points: [
-      'SPK (Surat Perintah Kerja) digital langsung ke pit / stall mekanik',
-      'Pencarian riwayat servis instan via Plat Nomor kendaraan pelanggan',
-      'Katalog suku cadang multi-tier (Original, OEM, dan Aftermarket KW)',
-      'Bagi hasil dan komisi montir terhitung otomatis tanpa rekap manual akhir bulan'
     ]
   },
   {

@@ -270,11 +270,16 @@ const AppRoutes = () => {
     return (
       <Suspense fallback={<RouteSuspenseFallback />}>
         <Routes>
-          <Route path="/" element={isPlatformLandingDomain ? <LandingPageView onNavigateLogin={() => navigate('/login')} /> : <LoginView />} />
+          <Route path="/" element={isPlatformLandingDomain ? <LandingPageView initialVertical="bengkel" onNavigateLogin={() => navigate('/login')} /> : <LoginView />} />
+          <Route path="/bengkel" element={<LandingPageView initialVertical="bengkel" onNavigateLogin={() => navigate('/login')} />} />
+          <Route path="/kafe" element={<LandingPageView initialVertical="cafe" onNavigateLogin={() => navigate('/login')} />} />
+          <Route path="/retail" element={<LandingPageView initialVertical="retail" onNavigateLogin={() => navigate('/login')} />} />
+          <Route path="/laundry" element={<LandingPageView initialVertical="laundry" onNavigateLogin={() => navigate('/login')} />} />
+          <Route path="/rental" element={<LandingPageView initialVertical="rental" onNavigateLogin={() => navigate('/login')} />} />
           <Route path="/login" element={<LoginView />} />
-          <Route path="/landing" element={<LandingPageView onNavigateLogin={() => navigate('/login')} />} />
-          <Route path="/landing-page" element={<LandingPageView onNavigateLogin={() => navigate('/login')} />} />
-          <Route path="/register" element={<LandingPageView onNavigateLogin={() => navigate('/login')} />} />
+          <Route path="/landing" element={<LandingPageView initialVertical="bengkel" onNavigateLogin={() => navigate('/login')} />} />
+          <Route path="/landing-page" element={<LandingPageView initialVertical="bengkel" onNavigateLogin={() => navigate('/login')} />} />
+          <Route path="/register" element={<LandingPageView initialVertical="bengkel" onNavigateLogin={() => navigate('/login')} />} />
           <Route path="/platform-admin" element={<PlatformAdminLayout><SaaSPlatformAdminView /></PlatformAdminLayout>} />
           <Route path="/activate-tablet" element={<DeviceActivationView onSuccess={(data) => { context?.login(data.device || { username: 'tablet', role: 'CASHIER' }, data.token); navigate('/pos'); }} onSwitchToManualLogin={() => navigate('/login')} />} />
           <Route path="/order" element={<DineInView />} />
