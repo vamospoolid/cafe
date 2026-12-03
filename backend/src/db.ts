@@ -78,7 +78,10 @@ export const TENANT_SCOPED_MODELS = new Set<string>([
   'ProductPriceTier',
   'DeliveryOrder',
   'LaundryOrder',
-  'RentalOrder'
+  'RentalOrder',
+  // HR Onboarding: Kontrak Kerja & SOP Karyawan
+  'EmployeeDocumentTemplate',
+  'EmployeeDocument'
 ]);
 
 // 3 model hybrid auth/RBAC yang punya aturan khusus (system roles / multi-tenant membership)

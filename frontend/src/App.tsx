@@ -54,6 +54,7 @@ const PurchaseOrderView = React.lazy(() => import('./components/PurchaseOrderVie
 const WarehouseView = React.lazy(() => import('./components/WarehouseView'));
 const EmployeeLoanView = React.lazy(() => import('./components/EmployeeLoanView'));
 const AcceptInviteView = React.lazy(() => import('./components/AcceptInviteView'));
+const EmployeeSignView = React.lazy(() => import('./components/hr/EmployeeSignView'));
 const AuditLogView = React.lazy(() => import('./components/AuditLogView'));
 const LandingPageView = React.lazy(() => import('./components/LandingPageView'));
 const PlatformAdminLayout = React.lazy(() => import('./components/PlatformAdminLayout'));
@@ -289,6 +290,7 @@ const AppRoutes = () => {
           <Route path="/invoice/:type/:id" element={<PublicInvoiceView />} />
           <Route path="/invoice/:id" element={<PublicInvoiceView />} />
           <Route path="/invite" element={<AcceptInviteView />} />
+          <Route path="/hr-sign/:token" element={<EmployeeSignView />} />
           <Route path="*" element={<Navigate to={isPlatformLandingDomain ? "/" : "/login"} replace />} />
         </Routes>
         <CustomerSupportWidget />
@@ -377,6 +379,14 @@ const AppRoutes = () => {
         />
 
         {/* ─── PUBLIC LANDING PAGE (DAPAT DIAKSES KAPAN SAJA) ───────────── */}
+        <Route
+          path="/hr-sign/:token"
+          element={
+            <Suspense fallback={<RouteSuspenseFallback />}>
+              <EmployeeSignView />
+            </Suspense>
+          }
+        />
         <Route
           path="/landing"
           element={

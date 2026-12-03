@@ -322,6 +322,7 @@ import retailRoutes from './routes/retail';
 import laundryRoutes from './routes/laundry';
 import rentalRoutes from './routes/rental';
 import whatsappRoutes from './routes/whatsapp';
+import hrDocumentsRoutes from './routes/hrDocuments';
 import outletsRoutes from './routes/outlets';
 import tenantsRoutes from './routes/tenants';
 import platformAdminRoutes from './routes/platformAdmin';
@@ -359,6 +360,7 @@ app.get('/api/public/legal/privacy', (_req: Request, res: Response) => {
 });
 app.use('/api/public-branding', publicBrandingRoutes);
 app.use('/api/outlets', outletsRoutes);
+app.use('/api/hr-documents', hrDocumentsRoutes);
 app.use('/api/bengkel', bengkelRoutes);
 app.use('/api/retail', retailRoutes);
 app.use('/api/laundry', laundryRoutes);

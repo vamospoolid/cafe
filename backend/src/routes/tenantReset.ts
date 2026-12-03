@@ -2580,6 +2580,8 @@ router.post('/delete-account', authenticateToken, requireRole('SUPERADMIN', 'OWN
       await tx.attendance.deleteMany({ where: { tenantId } });
       await tx.leaveRequest.deleteMany({ where: { tenantId } });
       await tx.employeeLoan.deleteMany({ where: { tenantId } });
+      await tx.employeeDocument.deleteMany({ where: { tenantId } });
+      await tx.employeeDocumentTemplate.deleteMany({ where: { tenantId } });
       await tx.reservation.deleteMany({ where: { tenantId } });
       await tx.debtPayment.deleteMany({ where: { tenantId } });
       await tx.debt.deleteMany({ where: { tenantId } });

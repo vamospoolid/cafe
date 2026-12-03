@@ -2487,6 +2487,10 @@ video {
   animation: spin 1s linear infinite;
 }
 
+.cursor-crosshair{
+  cursor: crosshair;
+}
+
 .cursor-default{
   cursor: default;
 }
@@ -2509,6 +2513,10 @@ video {
 
 .cursor-wait{
   cursor: wait;
+}
+
+.touch-none{
+  touch-action: none;
 }
 
 .touch-pan-x{
@@ -8958,6 +8966,10 @@ video {
   color: rgb(255 255 255 / 0.3);
 }
 
+.accent-emerald-600{
+  accent-color: #059669;
+}
+
 .accent-indigo-600{
   accent-color: #4f46e5;
 }
@@ -12995,6 +13007,11 @@ input:checked + .toggle-slider:before {
   background-color: rgb(255 247 237 / 0.6);
 }
 
+.hover\:bg-orange-600:hover{
+  --tw-bg-opacity: 1;
+  background-color: rgb(234 88 12 / var(--tw-bg-opacity, 1));
+}
+
 .hover\:bg-orange-700:hover{
   --tw-bg-opacity: 1;
   background-color: rgb(194 65 12 / var(--tw-bg-opacity, 1));
@@ -15824,6 +15841,10 @@ input:checked + .toggle-slider:before {
     grid-column: span 3 / span 3;
   }
 
+  .lg\:col-span-4{
+    grid-column: span 4 / span 4;
+  }
+
   .lg\:col-span-5{
     grid-column: span 5 / span 5;
   }
@@ -15834,6 +15855,10 @@ input:checked + .toggle-slider:before {
 
   .lg\:col-span-7{
     grid-column: span 7 / span 7;
+  }
+
+  .lg\:col-span-8{
+    grid-column: span 8 / span 8;
   }
 
   .lg\:mx-0{

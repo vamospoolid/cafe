@@ -8,7 +8,7 @@ interface UserModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialData?: any;
-  onSave: () => void;
+  onSave: (savedUser?: any) => void;
 }
 
 const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onSave }) => {
@@ -153,8 +153,9 @@ const UserModal: React.FC<UserModalProps> = ({ isOpen, onClose, initialData, onS
       });
 
       if (res.ok) {
+        const saved = await res.json().catch(() => null);
         toast(isEdit ? 'Data staf berhasil diperbarui' : 'Staf baru berhasil ditambahkan', 'success');
-        onSave();
+        onSave(!isEdit ? saved : undefined);
         onClose();
       } else {
         const err = await res.json();

@@ -100,6 +100,10 @@ model Tenant {
   whatsAppTemplates WhatsAppTemplate[]
   whatsAppLogs      WhatsAppLog[]
 
+  // HR Onboarding: Kontrak Kerja (PKWT) & SOP Karyawan
+  employeeDocumentTemplates EmployeeDocumentTemplate[]
+  employeeDocuments         EmployeeDocument[]
+
   users User[]
 
   createdAt DateTime @default(now())
@@ -188,6 +192,8 @@ model User {
   auditLogs         AuditLog[]
   wasteLogs         WasteLog[]
   mechanicProfiles  MechanicProfile[]
+  employeeDocuments EmployeeDocument[] @relation("EmployeeDocUser")
+  issuedHrDocuments EmployeeDocument[] @relation("EmployeeDocIssuer")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2374,5 +2380,76 @@ model WhatsAppLog {
   createdAt      DateTime  @default(now())
 
   @@index([tenantId, createdAt])
+  @@index([tenantId, status])
+}
+
+// ==========================================
+// HR ONBOARDING: KONTRAK KERJA (PKWT) & SOP KARYAWAN
+// ==========================================
+
+model EmployeeDocumentTemplate {
+  id               String   @id @default(uuid())
+  tenantId         String
+  tenant           Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  vertical         String   @default("BENGKEL") // BENGKEL, CAFE, RETAIL, LAUNDRY, RENTAL, ALL
+  roleCode         String // MEKANIK, CASHIER, SERVICE_ADVISOR, MANAGER, GENERAL
+  docType          String   @default("CONTRACT_SOP") // CONTRACT_SOP, SOP_ONLY, WARNING_LETTER
+  name             String
+  contractBody     String   @db.Text
+  sopChecklistJson String   @db.Text // JSON array of { id, category, title, detail, required }
+  defaultWorkHours String?
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  documents EmployeeDocument[]
+
+  @@unique([tenantId, roleCode, docType, name])
+  @@index([tenantId, vertical])
+}
+
+model EmployeeDocument {
+  id                   String                    @id @default(uuid())
+  tenantId             String
+  tenant               Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId               Int
+  user                 User                      @relation("EmployeeDocUser", fields: [userId], references: [id], onDelete: Cascade)
+  issuedById           Int?
+  issuedBy             User?                     @relation("EmployeeDocIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  templateId           String?
+  template             EmployeeDocumentTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  docNumber            String
+  docType              String                    @default("CONTRACT_SOP") // CONTRACT_SOP, SOP_ONLY, WARNING_LETTER
+  contractKind         String                    @default("PKWT") // PKWT, PROBATION, FULL_TIME, DAILY_WORKER
+  title                String
+  employeeName         String
+  employeeNik          String?
+  employeePhone        String?
+  employeeAddress      String?
+  roleTitle            String
+  startDate            DateTime
+  endDate              DateTime?
+  baseSalary           Float                     @default(0)
+  mealAllowance        Float                     @default(0)
+  workHours            String?
+  commissionSnapshot   String?
+  renderedContractBody String                    @db.Text
+  sopChecklistJson     String                    @db.Text
+  sopAcceptedJson      String?                   @db.Text
+  status               String                    @default("DRAFT") // DRAFT, SENT, SIGNED, REVOKED
+  signTokenHash        String?                   @unique
+  signTokenExpiresAt   DateTime?
+  signatureDataUrl     String?                   @db.Text
+  signerNameConfirmed  String?
+  signedAt             DateTime?
+  signedIp             String?
+  signedUserAgent      String?
+  revokedAt            DateTime?
+  revokedReason        String?
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
+
+  @@unique([tenantId, docNumber])
+  @@index([tenantId, userId])
   @@index([tenantId, status])
 }

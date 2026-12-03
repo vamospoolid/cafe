@@ -149,7 +149,10 @@ DECLARE
     'ProductPriceTier',
     'DeliveryOrder',
     'LaundryOrder',
-    'RentalOrder'
+    'RentalOrder',
+    -- HR Onboarding: Kontrak Kerja & SOP Karyawan
+    'EmployeeDocumentTemplate',
+    'EmployeeDocument'
   ];
 BEGIN
   FOREACH tbl_name IN ARRAY strict_tables LOOP
